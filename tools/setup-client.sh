@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Grand Coop IV - Linux / SteamOS / Proton Client Setup Script
 # Detects GTA IV: The Complete Edition (1.2.0.59), checks FusionFix / dinput8.dll,
-# installs GrandCoopIV.asi into GTAIV/plugins/, writes GrandCoopIV.ini non-destructively,
-# and verifies every required file.
+# installs the permanent one-time GrandCoopIV.asi loader into GTAIV/plugins/
+# (future client updates stream automatically from the server on join),
+# writes GrandCoopIV.ini non-destructively, and verifies every required file.
 
 set -euo pipefail
 
@@ -253,7 +254,8 @@ PYEOF
 }
 
 print_header "Grand Coop IV - Client Setup (Linux / SteamOS / Proton)"
-echo "Every player (Host and Partners) needs GrandCoopIV.asi in GTAIV/plugins/."
+echo "Installs the permanent one-time GrandCoopIV.asi loader into GTAIV/plugins/."
+echo "Future client updates stream automatically from the server on join (no manual updates)."
 echo "Targets GTA IV: The Complete Edition (1.2.0.59) - no downgrade required."
 
 if [[ -z "$GAME_DIR" ]]; then
@@ -349,9 +351,9 @@ else
 fi
 
 # ----------------------------------------------------------------------
-# 2. Install GrandCoopIV.asi into GTAIV/plugins/
+# 2. Install permanent one-time GrandCoopIV.asi loader into GTAIV/plugins/
 # ----------------------------------------------------------------------
-print_step "Installing GrandCoopIV.asi..."
+print_step "Installing permanent one-time GrandCoopIV.asi loader..."
 PLUGINS_DIR="$GAME_DIR/plugins"
 mkdir -p "$PLUGINS_DIR"
 
@@ -463,13 +465,18 @@ check_file() {
 
 check_file "GTAIV.exe (GTA IV Complete Edition)" "$GAME_DIR/GTAIV.exe"
 check_file "dinput8.dll (FusionFix / Ultimate ASI Loader)" "$GAME_DIR/dinput8.dll"
-check_file "plugins/GrandCoopIV.asi" "$PLUGINS_DIR/GrandCoopIV.asi"
+check_file "plugins/GrandCoopIV.asi (permanent one-time loader)" "$PLUGINS_DIR/GrandCoopIV.asi"
 check_file "plugins/GrandCoopIV.ini" "$INI_PATH"
 
 echo ""
 if [[ "$MISSING" -eq 0 ]]; then
     echo "All client files are in place! Launch GTA IV into Story Mode and press F9 to connect."
+    echo "You won't need to manually update GrandCoopIV.asi -- future client updates stream"
+    echo "automatically from the server on join (and hot-reload live without restarting GTA IV)."
 else
     echo "$MISSING required item(s) still missing (see [MISSING] lines above)."
     echo "Once added, launch GTA IV into Story Mode and press F9 to connect."
 fi
+echo ""
+echo "[SECURITY NOTE] Connecting downloads and loads a native client DLL from the server"
+echo "into GTA IV. ONLY connect to servers run by people you completely trust."

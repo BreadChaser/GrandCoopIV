@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Grand Coop IV - Linux Dedicated Server Setup Script
-# Installs the standalone GrandCoopIV.Server binary and writes a friends-only
+# Installs the standalone GrandCoopIV.Server binary, copies the server-streamed
+# client/GrandCoopIV.Client.dll payload, and writes a friends-only
 # GrandCoopIV.Server.ini config without overwriting existing settings.
 
 set -euo pipefail
@@ -87,6 +88,25 @@ find_local_server_bin() {
     return 1
 }
 
+find_local_client_dll() {
+    local cand
+    for cand in \
+        "$REPO_ROOT/server/linux/client/GrandCoopIV.Client.dll" \
+        "$REPO_ROOT/server/windows/client/GrandCoopIV.Client.dll" \
+        "$REPO_ROOT/client/GrandCoopIV.Client.dll" \
+        "$REPO_ROOT/dist/server/linux/client/GrandCoopIV.Client.dll" \
+        "$REPO_ROOT/dist/server/windows/client/GrandCoopIV.Client.dll" \
+        "$REPO_ROOT/dist/client/GrandCoopIV.Client.dll" \
+        "$SCRIPT_DIR/GrandCoopIV.Client.dll"
+    do
+        if [[ -f "$cand" ]]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
 find_local_server_ini() {
     local cand
     for cand in \
@@ -116,6 +136,7 @@ PreferLocalhostHost=true
 AutoAssignFirstHost=true
 AllowLiveHostSwap=true
 DebugTelemetry=false
+ClientPayloadPath=client/GrandCoopIV.Client.dll
 EOF
 }
 
@@ -152,9 +173,32 @@ sys.exit(1)
 PYEOF
 }
 
+RELEASE_ZIP=""
+
+ensure_release_zip() {
+    if [[ -n "$RELEASE_ZIP" && -f "$RELEASE_ZIP" ]]; then
+        return 0
+    fi
+    echo "  Fetching latest GitHub release..."
+    local gc_meta
+    mapfile -t gc_meta < <(fetch_release_asset "$GRANDCOOP_API_URL" "grandcoopiv*.zip" "$TMP_DIR/grandcoopiv.json")
+    if [[ "${#gc_meta[@]}" -lt 3 ]]; then
+        echo "Error: Could not resolve latest GrandCoopIV release zip from GitHub." >&2
+        exit 1
+    fi
+    local gc_tag="${gc_meta[0]}"
+    local gc_name="${gc_meta[1]}"
+    local gc_url="${gc_meta[2]}"
+
+    echo "  Release: $gc_tag ($gc_name)"
+    RELEASE_ZIP="$TMP_DIR/$gc_name"
+    curl -fsSL -H "User-Agent: ${USER_AGENT}" "$gc_url" -o "$RELEASE_ZIP"
+}
+
 print_header "Grand Coop IV - Dedicated Server Setup (Linux)"
 echo "Only ONE person runs the dedicated server (zero runtime dependencies)."
-echo "Every player (including the host) also needs GrandCoopIV.asi in GTAIV/plugins/."
+echo "Every player installs the permanent one-time GrandCoopIV.asi loader in GTAIV/plugins/;"
+echo "client updates stream automatically from this server's client/GrandCoopIV.Client.dll."
 
 if [[ -z "$SERVER_DIR" ]]; then
     DEFAULT_DIR="./grandcoopiv-server"
@@ -190,20 +234,10 @@ if LOCAL_BIN="$(find_local_server_bin)"; then
     chmod +x "$SERVER_DIR/GrandCoopIV.Server"
     echo "  Installed -> $SERVER_DIR/GrandCoopIV.Server"
 else
-    echo "  Local server binary not found; fetching latest GitHub release..."
-    mapfile -t GC_META < <(fetch_release_asset "$GRANDCOOP_API_URL" "grandcoopiv*.zip" "$TMP_DIR/grandcoopiv.json")
-    if [[ "${#GC_META[@]}" -lt 3 ]]; then
-        echo "Error: Could not resolve latest GrandCoopIV release zip from GitHub." >&2
-        exit 1
-    fi
-    GC_TAG="${GC_META[0]}"
-    GC_NAME="${GC_META[1]}"
-    GC_URL="${GC_META[2]}"
+    echo "  Local server binary not found."
+    ensure_release_zip
 
-    echo "  Release: $GC_TAG ($GC_NAME)"
-    curl -fsSL -H "User-Agent: ${USER_AGENT}" "$GC_URL" -o "$TMP_DIR/$GC_NAME"
-
-    python3 - "$TMP_DIR/$GC_NAME" "$SERVER_DIR/GrandCoopIV.Server" <<'PYEOF'
+    python3 - "$RELEASE_ZIP" "$SERVER_DIR/GrandCoopIV.Server" <<'PYEOF'
 import os, shutil, sys, zipfile
 
 zip_path, dest_bin = sys.argv[1], sys.argv[2]
@@ -230,7 +264,48 @@ PYEOF
 fi
 
 # ----------------------------------------------------------------------
-# 2. Write Friends-Only GrandCoopIV.Server.ini (non-destructive)
+# 2. Install client/GrandCoopIV.Client.dll (server-streamed payload)
+# ----------------------------------------------------------------------
+print_step "Installing client/GrandCoopIV.Client.dll (server-streamed client payload)..."
+CLIENT_DIR="$SERVER_DIR/client"
+CLIENT_DLL_DEST="$CLIENT_DIR/GrandCoopIV.Client.dll"
+mkdir -p "$CLIENT_DIR"
+
+if LOCAL_DLL="$(find_local_client_dll)"; then
+    echo "  Using local payload: $LOCAL_DLL"
+    cp "$LOCAL_DLL" "$CLIENT_DLL_DEST"
+    echo "  Installed -> $CLIENT_DLL_DEST"
+else
+    echo "  Local GrandCoopIV.Client.dll not found."
+    ensure_release_zip
+
+    python3 - "$RELEASE_ZIP" "$CLIENT_DLL_DEST" <<'PYEOF'
+import os, shutil, sys, zipfile
+
+zip_path, dest_dll = sys.argv[1], sys.argv[2]
+found = False
+
+with zipfile.ZipFile(zip_path, "r") as zf:
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        base = os.path.basename(info.filename.replace("\\", "/"))
+        if base.lower() == "grandcoopiv.client.dll":
+            with zf.open(info, "r") as src, open(dest_dll, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            found = True
+            break
+
+if not found:
+    print("Error: Could not find GrandCoopIV.Client.dll inside downloaded archive.", file=sys.stderr)
+    sys.exit(1)
+
+print(f"  Installed -> {dest_dll}")
+PYEOF
+fi
+
+# ----------------------------------------------------------------------
+# 3. Write Friends-Only GrandCoopIV.Server.ini (non-destructive)
 # ----------------------------------------------------------------------
 print_step "Writing friends-only server config..."
 INI_DEST="$SERVER_DIR/GrandCoopIV.Server.ini"
@@ -252,14 +327,19 @@ fi
 if [[ "$SHOULD_WRITE" -eq 1 ]]; then
     if LOCAL_INI="$(find_local_server_ini)"; then
         cp "$LOCAL_INI" "$INI_DEST"
+        if ! grep -qi '^ClientPayloadPath=' "$INI_DEST"; then
+            printf '\nClientPayloadPath=client/GrandCoopIV.Client.dll\n' >> "$INI_DEST"
+        fi
     else
         write_default_server_ini > "$INI_DEST"
     fi
     echo "  Wrote GrandCoopIV.Server.ini -> $INI_DEST"
+elif ! grep -qi '^ClientPayloadPath=' "$INI_DEST"; then
+    echo "  Note: Existing GrandCoopIV.Server.ini has no ClientPayloadPath key (defaults to client/GrandCoopIV.Client.dll)."
 fi
 
 # ----------------------------------------------------------------------
-# 3. Verification Checklist
+# 4. Verification Checklist
 # ----------------------------------------------------------------------
 print_header "Verification Checklist ($SERVER_DIR)"
 
@@ -278,8 +358,15 @@ else
     MISSING=$((MISSING + 1))
 fi
 
+if [[ -f "$CLIENT_DLL_DEST" ]]; then
+    printf '  [OK]      client/GrandCoopIV.Client.dll (server-streamed client payload)\n'
+else
+    printf '  [MISSING] client/GrandCoopIV.Client.dll (server-streamed client payload)\n'
+    MISSING=$((MISSING + 1))
+fi
+
 # ----------------------------------------------------------------------
-# 4. Next Steps & Friends-Only Reminder
+# 5. Next Steps & Friends-Only Reminder
 # ----------------------------------------------------------------------
 print_step "Next steps"
 cat <<EOF
@@ -296,10 +383,18 @@ cat <<EOF
        machine and connect via <vpn-ip> (port 4498).
      - Connecting from the same PC as the server: 127.0.0.1 (port 4498)
 
-  [SECURITY REMINDER - FRIENDS ONLY]
+  3. Updating clients later (zero restart):
+     Drop a new GrandCoopIV.Client.dll into "$CLIENT_DIR/" at any time.
+     The server detects the update within ~2 seconds and live hot-reloads
+     connected players without restarting GTA IV or the server.
+
+  [SECURITY REMINDER - TRUSTED FRIENDS ONLY]
   Grand Coop IV is built for private co-op sessions with trusted friends.
-  There is no authentication, no anti-cheat, and no permission system --
-  any connected player can claim Host, trigger teleports/regroups, or
-  overwrite saved character profiles by username. Only share your server
-  IP or VPN with people you trust.
+  - This server automatically streams and loads a native client DLL
+    (GrandCoopIV.Client.dll) directly into GTA IV. Players should ONLY
+    connect to servers run by people they completely trust.
+  - There is no authentication, no anti-cheat, and no permission system --
+    any connected player can claim Host, trigger teleports/regroups, or
+    overwrite saved character profiles by username. Only share your server
+    IP or VPN with people you trust.
 EOF

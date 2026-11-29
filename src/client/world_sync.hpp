@@ -155,11 +155,16 @@ public:
             iv::ClearCutscene();
             partnerInCutscene_ = false;
         }
-        if (fadeRegroup_.active) {
+        if (fadeRegroup_.active || !iv::IsScreenFadedIn()) {
             iv::DoScreenFadeIn(250);
             iv::SetPlayerControl(iv::GetPlayerId(), true);
             fadeRegroup_.active = false;
         }
+        iv::SetCarDensityMultiplier(1.0f);
+        iv::SetRandomCarDensityMultiplier(1.0f);
+        iv::SetParkedCarDensityMultiplier(1.0f);
+        iv::SetPedDensityMultiplier(1.0f);
+        iv::SetScenarioPedDensityMultiplier(1.0f, 1.0f);
         hostCutsceneActive_ = false;
         hostCutsceneName_.clear();
         hasWorldState_ = false;

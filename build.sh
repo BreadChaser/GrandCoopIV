@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-mkdir -p dist/server/linux dist/server/windows dist/tests
+mkdir -p dist/server/linux/client dist/server/windows/client dist/client dist/tests
 
 echo "[build] Compiling Linux server -> dist/server/linux/GrandCoopIV.Server"
 g++ -O2 -std=c++17 -Wall -Wextra -Isrc \
@@ -12,7 +12,7 @@ g++ -O2 -std=c++17 -Wall -Wextra -Isrc \
     -o dist/server/linux/GrandCoopIV.Server
 
 echo "[build] Compiling Windows server -> dist/server/windows/GrandCoopIV.Server.exe"
-i686-w64-mingw32-g++ -O2 -std=c++17 -Wall -Wextra -static -static-libgcc -static-libstdc++ -Isrc \
+i686-w64-mingw32-g++ -O2 -s -std=c++17 -Wall -Wextra -static -static-libgcc -static-libstdc++ -Isrc \
     src/server/main.cpp \
     -o dist/server/windows/GrandCoopIV.Server.exe \
     -lws2_32
@@ -27,24 +27,37 @@ g++ -O2 -std=c++17 -Wall -Wextra -Isrc \
     tests/test_peer.cpp \
     -o dist/tests/test_peer
 
-if [[ -f src/client/dllmain.cpp ]]; then
-    mkdir -p dist/client
-    echo "[build] Compiling Windows client ASI -> dist/client/GrandCoopIV.asi"
-    shopt -s nullglob
-    CLIENT_SRCS=(src/client/*.cpp)
-    shopt -u nullglob
-    i686-w64-mingw32-g++ -shared -O2 -std=c++17 -static -static-libgcc -static-libstdc++ -Isrc \
-        "${CLIENT_SRCS[@]}" \
+if [[ -f src/client/loader_main.cpp ]]; then
+    echo "[build] Compiling Windows permanent loader ASI -> dist/client/GrandCoopIV.asi"
+    i686-w64-mingw32-g++ -shared -O2 -s -ffunction-sections -fdata-sections -Wl,--gc-sections -std=c++17 -Wall -Wextra -static -static-libgcc -static-libstdc++ -Isrc \
+        src/client/loader_main.cpp \
         -o dist/client/GrandCoopIV.asi \
         -lws2_32 -luser32
 fi
 
-RELEASE_VER="${RELEASE_VER:-v1_0}"
-rm -rf dist/tools dist/server-template "dist/GrandCoopIV-${RELEASE_VER}.zip"
+if [[ -f src/client/payload_main.cpp ]]; then
+    echo "[build] Compiling Windows hot-reloadable payload DLL -> dist/client/GrandCoopIV.Client.dll"
+    i686-w64-mingw32-g++ -shared -O2 -s -ffunction-sections -fdata-sections -Wl,--gc-sections -std=c++17 -Wall -Wextra -DGCIV_PAYLOAD_DLL -static -static-libgcc -static-libstdc++ -Isrc \
+        src/client/payload_main.cpp \
+        -o dist/client/GrandCoopIV.Client.dll \
+        -lws2_32 -luser32
+
+    cp dist/client/GrandCoopIV.Client.dll dist/server/linux/client/GrandCoopIV.Client.dll
+    cp dist/client/GrandCoopIV.Client.dll dist/server/windows/client/GrandCoopIV.Client.dll
+fi
+
+RELEASE_VER="${RELEASE_VER:-v1_0_1}"
+rm -rf dist/tools dist/server-template dist/.pkg "dist/GrandCoopIV-${RELEASE_VER}.zip"
 cp -r tools dist/tools
 cp -r server-template dist/server-template
+mkdir -p dist/.pkg/client
+cp dist/client/GrandCoopIV.asi dist/.pkg/client/GrandCoopIV.asi
+cp -r dist/server dist/.pkg/server
+cp -r dist/server-template dist/.pkg/server-template
+cp -r dist/tools dist/.pkg/tools
 echo "[build] Packaging dist/GrandCoopIV-${RELEASE_VER}.zip"
-(cd dist && python3 -m zipfile -c "GrandCoopIV-${RELEASE_VER}.zip" client server server-template tools)
-ls -lh "dist/GrandCoopIV-${RELEASE_VER}.zip"
+(cd dist/.pkg && python3 -m zipfile -c "../GrandCoopIV-${RELEASE_VER}.zip" client server server-template tools)
+rm -rf dist/.pkg
+ls -lh dist/client/GrandCoopIV.asi dist/client/GrandCoopIV.Client.dll "dist/GrandCoopIV-${RELEASE_VER}.zip"
 
 echo "[build] All targets built successfully."

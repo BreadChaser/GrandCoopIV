@@ -43,6 +43,13 @@ enum class MsgType : uint8_t {
 
     // Debug telemetry (optional when DebugTelemetry=true)
     TelemetryLog    = 50,  // C->S: short diagnostic line
+
+    // Hot-reloadable client payload streaming (server -> client on join & live update)
+    ClientManifestReq  = 60, // C->S: request server's GrandCoopIV.Client.dll manifest
+    ClientManifestResp = 61, // S->C: payload hash, byte size, chunk count
+    ClientChunkReq     = 62, // C->S: request a burst of chunks [startChunk .. startChunk+count)
+    ClientChunkData    = 63, // S->C: raw chunk bytes (up to 1200 bytes)
+    ClientUpdateNotify = 64, // S->C (reliable): new GrandCoopIV.Client.dll detected on server
 };
 
 enum MsgFlags : uint8_t {
@@ -302,10 +309,60 @@ struct TelemetryLogPayload {
     char message[192];
 };
 
+static constexpr uint16_t LOADER_ABI_VERSION  = 1;
+static constexpr uint16_t PAYLOAD_CHUNK_BYTES = 1200;
+
+struct ClientManifestReqPayload {
+    uint64_t cachedHash;
+    uint16_t loaderAbiVersion;
+    uint16_t reserved;
+};
+
+struct ClientManifestRespPayload {
+    uint64_t payloadHash;
+    uint32_t totalBytes;
+    uint32_t totalChunks;
+    uint16_t chunkSize;
+    uint8_t  hasPayload;     // 1 = server hosts GrandCoopIV.Client.dll, 0 = none available
+    uint8_t  reserved;
+    char     serverName[48];
+};
+
+struct ClientChunkReqPayload {
+    uint64_t payloadHash;
+    uint32_t startChunk;
+    uint16_t count;          // burst size (1..16)
+    uint16_t reserved;
+};
+
+struct ClientChunkDataPayload {
+    uint64_t payloadHash;
+    uint32_t chunkIndex;
+    uint16_t dataLen;
+    uint16_t reserved;
+    uint8_t  data[PAYLOAD_CHUNK_BYTES];
+};
+
+struct ClientUpdateNotifyPayload {
+    uint64_t newPayloadHash;
+    uint32_t totalBytes;
+    uint32_t totalChunks;
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(PacketHeader) + sizeof(VehicleBatchPayload) <= MAX_PACKET_BYTES, "VehicleBatch exceeds MTU");
 static_assert(sizeof(PacketHeader) + sizeof(PedBatchPayload) <= MAX_PACKET_BYTES, "PedBatch exceeds MTU");
 static_assert(sizeof(PacketHeader) + sizeof(WorldStatePayload) <= MAX_PACKET_BYTES, "WorldState exceeds MTU");
+static_assert(sizeof(PacketHeader) + sizeof(ClientChunkDataPayload) <= MAX_PACKET_BYTES, "ClientChunkData exceeds MTU");
+
+inline uint64_t ComputeFnv1a64(const uint8_t* data, size_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= static_cast<uint64_t>(data[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
 
 } // namespace gciv

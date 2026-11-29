@@ -1,3 +1,7 @@
+#ifndef GCIV_PAYLOAD_DLL
+#define GCIV_PAYLOAD_DLL
+#endif
+
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
 #include "config.hpp"
@@ -7,6 +11,7 @@
 #include "partner_ride.hpp"
 #include "hud_menu.hpp"
 #include "../shared/protocol.hpp"
+#include "../shared/loader_api.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -15,18 +20,38 @@
 
 namespace gciv {
 
-class GrandCoopIVApp {
+class GrandCoopIVPayload {
 public:
-    static GrandCoopIVApp& Instance() {
-        static GrandCoopIVApp inst;
+    static GrandCoopIVPayload& Instance() {
+        static GrandCoopIVPayload inst;
         return inst;
     }
 
-    void InitializeOnThread(HMODULE hMod) {
-        Logger::Instance().Init(hMod);
-        GCIV_LOG("Grand Coop IV client initializing (GTA IV CE 1.2.0.59)...");
+    bool Init(const LoaderHostApi* api) {
+        if (!IVHooks::Instance().AttachFromLoader(api)) {
+            return false;
+        }
+        hostApi_            = *api;
+        shuttingDown_.store(false);
+        inTick_.store(false);
+        wasConnected_       = false;
+        hotReloadTriggered_ = false;
+        lastTickMs_         = 0;
+
+        GCIV_LOG("Payload: Grand Coop IV client initializing (hash=%08X%08X)...",
+                 static_cast<uint32_t>(hostApi_.loadedPayloadHash >> 32),
+                 static_cast<uint32_t>(hostApi_.loadedPayloadHash & 0xFFFFFFFFu));
 
         cfg_.Load();
+        if (hostApi_.serverIp[0] != '\0') {
+            cfg_.serverIp = hostApi_.serverIp;
+        }
+        if (hostApi_.serverPort != 0) {
+            cfg_.serverPort = hostApi_.serverPort;
+        }
+        if (hostApi_.username[0] != '\0') {
+            cfg_.username = ClientConfig::SanitizeUsername(hostApi_.username);
+        }
 
         auto toastCb = [this](const std::string& msg) {
             hud_.PushToast(msg);
@@ -34,56 +59,32 @@ public:
         studio_.SetToastCallback(toastCb);
         world_.SetToastCallback(toastCb);
         ride_.SetToastCallback(toastCb);
-
-        // Wait briefly for game image init and FusionFix hook installation before chaining CGameProcess
-        for (int i = 0; i < 15 && !shuttingDown_.load(); ++i) {
-            Sleep(100);
-        }
-        if (shuttingDown_.load()) return;
-
-        bool resolved = false;
-        for (int attempt = 0; attempt < 5 && !shuttingDown_.load(); ++attempt) {
-            if (IVHooks::Instance().ResolvePatterns()) {
-                resolved = true;
-                break;
+        hud_.SetOpenConnectMenuCallback([this]() {
+            if (hostApi_.openLoaderConnectMenuFn) {
+                hostApi_.openLoaderConnectMenuFn();
             }
-            Sleep(500);
+        });
+
+        initialized_ = true;
+
+        if (hostApi_.autoConnectNow != 0) {
+            uint8_t ep = static_cast<uint8_t>(IVHooks::Instance().GetCurrentEpisodeMemory());
+            if (!net_.Connect(cfg_.serverIp, cfg_.serverPort, cfg_.username, ep)) {
+                hud_.PushToast(net_.GetStatusText());
+            }
         }
 
-        if (!resolved) {
-            GCIV_LOG("ERROR: Failed to resolve GTA IV 1.2.0.59 patterns; plugin inactive.");
-            return;
-        }
-
-        if (!IVHooks::Instance().InstallGameProcessHook(&GrandCoopIVApp::OnGameTickStatic)) {
-            GCIV_LOG("ERROR: Failed to install CGameProcess hook.");
-            return;
-        }
-        IVHooks::Instance().InstallCrashLogger();
-
-        GCIV_LOG("Grand Coop IV initialized and hooked cleanly.");
+        GCIV_LOG("Payload: Grand Coop IV client ready (target=%s:%u user='%s').",
+                 cfg_.serverIp.c_str(), cfg_.serverPort, cfg_.username.c_str());
+        return true;
     }
 
-    void Shutdown() {
-        shuttingDown_.store(true);
-        IVHooks::Instance().RemoveCrashLogger();
-        IVHooks::Instance().RemoveGameProcessHook();
-        hud_.Shutdown();
-        net_.Shutdown();
-        Logger::Instance().Shutdown();
-    }
-
-    static void OnGameTickStatic() {
-        Instance().OnGameTick();
-    }
-
-private:
-    void OnGameTick() {
-        if (shuttingDown_.load()) return;
+    void OnTick() {
+        if (!initialized_ || shuttingDown_.load()) return;
         if (inTick_.exchange(true)) return;
 
         uint32_t nowMs = GetTickCount();
-        float dt = (lastTickMs_ == 0)
+        float dt = (lastTickMs_ == 0 || nowMs < lastTickMs_)
             ? 0.016f
             : Math::Clamp(static_cast<float>(nowMs - lastTickMs_) * 0.001f, 0.001f, 0.1f);
         lastTickMs_ = nowMs;
@@ -104,16 +105,6 @@ private:
         if (iv::IsPauseMenuActive()) {
             inTick_.store(false);
             return;
-        }
-
-        // First live frame in Liberty City
-        if (!firstWorldTickDone_) {
-            firstWorldTickDone_ = true;
-            hud_.PushToast("Grand Coop IV ready - F9 Connect | F7 Menu | F8 Ride | F6 Studio");
-            if (cfg_.autoConnect && net_.GetState() == NetState::Disconnected) {
-                uint8_t ep = static_cast<uint8_t>(IVHooks::Instance().GetCurrentEpisodeMemory());
-                net_.Connect(cfg_.serverIp, cfg_.serverPort, cfg_.username, ep);
-            }
         }
 
         // Poll UDP network packets
@@ -146,6 +137,54 @@ private:
         inTick_.store(false);
     }
 
+    void Shutdown() {
+        if (!initialized_) return;
+        shuttingDown_.store(true);
+        GCIV_LOG("Payload: Shutting down cleanly for unload/hot-reload...");
+
+        // Send Disconnect packet & close UDP socket cleanly
+        net_.Shutdown();
+
+        // Clean up game entities, blips, Clean World density multipliers, screen fades, and UI controls
+        if (!IVHooks::Instance().IsLoadscreenShown()) {
+            iv::Ped localPed = iv::GetLocalPlayerPed();
+            if (iv::DoesCharExist(localPed)) {
+                world_.ResetAll();
+                ride_.Reset();
+                studio_.OnDisconnected();
+                hud_.Shutdown();
+                iv::SetCarDensityMultiplier(1.0f);
+                iv::SetRandomCarDensityMultiplier(1.0f);
+                iv::SetParkedCarDensityMultiplier(1.0f);
+                iv::SetPedDensityMultiplier(1.0f);
+                iv::SetScenarioPedDensityMultiplier(1.0f, 1.0f);
+                if (!iv::IsScreenFadedIn()) {
+                    iv::DoScreenFadeIn(250);
+                    iv::SetPlayerControl(iv::GetPlayerId(), true);
+                }
+            } else {
+                ride_.Reset();
+            }
+        } else {
+            ride_.Reset();
+        }
+
+        initialized_ = false;
+        wasConnected_ = false;
+        hotReloadTriggered_ = false;
+        IVHooks::Instance().SetTickPhase("unloaded");
+        GCIV_LOG("Payload: Shutdown complete.");
+    }
+
+    bool IsConnected() const {
+        return initialized_ && net_.IsConnected();
+    }
+
+    bool IsMenuOpen() const {
+        return initialized_ && hud_.IsMenuOpen();
+    }
+
+private:
     void HandlePacket(const PacketHeader& hdr, const uint8_t* data, size_t len, uint32_t nowMs) {
         MsgType type = static_cast<MsgType>(hdr.type);
         const uint32_t localId = net_.GetLocalPlayerId();
@@ -256,6 +295,28 @@ private:
                 studio_.OnProfileData(cp, localId, isHost);
                 break;
             }
+            case MsgType::ClientUpdateNotify: {
+                if (len < sizeof(ClientUpdateNotifyPayload)) break;
+                ClientUpdateNotifyPayload notify{};
+                std::memcpy(&notify, data, sizeof(notify));
+                if (!hotReloadTriggered_ &&
+                    notify.newPayloadHash != 0 &&
+                    notify.newPayloadHash != hostApi_.loadedPayloadHash) {
+                    hotReloadTriggered_ = true;
+                    GCIV_LOG("Payload: ClientUpdateNotify received (newHash=%08X%08X curHash=%08X%08X size=%u chunks=%u)",
+                             static_cast<uint32_t>(notify.newPayloadHash >> 32),
+                             static_cast<uint32_t>(notify.newPayloadHash & 0xFFFFFFFFu),
+                             static_cast<uint32_t>(hostApi_.loadedPayloadHash >> 32),
+                             static_cast<uint32_t>(hostApi_.loadedPayloadHash & 0xFFFFFFFFu),
+                             static_cast<unsigned>(notify.totalBytes),
+                             static_cast<unsigned>(notify.totalChunks));
+                    hud_.PushToast("Server updated Grand Coop IV - hot-reloading...");
+                    if (hostApi_.requestHotReloadFn) {
+                        hostApi_.requestHotReloadFn(notify.newPayloadHash, "Server pushed client update");
+                    }
+                }
+                break;
+            }
             case MsgType::Disconnect: {
                 world_.ResetAll();
                 ride_.Reset();
@@ -268,10 +329,12 @@ private:
         }
     }
 
+    LoaderHostApi     hostApi_{};
+    bool              initialized_        = false;
     std::atomic<bool> shuttingDown_{ false };
     std::atomic<bool> inTick_{ false };
-    bool              firstWorldTickDone_ = false;
     bool              wasConnected_       = false;
+    bool              hotReloadTriggered_ = false;
     uint32_t          lastTickMs_         = 0;
 
     ClientConfig      cfg_;
@@ -282,23 +345,36 @@ private:
     HudMenu           hud_;
 };
 
-static DWORD WINAPI InitThreadProc(LPVOID param) {
-    GrandCoopIVApp::Instance().InitializeOnThread(static_cast<HMODULE>(param));
-    return 0;
+} // namespace gciv
+
+extern "C" {
+
+__declspec(dllexport) bool GCIV_Init(const gciv::LoaderHostApi* api) {
+    return gciv::GrandCoopIVPayload::Instance().Init(api);
 }
 
-} // namespace gciv
+__declspec(dllexport) void GCIV_OnTick() {
+    gciv::GrandCoopIVPayload::Instance().OnTick();
+}
+
+__declspec(dllexport) void GCIV_Shutdown() {
+    gciv::GrandCoopIVPayload::Instance().Shutdown();
+}
+
+__declspec(dllexport) bool GCIV_IsConnected() {
+    return gciv::GrandCoopIVPayload::Instance().IsConnected();
+}
+
+__declspec(dllexport) bool GCIV_IsMenuOpen() {
+    return gciv::GrandCoopIVPayload::Instance().IsMenuOpen();
+}
+
+} // extern "C"
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
     (void)lpReserved;
     if (ulReason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
-        HANDLE hThread = CreateThread(nullptr, 0, &gciv::InitThreadProc, hModule, 0, nullptr);
-        if (hThread) {
-            CloseHandle(hThread);
-        }
-    } else if (ulReason == DLL_PROCESS_DETACH) {
-        gciv::GrandCoopIVApp::Instance().Shutdown();
     }
     return TRUE;
 }

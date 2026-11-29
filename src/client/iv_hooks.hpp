@@ -16,6 +16,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../shared/loader_api.hpp"
+
 namespace gciv {
 
 // ---------------------------------------------------------------------------
@@ -28,6 +30,7 @@ public:
         return inst;
     }
 
+#ifndef GCIV_PAYLOAD_DLL
     void Init(HMODULE hMod) {
         std::lock_guard<std::mutex> lk(mu_);
         asiBase_ = reinterpret_cast<uintptr_t>(hMod);
@@ -67,7 +70,16 @@ public:
         }
     }
 
-    const std::string& GetAsiDir() const { return dir_; }
+    void LogLine(const char* msg) {
+        if (!msg) return;
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!fp_) return;
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        std::fprintf(fp_, "[%02u:%02u:%02u.%03u] %s\n",
+                     st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, msg);
+        std::fflush(fp_);
+    }
 
     void Log(const char* fmt, ...) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -83,17 +95,55 @@ public:
         std::fprintf(fp_, "\n");
         std::fflush(fp_);
     }
+#else
+    void AttachFromLoader(const LoaderHostApi* api) {
+        if (!api) return;
+        logFn_ = api->logFn;
+        dir_   = api->pluginsDir;
+        if (!dir_.empty() && dir_.back() != '\\' && dir_.back() != '/') {
+            dir_.push_back('\\');
+        }
+        if (dir_.empty()) {
+            dir_ = ".\\";
+        }
+    }
+
+    void Shutdown() {}
+
+    void LogLine(const char* msg) {
+        if (logFn_ && msg) {
+            logFn_(msg);
+        }
+    }
+
+    void Log(const char* fmt, ...) {
+        if (!logFn_ || !fmt) return;
+        char buf[1024];
+        va_list ap;
+        va_start(ap, fmt);
+        std::vsnprintf(buf, sizeof(buf), fmt, ap);
+        va_end(ap);
+        logFn_(buf);
+    }
+#endif
+
+    const std::string& GetAsiDir() const { return dir_; }
 
 private:
+#ifndef GCIV_PAYLOAD_DLL
     std::mutex mu_;
-    std::string dir_;
     std::string logPath_;
     FILE* fp_ = nullptr;
     uintptr_t asiBase_ = 0;
+#else
+    void (*logFn_)(const char* msg) = nullptr;
+#endif
+    std::string dir_;
 };
 
 #define GCIV_LOG(...) ::gciv::Logger::Instance().Log(__VA_ARGS__)
 
+#ifndef GCIV_PAYLOAD_DLL
 // ---------------------------------------------------------------------------
 // Safe PE pattern scanner across GTAIV.exe sections
 // ---------------------------------------------------------------------------
@@ -169,6 +219,7 @@ inline uintptr_t FindFirst(HMODULE mod, const char* pattern, size_t index = 0) {
 }
 
 } // namespace PatternScan
+#endif // !GCIV_PAYLOAD_DLL
 
 // ---------------------------------------------------------------------------
 // GTA IV 1.2.0.59 Pool layout (verified against GTAIV.exe disassembly)
@@ -267,6 +318,17 @@ public:
         return inst;
     }
 
+    static void Log(const char* fmt, ...) {
+        if (!fmt) return;
+        char buf[1024];
+        va_list ap;
+        va_start(ap, fmt);
+        std::vsnprintf(buf, sizeof(buf), fmt, ap);
+        va_end(ap);
+        Logger::Instance().LogLine(buf);
+    }
+
+#ifndef GCIV_PAYLOAD_DLL
     bool ResolvePatterns() {
         HMODULE exe = GetModuleHandleA(nullptr);
         if (!exe) {
@@ -404,6 +466,61 @@ public:
         hookInstalled_ = false;
     }
 
+    void InstallCrashLogger() {
+        prevCrashFilter_ = SetUnhandledExceptionFilter(&CrashFilterProc);
+    }
+
+    void RemoveCrashLogger() {
+        if (prevCrashFilter_) {
+            SetUnhandledExceptionFilter(prevCrashFilter_);
+            prevCrashFilter_ = nullptr;
+        }
+    }
+
+    void SetPayloadBase(uintptr_t base) { payloadBase_ = base; }
+
+    void PopulateLoaderHostApi(LoaderHostApi& api) {
+        EnsureNativeFnVerified();
+        api.abiVersion          = LOADER_ABI_VERSION;
+        api.structSize          = static_cast<uint32_t>(sizeof(LoaderHostApi));
+        api.exeBase             = exeBase_;
+        api.getNativeAddrFn     = reinterpret_cast<void*>(getNativeAddress_);
+        api.nativeTableSizePtr  = nativeTableSize_;
+        api.nativeTablePtr      = nativeTablePtr_;
+        api.pedPoolPtrPtr       = reinterpret_cast<void*>(pPedPool_);
+        api.vehPoolPtrPtr       = reinterpret_cast<void*>(pVehiclePool_);
+        api.currentCutsceneName = pszCurrentCutsceneName_;
+        api.loadscreenShownPtr  = bLoadscreenShown_;
+        api.currentEpisodePtr   = pCurrentEpisode_;
+    }
+
+    bool IsHookInstalled() const { return hookInstalled_; }
+#else
+    // Payload mode: attaches to pre-resolved addresses owned by GrandCoopIV.asi.
+    // Installs zero hooks, zero threads, and zero exception filters.
+    bool AttachFromLoader(const LoaderHostApi* api) {
+        if (!api) return false;
+        if (api->abiVersion != LOADER_ABI_VERSION || api->structSize < sizeof(LoaderHostApi)) {
+            return false;
+        }
+        Logger::Instance().AttachFromLoader(api);
+        exeBase_                = api->exeBase;
+        getNativeAddress_       = reinterpret_cast<GetNativeAddrFn>(api->getNativeAddrFn);
+        nativeFnVerified_       = (getNativeAddress_ != nullptr);
+        nativeTableSize_        = api->nativeTableSizePtr;
+        nativeTablePtr_         = api->nativeTablePtr;
+        pPedPool_               = reinterpret_cast<fwBasePool**>(api->pedPoolPtrPtr);
+        pVehiclePool_           = reinterpret_cast<fwBasePool**>(api->vehPoolPtrPtr);
+        pszCurrentCutsceneName_ = api->currentCutsceneName;
+        bLoadscreenShown_       = api->loadscreenShownPtr;
+        pCurrentEpisode_        = api->currentEpisodePtr;
+        setLastNativeHashFn_    = api->setLastNativeHashFn;
+        setTickPhaseFn_         = api->setTickPhaseFn;
+        handlerCache_.clear();
+        return getNativeAddress_ != nullptr || (nativeTableSize_ != nullptr && nativeTablePtr_ != nullptr);
+    }
+#endif
+
     NativeHandler GetNativeHandler(uint32_t hash) {
         if (hash == 0) return nullptr;
 
@@ -412,17 +529,9 @@ public:
             return it->second;
         }
 
-        // Verify candidate getNativeAddress picks the real script table once initialized
-        if (!nativeFnVerified_ && !nativeFnCandidates_.empty()) {
-            static constexpr uint32_t kGetPlayerIdHash = 0x62E319C6u;
-            for (auto fn : nativeFnCandidates_) {
-                if (fn && fn(kGetPlayerIdHash) != nullptr) {
-                    getNativeAddress_ = fn;
-                    nativeFnVerified_ = true;
-                    break;
-                }
-            }
-        }
+#ifndef GCIV_PAYLOAD_DLL
+        EnsureNativeFnVerified();
+#endif
 
         NativeHandler fn = nullptr;
         if (getNativeAddress_) {
@@ -460,7 +569,7 @@ public:
         NativeContext ctx;
         (ctx.Push(args), ...);
 
-        lastNativeHash_ = hash;
+        SetLastNativeHash(hash);
         NativeHandler fn = GetNativeHandler(hash);
         if (fn) {
             fn(&ctx);
@@ -477,21 +586,21 @@ public:
         }
     }
 
+    void SetLastNativeHash(uint32_t hash) {
+        lastNativeHash_ = hash;
+#ifdef GCIV_PAYLOAD_DLL
+        if (setLastNativeHashFn_) setLastNativeHashFn_(hash);
+#endif
+    }
     uint32_t GetLastNativeHash() const { return lastNativeHash_; }
     uintptr_t GetExeBase() const { return exeBase_; }
-    void SetTickPhase(const char* phase) { tickPhase_ = phase; }
+    void SetTickPhase(const char* phase) {
+        tickPhase_ = phase;
+#ifdef GCIV_PAYLOAD_DLL
+        if (setTickPhaseFn_) setTickPhaseFn_(phase);
+#endif
+    }
     const char* GetTickPhase() const { return tickPhase_ ? tickPhase_ : "none"; }
-
-    void InstallCrashLogger() {
-        prevCrashFilter_ = SetUnhandledExceptionFilter(&CrashFilterProc);
-    }
-
-    void RemoveCrashLogger() {
-        if (prevCrashFilter_) {
-            SetUnhandledExceptionFilter(prevCrashFilter_);
-            prevCrashFilter_ = nullptr;
-        }
-    }
 
     bool IsLoadscreenShown() const {
         if (!bLoadscreenShown_) return false;
@@ -559,18 +668,31 @@ public:
         return pedObj[0xA60] == 1;
     }
 
-    bool IsHookInstalled() const { return hookInstalled_; }
-
 private:
+#ifndef GCIV_PAYLOAD_DLL
+    void EnsureNativeFnVerified() {
+        if (!nativeFnVerified_ && !nativeFnCandidates_.empty()) {
+            static constexpr uint32_t kGetPlayerIdHash = 0x62E319C6u;
+            for (auto fn : nativeFnCandidates_) {
+                if (fn && fn(kGetPlayerIdHash) != nullptr) {
+                    getNativeAddress_ = fn;
+                    nativeFnVerified_ = true;
+                    break;
+                }
+            }
+        }
+    }
+
     static LONG WINAPI CrashFilterProc(EXCEPTION_POINTERS* ep) {
         auto& self = Instance();
         if (ep && ep->ExceptionRecord) {
             uintptr_t addr = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
-            GCIV_LOG("CRASH: code=0x%08X addr=0x%08X (exeBase=0x%08X asiBase=0x%08X) phase='%s' lastNative=0x%08X",
+            GCIV_LOG("CRASH: code=0x%08X addr=0x%08X (exeBase=0x%08X asiBase=0x%08X payloadBase=0x%08X) phase='%s' lastNative=0x%08X",
                      static_cast<uint32_t>(ep->ExceptionRecord->ExceptionCode),
                      static_cast<uint32_t>(addr),
                      static_cast<uint32_t>(self.exeBase_),
                      static_cast<uint32_t>(Logger::Instance().GetAsiBase()),
+                     static_cast<uint32_t>(self.payloadBase_),
                      self.GetTickPhase(),
                      self.lastNativeHash_);
             if (ep->ContextRecord) {
@@ -601,19 +723,25 @@ private:
         }
     }
 
-    uintptr_t       exeBase_                = 0;
     uintptr_t       gameProcessCallSite_    = 0;
     int32_t         savedOrigRel32_         = 0;
     GameProcessFn   origGameProcess_        = nullptr;
     TickCallbackFn  tickCb_                 = nullptr;
     bool            hookInstalled_          = false;
+    uintptr_t       payloadBase_            = 0;
+    LPTOP_LEVEL_EXCEPTION_FILTER prevCrashFilter_ = nullptr;
+    std::vector<GetNativeAddrFn> nativeFnCandidates_;
+#else
+    void (*setLastNativeHashFn_)(uint32_t hash) = nullptr;
+    void (*setTickPhaseFn_)(const char* phase)  = nullptr;
+#endif
+
+    uintptr_t       exeBase_                = 0;
     uint32_t        lastNativeHash_         = 0;
     const char*     tickPhase_              = "init";
-    LPTOP_LEVEL_EXCEPTION_FILTER prevCrashFilter_ = nullptr;
 
     GetNativeAddrFn getNativeAddress_       = nullptr;
     bool            nativeFnVerified_       = false;
-    std::vector<GetNativeAddrFn> nativeFnCandidates_;
     uint32_t*       nativeTableSize_        = nullptr;
     uint32_t**      nativeTablePtr_         = nullptr;
 

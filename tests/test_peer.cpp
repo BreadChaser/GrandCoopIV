@@ -6,11 +6,14 @@
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <utime.h>
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cinttypes>
 #include <cmath>
 #include <csignal>
 #include <cstddef>
@@ -19,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -102,6 +106,9 @@ public:
         if (flags >= 0) {
             fcntl(sock_, F_SETFL, flags | O_NONBLOCK);
         }
+        int bufSize = 256 * 1024;
+        setsockopt(sock_, SOL_SOCKET, SO_SNDBUF, &bufSize, sizeof(bufSize));
+        setsockopt(sock_, SOL_SOCKET, SO_RCVBUF, &bufSize, sizeof(bufSize));
 
         std::memset(&serverAddr_, 0, sizeof(serverAddr_));
         serverAddr_.sin_family = AF_INET;
@@ -451,6 +458,27 @@ private:
                 }
                 break;
 
+            case gciv::MsgType::ClientManifestResp:
+                if (verboseLog_ && payloadLen >= sizeof(gciv::ClientManifestRespPayload)) {
+                    gciv::ClientManifestRespPayload resp{};
+                    std::memcpy(&resp, payload, sizeof(resp));
+                    std::printf("[Peer:%s] ClientManifestResp: has=%u bytes=%u chunks=%u hash=0x%016" PRIx64 " server='%s'\n",
+                                username_.c_str(), static_cast<unsigned>(resp.hasPayload),
+                                resp.totalBytes, resp.totalChunks, resp.payloadHash,
+                                readFixedString(resp.serverName).c_str());
+                }
+                break;
+
+            case gciv::MsgType::ClientUpdateNotify:
+                if (verboseLog_ && payloadLen >= sizeof(gciv::ClientUpdateNotifyPayload)) {
+                    gciv::ClientUpdateNotifyPayload notify{};
+                    std::memcpy(&notify, payload, sizeof(notify));
+                    std::printf("[Peer:%s] ClientUpdateNotify: newHash=0x%016" PRIx64 " bytes=%u chunks=%u\n",
+                                username_.c_str(), notify.newPayloadHash,
+                                notify.totalBytes, notify.totalChunks);
+                }
+                break;
+
             case gciv::MsgType::Disconnect:
                 if (verboseLog_) {
                     std::printf("[Peer:%s] Server sent Disconnect.\n", username_.c_str());
@@ -503,7 +531,7 @@ bool hasPacket(const UdpPeer& peer, gciv::MsgType type,
     return false;
 }
 
-int runAutoSuite(uint16_t port) {
+int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
     std::printf("=== Grand Coop IV Automated Protocol Test Suite (127.0.0.1:%u) ===\n",
                 static_cast<unsigned>(port));
 
@@ -515,7 +543,7 @@ int runAutoSuite(uint16_t port) {
     }
 
     int passed = 0;
-    const int total = 8;
+    const int total = 9;
     auto report = [&](int num, const char* name, bool ok, const std::string& detail = "") {
         if (ok) {
             ++passed;
@@ -883,6 +911,254 @@ int runAutoSuite(uint16_t port) {
         report(8, "Disconnect failover (Host disconnect promotes Partner)", failoverOk);
     }
 
+    // Test 9: Unconnected client payload streaming (manifest + chunked download + live file-watch notify)
+    {
+        partner.sendPing();
+
+        std::vector<uint8_t> expectedBytes;
+        uint64_t expectedHash = 0;
+        bool hasDiskFile = false;
+        if (!payloadFilePath.empty()) {
+            std::ifstream in(payloadFilePath, std::ios::binary | std::ios::ate);
+            if (in.is_open()) {
+                std::streamoff sz = in.tellg();
+                if (sz > 0) {
+                    in.seekg(0, std::ios::beg);
+                    expectedBytes.resize(static_cast<size_t>(sz));
+                    if (in.read(reinterpret_cast<char*>(expectedBytes.data()), sz)) {
+                        expectedHash = gciv::ComputeFnv1a64(expectedBytes.data(), expectedBytes.size());
+                        hasDiskFile = true;
+                    } else {
+                        expectedBytes.clear();
+                    }
+                }
+            }
+        }
+
+        UdpPeer loader("PayloadLoader", false);
+        bool streamOk = loader.open("127.0.0.1", port);
+        gciv::ClientManifestRespPayload manifest{};
+        bool gotManifest = false;
+
+        if (streamOk) {
+            uint64_t deadline = nowMs() + 2000;
+            uint64_t lastReqMs = 0;
+            while (nowMs() < deadline && !gotManifest) {
+                uint64_t now = nowMs();
+                if (now - lastReqMs >= 200) {
+                    lastReqMs = now;
+                    gciv::ClientManifestReqPayload mreq{};
+                    mreq.cachedHash = 0;
+                    mreq.loaderAbiVersion = gciv::LOADER_ABI_VERSION;
+                    mreq.reserved = 0;
+                    loader.sendUnreliable(gciv::MsgType::ClientManifestReq, &mreq, sizeof(mreq));
+                }
+                loader.poll();
+                partner.poll();
+                partner.tick(now);
+
+                for (const auto& pkt : loader.inbox()) {
+                    if (static_cast<gciv::MsgType>(pkt.hdr.type) == gciv::MsgType::ClientManifestResp &&
+                        pkt.payload.size() >= sizeof(gciv::ClientManifestRespPayload)) {
+                        std::memcpy(&manifest, pkt.payload.data(), sizeof(manifest));
+                        gotManifest = true;
+                        break;
+                    }
+                }
+                if (!gotManifest) {
+                    usleep(5000);
+                }
+            }
+        }
+
+        uint32_t expectedChunks = (manifest.chunkSize > 0)
+            ? static_cast<uint32_t>(
+                  (static_cast<uint64_t>(manifest.totalBytes) + manifest.chunkSize - 1u) /
+                  manifest.chunkSize)
+            : 0;
+
+        bool manifestOk = gotManifest &&
+                          manifest.hasPayload == 1 &&
+                          manifest.totalBytes > 0 &&
+                          manifest.chunkSize == gciv::PAYLOAD_CHUNK_BYTES &&
+                          manifest.totalChunks == expectedChunks &&
+                          (!hasDiskFile ||
+                           (manifest.totalBytes == expectedBytes.size() &&
+                            manifest.payloadHash == expectedHash));
+
+        bool downloadOk = false;
+        uint32_t chunksGot = 0;
+        uint64_t dlHash = 0;
+
+        if (manifestOk) {
+            loader.clearInbox();
+            std::vector<uint8_t> assembled(manifest.totalBytes, 0);
+            std::vector<uint8_t> received(manifest.totalChunks, 0);
+            std::vector<uint64_t> lastReqTime(manifest.totalChunks, 0);
+
+            uint32_t firstMissing = 0;
+            uint64_t dlDeadline = nowMs() + 8000;
+            uint64_t lastPingMs = nowMs();
+
+            while (chunksGot < manifest.totalChunks && nowMs() < dlDeadline) {
+                uint64_t now = nowMs();
+                if (now - lastPingMs >= 1500) {
+                    lastPingMs = now;
+                    partner.sendPing();
+                }
+
+                // Sliding window: up to 4 bursts of 16 chunks (64 chunks) in flight
+                int burstsSent = 0;
+                uint32_t scan = firstMissing;
+                while (scan < manifest.totalChunks && burstsSent < 4 &&
+                       scan < firstMissing + 64) {
+                    if (!received[scan] && (lastReqTime[scan] == 0 || now - lastReqTime[scan] >= 120)) {
+                        gciv::ClientChunkReqPayload creq{};
+                        creq.payloadHash = manifest.payloadHash;
+                        creq.startChunk = scan;
+                        creq.count = 16;
+                        creq.reserved = 0;
+                        loader.sendUnreliable(gciv::MsgType::ClientChunkReq, &creq, sizeof(creq));
+
+                        uint32_t burstEnd = std::min<uint32_t>(scan + 16, manifest.totalChunks);
+                        for (uint32_t k = scan; k < burstEnd; ++k) {
+                            if (!received[k]) {
+                                lastReqTime[k] = now;
+                            }
+                        }
+                        scan = burstEnd;
+                        ++burstsSent;
+                    } else {
+                        ++scan;
+                    }
+                }
+
+                loader.poll();
+                partner.poll();
+                partner.tick(now);
+
+                constexpr size_t kChunkHdrBytes = offsetof(gciv::ClientChunkDataPayload, data);
+                for (const auto& pkt : loader.inbox()) {
+                    if (static_cast<gciv::MsgType>(pkt.hdr.type) != gciv::MsgType::ClientChunkData) {
+                        continue;
+                    }
+                    if (pkt.payload.size() < kChunkHdrBytes) {
+                        continue;
+                    }
+                    gciv::ClientChunkDataPayload chunk{};
+                    std::memcpy(&chunk, pkt.payload.data(), kChunkHdrBytes);
+                    if (chunk.payloadHash != manifest.payloadHash ||
+                        chunk.chunkIndex >= manifest.totalChunks ||
+                        chunk.dataLen > gciv::PAYLOAD_CHUNK_BYTES ||
+                        pkt.payload.size() < kChunkHdrBytes + chunk.dataLen) {
+                        continue;
+                    }
+                    size_t offset = static_cast<size_t>(chunk.chunkIndex) * gciv::PAYLOAD_CHUNK_BYTES;
+                    if (offset + chunk.dataLen > assembled.size()) {
+                        continue;
+                    }
+                    if (!received[chunk.chunkIndex]) {
+                        std::memcpy(assembled.data() + offset,
+                                    pkt.payload.data() + kChunkHdrBytes,
+                                    chunk.dataLen);
+                        received[chunk.chunkIndex] = 1;
+                        ++chunksGot;
+                    }
+                }
+                loader.clearInbox();
+
+                while (firstMissing < manifest.totalChunks && received[firstMissing]) {
+                    ++firstMissing;
+                }
+
+                if (chunksGot < manifest.totalChunks) {
+                    usleep(1000);
+                }
+            }
+
+            if (chunksGot == manifest.totalChunks) {
+                dlHash = gciv::ComputeFnv1a64(assembled.data(), assembled.size());
+                downloadOk = (dlHash == manifest.payloadHash) &&
+                             (!hasDiskFile || assembled == expectedBytes);
+            }
+        }
+
+        loader.closeSock();
+
+        bool hotReloadChecked = false;
+        bool hotReloadOk = true;
+        uint64_t newExpectedHash = 0;
+
+        if (downloadOk && hasDiskFile && access(payloadFilePath.c_str(), W_OK) == 0 &&
+            expectedBytes.size() > 32) {
+            hotReloadChecked = true;
+            hotReloadOk = false;
+
+            partner.clearInbox();
+            partner.sendPing();
+
+            struct stat beforeSt{};
+            bool hadBeforeStat = (stat(payloadFilePath.c_str(), &beforeSt) == 0);
+
+            std::vector<uint8_t> modifiedBytes = expectedBytes;
+            modifiedBytes[16] ^= 0x5Au;
+            newExpectedHash = gciv::ComputeFnv1a64(modifiedBytes.data(), modifiedBytes.size());
+
+            bool wroteOk = false;
+            {
+                std::ofstream out(payloadFilePath, std::ios::binary | std::ios::trunc);
+                if (out.is_open()) {
+                    out.write(reinterpret_cast<const char*>(modifiedBytes.data()),
+                              static_cast<std::streamsize>(modifiedBytes.size()));
+                    out.flush();
+                    wroteOk = out.good();
+                }
+            }
+
+            if (wroteOk) {
+                struct stat afterSt{};
+                time_t baseTime = (stat(payloadFilePath.c_str(), &afterSt) == 0)
+                    ? afterSt.st_mtime
+                    : (hadBeforeStat ? beforeSt.st_mtime : 0);
+                if (hadBeforeStat && baseTime <= beforeSt.st_mtime) {
+                    baseTime = beforeSt.st_mtime + 2;
+                } else {
+                    baseTime += 2;
+                }
+                struct utimbuf ub{};
+                ub.actime = baseTime;
+                ub.modtime = baseTime;
+                utime(payloadFilePath.c_str(), &ub);
+
+                hotReloadOk = waitFor({&partner}, [&]() {
+                    return hasPacket<gciv::ClientUpdateNotifyPayload>(
+                        partner, gciv::MsgType::ClientUpdateNotify,
+                        [&](const gciv::PacketHeader& hdr, const gciv::ClientUpdateNotifyPayload& n) {
+                            return (hdr.flags & gciv::FLAG_RELIABLE) != 0 &&
+                                   n.newPayloadHash == newExpectedHash &&
+                                   n.totalBytes == modifiedBytes.size() &&
+                                   n.totalChunks == manifest.totalChunks;
+                        });
+                }, 4000);
+            }
+        }
+
+        std::ostringstream detail;
+        char hashBuf[32];
+        std::snprintf(hashBuf, sizeof(hashBuf), "0x%016" PRIx64, manifest.payloadHash);
+        detail << "bytes=" << manifest.totalBytes
+               << " chunks=" << chunksGot << "/" << manifest.totalChunks
+               << " hash=" << hashBuf;
+        if (hotReloadChecked) {
+            char newHashBuf[32];
+            std::snprintf(newHashBuf, sizeof(newHashBuf), "0x%016" PRIx64, newExpectedHash);
+            detail << " hotReload=" << (hotReloadOk ? "OK" : "FAIL")
+                   << " newHash=" << newHashBuf;
+        }
+        report(9, "Client payload streaming (manifest + chunked download + live watch)",
+               manifestOk && downloadOk && hotReloadOk, detail.str());
+    }
+
     partner.sendDisconnect();
     partner.closeSock();
 
@@ -1155,7 +1431,7 @@ int runInteractive(const std::string& ip, uint16_t port, const std::string& user
 void printUsage(const char* argv0) {
     std::fprintf(stderr,
                  "Usage:\n"
-                 "  %s --auto-suite <port>\n"
+                 "  %s --auto-suite <port> [payloadFilePath | --payload-file <path>]\n"
                  "  %s --interactive <ip> <port> <username>\n",
                  argv0, argv0);
 }
@@ -1171,7 +1447,15 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "Invalid port: %s\n", argv[2]);
             return 1;
         }
-        return runAutoSuite(static_cast<uint16_t>(port));
+        std::string payloadFile;
+        if (argc >= 4) {
+            if (std::string(argv[3]) == "--payload-file" && argc >= 5) {
+                payloadFile = argv[4];
+            } else {
+                payloadFile = argv[3];
+            }
+        }
+        return runAutoSuite(static_cast<uint16_t>(port), payloadFile);
     }
 
     if (argc >= 5 && std::string(argv[1]) == "--interactive") {

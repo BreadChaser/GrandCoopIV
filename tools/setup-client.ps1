@@ -1,7 +1,8 @@
 # Grand Coop IV - Windows Client Setup Script
 # Detects GTA IV: The Complete Edition (1.2.0.59), checks FusionFix / dinput8.dll,
-# installs GrandCoopIV.asi into GTAIV\plugins\, writes GrandCoopIV.ini non-destructively,
-# and verifies every required file.
+# installs the permanent one-time GrandCoopIV.asi loader into GTAIV\plugins\
+# (future client updates stream automatically from the server on join),
+# writes GrandCoopIV.ini non-destructively, and verifies every required file.
 
 [CmdletBinding()]
 param(
@@ -241,7 +242,8 @@ function Resolve-TargetGameDir {
 }
 
 Write-Header "Grand Coop IV - Client Setup (Windows)"
-Write-Host "Every player (Host and Partners) needs GrandCoopIV.asi in GTAIV\plugins\."
+Write-Host "Installs the permanent one-time GrandCoopIV.asi loader into GTAIV\plugins\."
+Write-Host "Future client updates stream automatically from the server on join (no manual updates)."
 Write-Host "Targets GTA IV: The Complete Edition (1.2.0.59) - no downgrade required."
 
 $targetDir = Resolve-TargetGameDir
@@ -318,9 +320,9 @@ try {
     }
 
     # ------------------------------------------------------------------
-    # 2. Install GrandCoopIV.asi into GTAIV\plugins\
+    # 2. Install permanent one-time GrandCoopIV.asi loader into GTAIV\plugins\
     # ------------------------------------------------------------------
-    Write-Step "Installing GrandCoopIV.asi..."
+    Write-Step "Installing permanent one-time GrandCoopIV.asi loader..."
     New-Item -ItemType Directory -Path $pluginsDir -Force | Out-Null
 
     $localAsi = Find-LocalAsi
@@ -403,10 +405,10 @@ finally {
 Write-Header "Verification Checklist ($targetDir)"
 
 $checks = @(
-    @{ Label = "GTAIV.exe (GTA IV Complete Edition)";            Ok = (Test-Path -LiteralPath (Join-Path $targetDir "GTAIV.exe")) },
-    @{ Label = "dinput8.dll (FusionFix / Ultimate ASI Loader)";  Ok = (Test-Path -LiteralPath (Join-Path $targetDir "dinput8.dll")) },
-    @{ Label = "plugins\GrandCoopIV.asi";                        Ok = (Test-Path -LiteralPath $asiDest) },
-    @{ Label = "plugins\GrandCoopIV.ini";                        Ok = (Test-Path -LiteralPath $iniDest) }
+    @{ Label = "GTAIV.exe (GTA IV Complete Edition)";                   Ok = (Test-Path -LiteralPath (Join-Path $targetDir "GTAIV.exe")) },
+    @{ Label = "dinput8.dll (FusionFix / Ultimate ASI Loader)";         Ok = (Test-Path -LiteralPath (Join-Path $targetDir "dinput8.dll")) },
+    @{ Label = "plugins\GrandCoopIV.asi (permanent one-time loader)";   Ok = (Test-Path -LiteralPath $asiDest) },
+    @{ Label = "plugins\GrandCoopIV.ini";                               Ok = (Test-Path -LiteralPath $iniDest) }
 )
 
 $missingCount = 0
@@ -422,7 +424,12 @@ foreach ($item in $checks) {
 Write-Host ""
 if ($missingCount -eq 0) {
     Write-Host "All client files are in place! Launch GTA IV into Story Mode and press F9 to connect." -ForegroundColor Green
+    Write-Host "You won't need to manually update GrandCoopIV.asi -- future client updates stream"
+    Write-Host "automatically from the server on join (and hot-reload live without restarting GTA IV)."
 } else {
     Write-Host "$missingCount required item(s) still missing (see [MISSING] lines above)." -ForegroundColor Yellow
     Write-Host "Once added, launch GTA IV into Story Mode and press F9 to connect."
 }
+Write-Host ""
+Write-Host "[SECURITY NOTE] Connecting downloads and loads a native client DLL from the server" -ForegroundColor Yellow
+Write-Host "into GTA IV. ONLY connect to servers run by people you completely trust." -ForegroundColor Yellow

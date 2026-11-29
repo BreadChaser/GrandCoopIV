@@ -26,10 +26,16 @@ enum class ActiveMenu : uint8_t {
 
 class HudMenu {
 public:
+    using OpenConnectMenuFn = std::function<void()>;
+
+    void SetOpenConnectMenuCallback(OpenConnectMenuFn fn) { openConnectMenuFn_ = std::move(fn); }
+    bool IsMenuOpen() const { return activeMenu_ != ActiveMenu::None; }
+
     void PushToast(const std::string& text) {
         uint32_t now = GetTickCount();
         // Avoid identical duplicate spam within 1.5s
-        if (!toasts_.empty() && toasts_.back().text == text && (now - toasts_.back().createdMs < 1500)) {
+        if (!toasts_.empty() && toasts_.back().text == text &&
+            now >= toasts_.back().createdMs && (now - toasts_.back().createdMs < 1500)) {
             return;
         }
         toasts_.push_back({ text, now, 4200 });
@@ -56,7 +62,12 @@ public:
         // 1. Global hotkeys (only when game window is focused and not typing in a text field)
         if (focused && editingField_ < 0) {
             if (WasKeyJustPressed(VK_F9)) {
+#ifdef GCIV_PAYLOAD_DLL
+                // Loader owns the F9 Connect / Auto-Updater UI; close any payload menu cleanly
+                CloseMenu();
+#else
                 ToggleMenu(ActiveMenu::Connect);
+#endif
             } else if (WasKeyJustPressed(VK_F7)) {
                 ToggleMenu(ActiveMenu::CoopMain);
             } else if (WasKeyJustPressed(VK_F6)) {
@@ -92,9 +103,12 @@ public:
         }
 
         // 4. Draw & handle active overlay menu
+#ifndef GCIV_PAYLOAD_DLL
         if (activeMenu_ == ActiveMenu::Connect) {
             RenderConnectMenu(nowMs, focused, cfg, net);
-        } else if (activeMenu_ == ActiveMenu::CoopMain) {
+        } else
+#endif
+        if (activeMenu_ == ActiveMenu::CoopMain) {
             RenderCoopMainMenu(nowMs, focused, cfg, net, world, ride, studio);
         } else if (activeMenu_ == ActiveMenu::CharStudio) {
             RenderCharStudioMenu(nowMs, focused, net, studio);
@@ -325,6 +339,7 @@ private:
         return action;
     }
 
+#ifndef GCIV_PAYLOAD_DLL
     // --- F9 Connect Menu ---
     void RenderConnectMenu(uint32_t nowMs, bool focused, ClientConfig& cfg, NetClient& net) {
         // Active inline text editing
@@ -403,6 +418,7 @@ private:
         }
         (void)nowMs;
     }
+#endif // !GCIV_PAYLOAD_DLL
 
     // --- F7 Grand Coop IV Main Menu ---
     void RenderCoopMainMenu(uint32_t nowMs, bool focused, ClientConfig& cfg, NetClient& net,
@@ -482,7 +498,14 @@ private:
                 case 10:
                     cfg.autoFollowHost = !cfg.autoFollowHost; cfg.Save(); break;
                 case 11:
-                    if (!toggle) OpenMenu(ActiveMenu::Connect);
+                    if (!toggle) {
+#ifdef GCIV_PAYLOAD_DLL
+                        CloseMenu();
+                        if (openConnectMenuFn_) openConnectMenuFn_();
+#else
+                        OpenMenu(ActiveMenu::Connect);
+#endif
+                    }
                     break;
                 default: break;
             }
@@ -664,6 +687,7 @@ private:
         }
     }
 
+#ifndef GCIV_PAYLOAD_DLL
     // --- Inline Text Field Editing (F9 Connect Menu) ---
     void BeginTextEdit(int fieldIdx, const std::string& initial) {
         editingField_ = fieldIdx;
@@ -727,6 +751,7 @@ private:
             if (editBuf_.size() < maxLen) editBuf_.push_back(' ');
         }
     }
+#endif // !GCIV_PAYLOAD_DLL
 
     ActiveMenu            activeMenu_     = ActiveMenu::None;
     int                   selectedIdx_    = 0;
@@ -743,6 +768,7 @@ private:
     int                   selectedProp_   = 0;
 
     std::deque<ToastItem> toasts_;
+    OpenConnectMenuFn     openConnectMenuFn_;
 };
 
 } // namespace gciv
