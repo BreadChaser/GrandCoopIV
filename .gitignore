@@ -1,0 +1,23 @@
+# Build outputs
+dist/
+build/
+*.o
+*.obj
+*.exe
+*.asi
+*.dll
+*.so
+
+# Runtime server data
+profiles/
+GrandCoopIV.Server.ini
+!server-template/GrandCoopIV.Server.ini
+*.log
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*~
