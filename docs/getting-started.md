@@ -222,6 +222,19 @@ should see:
 
 ---
 
+#### Optional: run it in Docker
+
+The repo ships a `Dockerfile` that builds the server as a static binary in an image of about 3 MB, together with the client
+payload it serves. From the repo root:
+
+```bash
+docker compose up -d --build
+```
+
+The server listens on UDP 4498 and keeps `GrandCoopIV.Server.ini` and the player profiles in `./data` (chown it to the
+container user if you run with `user:`). Use `docker run` instead if you prefer: `-p 4498:4498/udp -v "$PWD/data:/data"`.
+The server has no authentication, so publish the port only on a LAN or a VPN.
+
 ## 3. Joining and playing together
 
 1. Make sure every player loads into the **same episode** (**GTA IV**,
