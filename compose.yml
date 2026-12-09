@@ -1,0 +1,12 @@
+# Dedicated server in Docker: `docker compose up -d --build`
+# Config and player profiles persist in ./data. The server has no authentication, so keep UDP 4498 on a LAN or VPN.
+services:
+  grandcoop:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    mem_limit: 32m
+    ports:
+      - "4498:4498/udp"
+    volumes:
+      - ./data:/data
