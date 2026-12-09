@@ -27,6 +27,14 @@ g++ -O2 -std=c++17 -Wall -Wextra -Isrc \
     tests/test_peer.cpp \
     -o dist/tests/test_peer
 
+echo "[build] Compiling sync policy unit tests -> dist/tests/test_sync_policies"
+g++ -O2 -std=c++17 -Wall -Wextra -Isrc \
+    tests/test_sync_policies.cpp \
+    -o dist/tests/test_sync_policies
+
+echo "[build] Running sync policy unit tests (gates the build)"
+./dist/tests/test_sync_policies
+
 if [[ -f src/client/loader_main.cpp ]]; then
     echo "[build] Compiling Windows permanent loader ASI -> dist/client/GrandCoopIV.asi"
     i686-w64-mingw32-g++ -shared -O2 -s -ffunction-sections -fdata-sections -Wl,--gc-sections -std=c++17 -Wall -Wextra -static -static-libgcc -static-libstdc++ -Isrc \

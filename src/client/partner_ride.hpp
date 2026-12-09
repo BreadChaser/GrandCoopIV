@@ -264,6 +264,12 @@ public:
                 if (msg[0] != '\0') Notify(msg);
                 break;
             }
+            case CoopCmdKind::ExplosionSync:
+            case CoopCmdKind::ClearWanted:
+            case CoopCmdKind::RadioSync: {
+                world.OnCoopCmdExt(cmd, senderId, net, nowMs);
+                break;
+            }
             default:
                 break;
         }

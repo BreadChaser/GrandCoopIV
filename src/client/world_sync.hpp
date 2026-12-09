@@ -4,7 +4,9 @@
 #include "config.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
+#include "world_sync_ext.hpp"
 #include "../shared/protocol.hpp"
+#include "../shared/sync_policies.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -103,6 +105,8 @@ struct RemotePlayer {
     uint32_t           appliedProfileVer = 0;
     uint32_t           lastWeapon = 0;
     uint32_t           lastTaskMs = 0;
+    ext::PlayerPoseRing poses;
+    bool               lastCollisionRelaxed = false;
 };
 
 struct SyncedVehicleEntry {
@@ -118,6 +122,7 @@ struct SyncedVehicleEntry {
     uint8_t           lastC1 = 255, lastC2 = 255, lastC3 = 255, lastC4 = 255;
     uint32_t          lastLightRefreshMs = 0;
     uint32_t          lastKnownHealth = 1000;
+    ext::VehiclePoseRing poses;
 };
 
 struct SyncedPedEntry {
@@ -130,6 +135,8 @@ struct SyncedPedEntry {
     uint32_t      lastWeapon = 0;
     uint32_t      lastKnownHealth = 200;
     uint32_t      lastTaskMs = 0;
+    uint32_t      lethalHitMs = 0;
+    ext::PedPoseRing poses;
 };
 
 class WorldSync {
@@ -170,6 +177,9 @@ public:
         hasWorldState_ = false;
         iv::ReleaseWeather();
         iv::ReleaseTimeOfDay();
+        explosionHelper_.Reset();
+        radioHelper_.Reset();
+        wantedGuard_.Clear();
     }
 
     // --- Roster Events ---
@@ -220,9 +230,19 @@ public:
         rp.hasState    = true;
         rp.lastStateMs = nowMs;
         rp.episode     = ps.episode;
+
+        ext::RemotePlayerPose pose{};
+        pose.posX    = ps.posX;
+        pose.posY    = ps.posY;
+        pose.posZ    = ps.posZ;
+        pose.velX    = ps.velX;
+        pose.velY    = ps.velY;
+        pose.velZ    = ps.velZ;
+        pose.heading = ps.heading;
+        rp.poses.Push(pose, nowMs);
     }
 
-    void OnWorldState(const WorldStatePayload& ws, bool isHost) {
+    void OnWorldState(const WorldStatePayload& ws, bool isHost, uint32_t nowMs) {
         if (isHost) return;
         lastWorldState_ = ws;
         hasWorldState_  = true;
@@ -237,11 +257,15 @@ public:
             iv::SetTimeOfDay(ws.hour, ws.minute);
         }
 
-        // Apply wanted level if different
+        // Apply wanted level if different (guarded: never during cutscenes and
+        // never right after a local clear, so stars do not flicker back)
         iv::Player pid = iv::GetPlayerId();
         uint32_t curWanted = 0;
         iv::StoreWantedLevel(pid, &curWanted);
-        if (curWanted != ws.wantedLevel) {
+        const bool inCutscene = hostCutsceneActive_ || partnerInCutscene_;
+        if (wantedGuard_.ShouldApplyHostWanted(ws.wantedLevel,
+                                               static_cast<uint8_t>(curWanted),
+                                               inCutscene, nowMs)) {
             if (ws.wantedLevel == 0) {
                 iv::ClearWantedLevel(pid);
             } else {
@@ -269,6 +293,7 @@ public:
                 entry.data       = vd;
                 entry.data.ownerPlayerId = senderId;
                 entry.lastRecvMs = nowMs;
+                PushVehiclePose(entry, vd, nowMs);
                 auto hit = hostVehNetToHandle_.find(vd.netId);
                 if (hit != hostVehNetToHandle_.end() && iv::DoesVehicleExist(hit->second)) {
                     entry.handle = hit->second;
@@ -285,6 +310,7 @@ public:
             entry.netId      = vd.netId;
             entry.data       = vd;
             entry.lastRecvMs = nowMs;
+            PushVehiclePose(entry, vd, nowMs);
         }
     }
 
@@ -298,6 +324,7 @@ public:
             entry.netId      = pd.netId;
             entry.data       = pd;
             entry.lastRecvMs = nowMs;
+            PushPedPose(entry, pd, nowMs);
         }
     }
 
@@ -403,7 +430,12 @@ public:
         // 4. Update all remote players & floating nametags
         UpdateRemotePlayers(nowMs, dt, localPed, studio, isHost);
 
-        // 5. Role-specific world sync
+        // 5. Explosion probe/relay + shared vehicle radio sync (Host and Partner)
+        explosionHelper_.TickLocalExplosionProbe(nowMs, localPed, net.GetLocalPlayerId(), net);
+        radioHelper_.TickSharedRadioSync(nowMs, localPed, net,
+            [this, isHost](iv::Vehicle veh) { return GetNetIdForLocalVehicle(veh, isHost); });
+
+        // 6. Role-specific world sync
         if (isHost) {
             TickHost(nowMs, dt, localPed, net);
         } else {
@@ -462,6 +494,38 @@ public:
         return isHost ? hostPedNetToHandle_.size() : partnerPeds_.size();
     }
 
+    // --- Clear-wanted broadcast & extended CoopCmd dispatch ---
+    void ClearWantedAll(NetClient& net, uint32_t nowMs) {
+        ext::BroadcastClearWanted(net, nowMs, wantedGuard_);
+    }
+
+    void OnCoopCmdExt(const CoopCmdPayload& cmd, uint32_t senderId, NetClient& net, uint32_t nowMs) {
+        auto kind = static_cast<CoopCmdKind>(cmd.kind);
+        switch (kind) {
+            case CoopCmdKind::ExplosionSync: {
+                if (senderId == net.GetLocalPlayerId()) return;
+                explosionHelper_.ApplyRemoteExplosion(senderId, cmd.x, cmd.y, cmd.z,
+                                                      cmd.flag, nowMs);
+                break;
+            }
+            case CoopCmdKind::ClearWanted: {
+                if (senderId == net.GetLocalPlayerId()) return;
+                ext::OnClearWantedCmd(wantedGuard_, nowMs);
+                break;
+            }
+            case CoopCmdKind::RadioSync: {
+                if (senderId == net.GetLocalPlayerId()) return;
+                bool isHost = net.IsHost();
+                radioHelper_.OnRemoteStation(cmd.netId, cmd.flag,
+                    [this, isHost](iv::Vehicle veh) { return GetNetIdForLocalVehicle(veh, isHost); },
+                    nowMs);
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
 private:
     void Notify(const std::string& msg) {
         if (toastFn_) toastFn_(msg);
@@ -483,6 +547,45 @@ private:
         hostPedHandleToNet_[ped] = id;
         hostPedNetToHandle_[id]  = ped;
         return id;
+    }
+
+    static void PushVehiclePose(SyncedVehicleEntry& e, const SyncedVehicleData& vd, uint32_t nowMs) {
+        ext::VehiclePose vp{};
+        vp.posX = vd.posX;
+        vp.posY = vd.posY;
+        vp.posZ = vd.posZ;
+        vp.velX = vd.velX;
+        vp.velY = vd.velY;
+        vp.velZ = vd.velZ;
+        vp.qx = vd.qx;
+        vp.qy = vd.qy;
+        vp.qz = vd.qz;
+        vp.qw = vd.qw;
+        e.poses.Push(vp, nowMs);
+    }
+
+    static void PushPedPose(SyncedPedEntry& e, const SyncedPedData& pd, uint32_t nowMs) {
+        ext::PedPose pp{};
+        pp.posX    = pd.posX;
+        pp.posY    = pd.posY;
+        pp.posZ    = pd.posZ;
+        pp.velX    = pd.velX;
+        pp.velY    = pd.velY;
+        pp.velZ    = pd.velZ;
+        pp.heading = pd.heading;
+        e.poses.Push(pp, nowMs);
+    }
+
+    // Priority anchors for Host entity batches: the Host plus every connected
+    // remote player, so sync priority follows where the humans actually are.
+    void CollectPlayerAnchors(std::vector<policy::EntityPriorityRanker::PlayerAnchor>& out) const {
+        out.clear();
+        out.reserve(remotePlayers_.size() + 1);
+        for (const auto& kv : remotePlayers_) {
+            if (kv.second.hasState) {
+                out.push_back({ kv.second.state.posX, kv.second.state.posY, kv.second.state.posZ });
+            }
+        }
     }
 
     void ComputeAimTarget(iv::Ped ped, float& outX, float& outY, float& outZ) {
@@ -654,6 +757,7 @@ private:
                 rp.spawnedModel      = desiredModel;
                 rp.appliedProfileVer = 0;
                 rp.lastWeapon        = 0;
+                rp.lastCollisionRelaxed = false;
 
                 iv::Blip b = 0;
                 iv::AddBlipForChar(ped, &b);
@@ -706,29 +810,36 @@ private:
                 if (iv::IsCharInAnyCar(rp.ped)) {
                     iv::WarpCharFromCarToCoord(rp.ped, rp.state.posX, rp.state.posY, rp.state.posZ);
                 }
-                float speed = std::sqrt(rp.state.velX * rp.state.velX + rp.state.velY * rp.state.velY);
-                float extrap = (speed > 0.35f) ? Math::Clamp(static_cast<float>(nowMs - rp.lastStateMs) * 0.001f, 0.0f, 0.15f) : 0.0f;
-                float tx = rp.state.posX + rp.state.velX * extrap;
-                float ty = rp.state.posY + rp.state.velY * extrap;
-                float tz = rp.state.posZ + rp.state.velZ * extrap * 0.5f;
+
+                // Render-delayed interpolated pose from the snapshot ring
+                ext::RemotePlayerPose target{};
+                ext::RemotePlayerPose pa{}, pb{};
+                float alpha = 0.0f, extrapSec = 0.0f;
+                if (rp.poses.Sample(nowMs, pa, pb, alpha, extrapSec)) {
+                    ext::BlendPlayerPose(pa, pb, alpha, extrapSec, target);
+                } else {
+                    target.posX    = rp.state.posX;
+                    target.posY    = rp.state.posY;
+                    target.posZ    = rp.state.posZ;
+                    target.heading = rp.state.heading;
+                }
 
                 float cx = 0, cy = 0, cz = 0, ch = 0;
                 iv::GetCharCoordinates(rp.ped, &cx, &cy, &cz);
                 iv::GetCharHeading(rp.ped, &ch);
-                float d = Math::Dist3D(cx, cy, cz, tx, ty, tz);
+                float d = Math::Dist3D(cx, cy, cz, target.posX, target.posY, target.posZ);
 
-                if (d > 10.0f) {
-                    iv::SetCharCoordinatesNoOffset(rp.ped, tx, ty, tz);
-                    iv::SetCharHeading(rp.ped, rp.state.heading);
-                } else {
-                    float alpha = 1.0f - std::exp(-14.0f * dt);
-                    if (d > 0.03f) {
-                        iv::SetCharCoordinatesNoOffset(rp.ped,
-                                                       Math::Lerp(cx, tx, alpha),
-                                                       Math::Lerp(cy, ty, alpha),
-                                                       Math::Lerp(cz, tz, alpha));
-                    }
-                    iv::SetCharHeading(rp.ped, Math::LerpAngleDeg(ch, rp.state.heading, alpha));
+                if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
+                                               cz - target.posZ, rp.poses.teleportSnapDist)) {
+                    iv::SetCharCoordinatesNoOffset(rp.ped, target.posX, target.posY, target.posZ);
+                    iv::SetCharHeading(rp.ped, target.heading);
+                } else if (d > 0.03f) {
+                    float a = 1.0f - std::exp(-25.0f * dt);
+                    iv::SetCharCoordinatesNoOffset(rp.ped,
+                                                   Math::Lerp(cx, target.posX, a),
+                                                   Math::Lerp(cy, target.posY, a),
+                                                   Math::Lerp(cz, target.posZ, a));
+                    iv::SetCharHeading(rp.ped, Math::LerpAngleDeg(ch, target.heading, a));
                 }
 
                 // Ducking & combat/locomotion tasks (throttled to avoid animation reset)
@@ -737,6 +848,7 @@ private:
                     iv::SetCharDucking(rp.ped, wantDuck);
                 }
 
+                float speed = std::sqrt(rp.state.velX * rp.state.velX + rp.state.velY * rp.state.velY);
                 if (nowMs - rp.lastTaskMs >= 200) {
                     rp.lastTaskMs = nowMs;
                     if ((rp.state.flags & PF_SHOOTING) != 0) {
@@ -745,7 +857,9 @@ private:
                         iv::TaskAimGunAtCoord(rp.ped, rp.state.aimX, rp.state.aimY, rp.state.aimZ, 350);
                     } else if (speed > 0.6f) {
                         uint32_t moveMode = (rp.state.flags & PF_ON_FOOT_SPRINT) ? 4u : ((rp.state.flags & PF_ON_FOOT_RUN) ? 3u : 2u);
-                        iv::TaskGoStraightToCoord(rp.ped, tx + rp.state.velX * 0.4f, ty + rp.state.velY * 0.4f, tz, moveMode, 400);
+                        iv::TaskGoStraightToCoord(rp.ped, target.posX + rp.state.velX * 0.4f,
+                                                  target.posY + rp.state.velY * 0.4f,
+                                                  target.posZ, moveMode, 400);
                     }
                 }
             }
@@ -754,6 +868,17 @@ private:
             float px = 0, py = 0, pz = 0;
             iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
             float distToLocal = Math::Dist3D(lx, ly, lz, px, py, pz);
+
+            // Close-range on-foot collision relax: stop remote peds shoving the
+            // local player. Native call only on transitions; collision is always
+            // restored when moving apart or when either player enters a vehicle.
+            bool relaxCollision = policy::CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(
+                distToLocal, (rp.state.flags & PF_IN_VEHICLE) != 0, iv::IsCharInAnyCar(localPed));
+            if (relaxCollision != rp.lastCollisionRelaxed) {
+                iv::SetCharCollision(rp.ped, !relaxCollision);
+                rp.lastCollisionRelaxed = relaxCollision;
+            }
+
             if (distToLocal < 80.0f && distToLocal > 0.4f) {
                 float sx = 0, sy = 0;
                 if (iv::WorldToScreen(px, py, pz + 1.15f, sx, sy)) {
@@ -887,6 +1012,11 @@ private:
             iv::StoreCarCharIsInNoSave(localPed, &hostVeh);
         }
 
+        // Priority anchors: Host + every connected remote player
+        std::vector<policy::EntityPriorityRanker::PlayerAnchor> anchors;
+        CollectPlayerAnchors(anchors);
+        anchors.push_back({ hx, hy, hz });
+
         iv::GetAllVehicleHandles(tmpVehs_);
         struct Cand {
             iv::Vehicle veh;
@@ -901,53 +1031,68 @@ private:
         for (iv::Vehicle v : tmpVehs_) {
             float vx = 0, vy = 0, vz = 0;
             iv::GetCarCoordinates(v, &vx, &vy, &vz);
-            float d = Math::Dist3D(hx, hy, hz, vx, vy, vz);
+            float dHost = Math::Dist3D(hx, hy, hz, vx, vy, vz);
             uint32_t existingNet = 0;
             auto it = hostVehHandleToNet_.find(v);
             if (it != hostVehHandleToNet_.end()) existingNet = it->second;
 
             bool isWing = (existingNet != 0 && hostWingmanNets_.count(existingNet) > 0);
             bool isMiss = iv::IsCarAMissionCar(v);
-            if (v != hostVeh && !isWing && !isMiss && d > 160.0f) continue;
+            if (v != hostVeh && !isWing && !isMiss && dHost > 160.0f) continue;
 
-            float score = d;
-            if (v == hostVeh) score -= 10000.0f;
-            if (isWing)       score -= 5000.0f;
-            if (isMiss)       score -= 2000.0f;
+            iv::Ped drv = 0;
+            iv::GetDriverOfCar(v, &drv);
+            uint32_t numPass = 0;
+            iv::GetNumberOfPassengers(v, &numPass);
+            bool occupied = iv::DoesCharExist(drv) || numPass > 0;
+
+            float minDist = policy::EntityPriorityRanker::MinDistToPlayers(
+                vx, vy, vz, anchors.data(), anchors.size());
+            float score = policy::EntityPriorityRanker::ScoreVehicle(
+                minDist, v == hostVeh, isWing, isMiss, occupied);
             cands.push_back({ v, score, isMiss, isWing, existingNet });
         }
 
         std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.score < b.score; });
 
-        VehicleBatchPayload batch{};
-        batch.timestampMs    = nowMs;
-        batch.isFullSnapshot = 1;
-
         uint32_t curH = 12, curM = 0;
         iv::GetTimeOfDay(&curH, &curM);
         bool isNight = (curH >= 20 || curH < 6);
 
-        uint8_t outCount = 0;
-        for (const auto& c : cands) {
-            if (outCount >= MAX_VEHICLES_PER_BATCH) break;
-            uint32_t netId = AllocateHostVehNetId(c.veh);
-            uint32_t owner = 0;
-            auto oit = hostVehOwners_.find(netId);
-            if (oit != hostVehOwners_.end()) owner = oit->second;
+        auto SendVehicleBatch = [&](size_t begin, uint8_t fullSnapshot) {
+            VehicleBatchPayload batch{};
+            batch.timestampMs    = nowMs;
+            batch.isFullSnapshot = fullSnapshot;
 
-            // If Host is driving it, Host owns it
-            iv::Ped drv = 0;
-            iv::GetDriverOfCar(c.veh, &drv);
-            if (drv == localPed) {
-                owner = net.GetLocalPlayerId();
+            uint8_t outCount = 0;
+            for (size_t i = begin; i < cands.size() && outCount < MAX_VEHICLES_PER_BATCH; ++i) {
+                const auto& c = cands[i];
+                uint32_t netId = AllocateHostVehNetId(c.veh);
+                uint32_t owner = 0;
+                auto oit = hostVehOwners_.find(netId);
+                if (oit != hostVehOwners_.end()) owner = oit->second;
+
+                // If Host is driving it, Host owns it
+                iv::Ped drv = 0;
+                iv::GetDriverOfCar(c.veh, &drv);
+                if (drv == localPed) {
+                    owner = net.GetLocalPlayerId();
+                }
+
+                SyncedVehicleData& dst = batch.vehicles[outCount++];
+                PackVehicleData(c.veh, netId, owner, c.isMission, c.isWingman, isNight, dst);
             }
 
-            SyncedVehicleData& dst = batch.vehicles[outCount++];
-            PackVehicleData(c.veh, netId, owner, c.isMission, c.isWingman, isNight, dst);
-        }
+            batch.count = outCount;
+            net.SendUnreliable(MsgType::VehicleBatch, batch);
+        };
 
-        batch.count = outCount;
-        net.SendUnreliable(MsgType::VehicleBatch, batch);
+        // Batch 0: top candidates as the authoritative full snapshot.
+        SendVehicleBatch(0, 1);
+        // Batch 1: overflow candidates (if any) as a non-snapshot follow-up.
+        if (cands.size() > MAX_VEHICLES_PER_BATCH) {
+            SendVehicleBatch(MAX_VEHICLES_PER_BATCH, 0);
+        }
     }
 
     void PackVehicleData(iv::Vehicle v, uint32_t netId, uint32_t ownerId,
@@ -1017,6 +1162,11 @@ private:
         float hx = 0, hy = 0, hz = 0;
         iv::GetCharCoordinates(localPed, &hx, &hy, &hz);
 
+        // Priority anchors: Host + every connected remote player
+        std::vector<policy::EntityPriorityRanker::PlayerAnchor> anchors;
+        CollectPlayerAnchors(anchors);
+        anchors.push_back({ hx, hy, hz });
+
         iv::GetAllPedHandles(tmpPeds_);
         struct Cand {
             iv::Ped ped;
@@ -1033,8 +1183,8 @@ private:
             if (skipPeds.count(p)) continue;
             float px = 0, py = 0, pz = 0;
             iv::GetCharCoordinates(p, &px, &py, &pz);
-            float d = Math::Dist3D(hx, hy, hz, px, py, pz);
-            if (d > 95.0f) continue;
+            float dHost = Math::Dist3D(hx, hy, hz, px, py, pz);
+            if (dHost > 95.0f) continue;
 
             bool combat   = iv::IsPedInCombat(p);
             bool shooting = iv::IsCharShooting(p);
@@ -1067,46 +1217,55 @@ private:
             // Skip uninteresting dead ambient peds unless already tracked
             if (dead && hostPedHandleToNet_.find(p) == hostPedHandleToNet_.end()) continue;
 
-            float score = d;
-            if (combat || shooting) score -= 5000.0f;
-            if (wep != 0)           score -= 1500.0f;
-            if (vehNet != 0)        score -= 800.0f;
+            float minDist = policy::EntityPriorityRanker::MinDistToPlayers(
+                px, py, pz, anchors.data(), anchors.size());
+            float score = policy::EntityPriorityRanker::ScorePed(
+                minDist, combat, shooting, wep != 0, vehNet != 0);
             cands.push_back({ p, score, combat, shooting, vehNet, seat });
         }
 
         std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.score < b.score; });
 
-        PedBatchPayload batch{};
-        batch.timestampMs    = nowMs;
-        batch.isFullSnapshot = 1;
+        auto SendPedBatch = [&](size_t begin, uint8_t fullSnapshot) {
+            PedBatchPayload batch{};
+            batch.timestampMs    = nowMs;
+            batch.isFullSnapshot = fullSnapshot;
 
-        uint8_t outCount = 0;
-        for (const auto& c : cands) {
-            if (outCount >= MAX_PEDS_PER_BATCH) break;
-            SyncedPedData& dst = batch.peds[outCount++];
-            std::memset(&dst, 0, sizeof(dst));
-            dst.netId = AllocateHostPedNetId(c.ped);
-            iv::GetCharModel(c.ped, &dst.modelHash);
-            iv::GetCurrentCharWeapon(c.ped, &dst.weaponHash);
-            uint32_t hp = 200;
-            iv::GetCharHealth(c.ped, &hp);
-            dst.health = static_cast<int16_t>(std::min<uint32_t>(hp, 30000));
-            iv::GetCharCoordinates(c.ped, &dst.posX, &dst.posY, &dst.posZ);
-            iv::GetCharVelocity(c.ped, &dst.velX, &dst.velY, &dst.velZ);
-            iv::GetCharHeading(c.ped, &dst.heading);
-            iv::GetOffsetFromCharInWorldCoords(c.ped, 0.0f, 20.0f, 0.4f, &dst.aimX, &dst.aimY, &dst.aimZ);
-            dst.vehNetId  = c.vehNet;
-            dst.seatIndex = c.seat;
+            uint8_t outCount = 0;
+            for (size_t i = begin; i < cands.size() && outCount < MAX_PEDS_PER_BATCH; ++i) {
+                const auto& c = cands[i];
+                SyncedPedData& dst = batch.peds[outCount++];
+                std::memset(&dst, 0, sizeof(dst));
+                dst.netId = AllocateHostPedNetId(c.ped);
+                iv::GetCharModel(c.ped, &dst.modelHash);
+                iv::GetCurrentCharWeapon(c.ped, &dst.weaponHash);
+                uint32_t hp = 200;
+                iv::GetCharHealth(c.ped, &hp);
+                dst.health = static_cast<int16_t>(std::min<uint32_t>(hp, 30000));
+                iv::GetCharCoordinates(c.ped, &dst.posX, &dst.posY, &dst.posZ);
+                iv::GetCharVelocity(c.ped, &dst.velX, &dst.velY, &dst.velZ);
+                iv::GetCharHeading(c.ped, &dst.heading);
+                iv::GetOffsetFromCharInWorldCoords(c.ped, 0.0f, 20.0f, 0.4f, &dst.aimX, &dst.aimY, &dst.aimZ);
+                dst.vehNetId  = c.vehNet;
+                dst.seatIndex = c.seat;
 
-            uint16_t f = NPF_NONE;
-            if (iv::IsCharDead(c.ped)) f |= NPF_DEAD;
-            if (c.inCombat)            f |= NPF_IN_COMBAT | NPF_HOSTILE;
-            if (c.shooting)            f |= NPF_SHOOTING;
-            if (c.vehNet != 0)         f |= NPF_IN_VEHICLE;
-            dst.flags = f;
+                uint16_t f = NPF_NONE;
+                if (iv::IsCharDead(c.ped)) f |= NPF_DEAD;
+                if (c.inCombat)            f |= NPF_IN_COMBAT | NPF_HOSTILE;
+                if (c.shooting)            f |= NPF_SHOOTING;
+                if (c.vehNet != 0)         f |= NPF_IN_VEHICLE;
+                dst.flags = f;
+            }
+            batch.count = outCount;
+            net.SendUnreliable(MsgType::PedBatch, batch);
+        };
+
+        // Batch 0: top peds as the authoritative full snapshot.
+        SendPedBatch(0, 1);
+        // Batch 1: overflow peds (if any) as a non-snapshot follow-up.
+        if (cands.size() > MAX_PEDS_PER_BATCH) {
+            SendPedBatch(MAX_PEDS_PER_BATCH, 0);
         }
-        batch.count = outCount;
-        net.SendUnreliable(MsgType::PedBatch, batch);
     }
 
     void TickHostCutsceneMonitor(iv::Ped localPed, NetClient& net) {
@@ -1323,26 +1482,41 @@ private:
                 continue;
             }
 
-            // Smooth kinematic pose update (ZERO flying cars, ZERO unbounded velocity spikes)
-            float speed = std::sqrt(e.data.velX * e.data.velX + e.data.velY * e.data.velY + e.data.velZ * e.data.velZ);
-            float horizSpeed = std::sqrt(e.data.velX * e.data.velX + e.data.velY * e.data.velY);
-            float leadT = (speed >= 0.35f) ? Math::Clamp(static_cast<float>(nowMs - e.lastRecvMs) * 0.001f, 0.0f, 0.14f) : 0.0f;
+            // Render-delayed interpolated pose from the snapshot ring
+            // (linear position + quaternion slerp + bounded extrapolation)
+            ext::VehiclePose target{};
+            ext::VehiclePose pa{}, pb{};
+            float alpha = 0.0f, extrapSec = 0.0f;
+            if (e.poses.Sample(nowMs, pa, pb, alpha, extrapSec)) {
+                ext::BlendVehiclePose(pa, pb, alpha, extrapSec, target);
+            } else {
+                target.posX = e.data.posX;
+                target.posY = e.data.posY;
+                target.posZ = e.data.posZ;
+                target.velX = e.data.velX;
+                target.velY = e.data.velY;
+                target.velZ = e.data.velZ;
+                target.qx = e.data.qx;
+                target.qy = e.data.qy;
+                target.qz = e.data.qz;
+                target.qw = e.data.qw;
+            }
 
-            float tx = e.data.posX + e.data.velX * leadT;
-            float ty = e.data.posY + e.data.velY * leadT;
-            float tz = e.data.posZ + e.data.velZ * leadT * 0.5f;
+            float speed = std::sqrt(target.velX * target.velX + target.velY * target.velY + target.velZ * target.velZ);
+            float horizSpeed = std::sqrt(target.velX * target.velX + target.velY * target.velY);
 
             float cx = 0, cy = 0, cz = 0;
             iv::GetCarCoordinates(e.handle, &cx, &cy, &cz);
-            float dist = Math::Dist3D(cx, cy, cz, tx, ty, tz);
+            float dist = Math::Dist3D(cx, cy, cz, target.posX, target.posY, target.posZ);
 
             float cqx = 0, cqy = 0, cqz = 0, cqw = 1.0f;
             iv::GetVehicleQuaternion(e.handle, &cqx, &cqy, &cqz, &cqw);
-            float tqx = e.data.qx, tqy = e.data.qy, tqz = e.data.qz, tqw = e.data.qw;
+            float tqx = target.qx, tqy = target.qy, tqz = target.qz, tqw = target.qw;
             Math::QuatNormalize(tqx, tqy, tqz, tqw);
 
-            if (dist > 14.0f) {
-                iv::SetCarCoordinatesNoOffset(e.handle, tx, ty, tz);
+            if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
+                                           cz - target.posZ, e.poses.teleportSnapDist)) {
+                iv::SetCarCoordinatesNoOffset(e.handle, target.posX, target.posY, target.posZ);
                 iv::SetVehicleQuaternion(e.handle, tqx, tqy, tqz, tqw);
                 iv::SetCarForwardSpeed(e.handle, (speed >= 0.35f) ? Math::Clamp(horizSpeed, 0.0f, 55.0f) : 0.0f);
             } else if (speed < 0.35f) {
@@ -1350,9 +1524,9 @@ private:
                 float a = 1.0f - std::exp(-10.0f * dt);
                 if (dist > 0.03f) {
                     iv::SetCarCoordinatesNoOffset(e.handle,
-                                                  Math::Lerp(cx, tx, a),
-                                                  Math::Lerp(cy, ty, a),
-                                                  Math::Lerp(cz, tz, a));
+                                                  Math::Lerp(cx, target.posX, a),
+                                                  Math::Lerp(cy, target.posY, a),
+                                                  Math::Lerp(cz, target.posZ, a));
                 }
                 float nqx, nqy, nqz, nqw;
                 Math::QuatSlerp(cqx, cqy, cqz, cqw, tqx, tqy, tqz, tqw, a, nqx, nqy, nqz, nqw);
@@ -1363,12 +1537,12 @@ private:
                     iv::SetCarForwardSpeed(e.handle, 0.0f);
                 }
             } else {
-                // Moving vehicle: smooth position lerp with Z-clamp + quaternion slerp + wheel-aligned forward speed
+                // Moving vehicle: smooth position lerp + Z-clamp + quaternion slerp + wheel-aligned forward speed
                 float aPos = 1.0f - std::exp(-16.0f * dt);
                 float aRot = 1.0f - std::exp(-14.0f * dt);
-                float nx = Math::Lerp(cx, tx, aPos);
-                float ny = Math::Lerp(cy, ty, aPos);
-                float nz = (std::fabs(tz - cz) < 1.5f) ? Math::Lerp(cz, tz, aPos) : tz;
+                float nx = Math::Lerp(cx, target.posX, aPos);
+                float ny = Math::Lerp(cy, target.posY, aPos);
+                float nz = (std::fabs(target.posZ - cz) < 1.5f) ? Math::Lerp(cz, target.posZ, aPos) : target.posZ;
                 iv::SetCarCoordinatesNoOffset(e.handle, nx, ny, nz);
 
                 float nqx, nqy, nqz, nqw;
@@ -1494,24 +1668,41 @@ private:
             }
 
             // Detect Partner damage dealt to this synced ped -> relay to Host!
-            if ((e.data.flags & NPF_DEAD) == 0 && !iv::IsCharDead(e.handle)) {
+            // Run even if the lethal shot killed the ped on this exact frame so
+            // one-shot headshots still relay EntityDamage and arm lethal-blow grace.
+            if ((e.data.flags & NPF_DEAD) == 0 &&
+                !policy::CollisionAndDamageGuard::IsWithinLethalBlowGrace(e.lethalHitMs, nowMs)) {
                 uint32_t curHp = 0;
                 iv::GetCharHealth(e.handle, &curHp);
                 bool hitByLocal = iv::HasCharBeenDamagedByChar(e.handle, localPed, false);
                 if (hitByLocal) {
                     iv::ClearCharLastDamageEntity(e.handle);
                     int delta = static_cast<int>(e.lastKnownHealth) - static_cast<int>(curHp);
-                    if (delta < 18) delta = 25;
+                    bool deadNow = (curHp == 0 || iv::IsCharDead(e.handle));
+                    if (deadNow && delta < 200) delta = 200;
+                    else if (delta < 18) delta = 25;
                     EntityDamagePayload dmg{};
                     dmg.attackerPlayerId = net.GetLocalPlayerId();
                     dmg.targetNetId      = e.netId;
                     iv::GetCurrentCharWeapon(localPed, &dmg.weaponHash);
                     dmg.damage           = static_cast<int16_t>(std::min(delta, 500));
                     dmg.isVehicle        = 0;
-                    dmg.isHeadshot       = (curHp <= 100 || delta >= 100) ? 1 : 0;
+                    dmg.isHeadshot       = (deadNow || curHp <= 100 || delta >= 100) ? 1 : 0;
                     net.SendReliable(MsgType::EntityDamage, dmg);
+                    if (deadNow) {
+                        e.lethalHitMs = (nowMs != 0) ? nowMs : 1u;
+                    }
                 }
                 e.lastKnownHealth = curHp;
+            }
+
+            // Lethal-blow grace: never snap/stand a freshly killed ped upright
+            // before the Host relays the authoritative NPF_DEAD state.
+            if (iv::IsCharDead(e.handle) &&
+                policy::CollisionAndDamageGuard::IsWithinLethalBlowGrace(e.lethalHitMs, nowMs)) {
+                e.lastKnownHealth = 0;
+                ++it;
+                continue;
             }
 
             // Apply authoritative dead / health state
@@ -1551,22 +1742,35 @@ private:
                 if (iv::IsCharInAnyCar(e.handle)) {
                     iv::WarpCharFromCarToCoord(e.handle, e.data.posX, e.data.posY, e.data.posZ);
                 }
+
+                // Render-delayed interpolated pose from the snapshot ring
+                ext::PedPose target{};
+                ext::PedPose pa{}, pb{};
+                float alpha = 0.0f, extrapSec = 0.0f;
+                if (e.poses.Sample(nowMs, pa, pb, alpha, extrapSec)) {
+                    ext::BlendPedPose(pa, pb, alpha, extrapSec, target);
+                } else {
+                    target.posX    = e.data.posX;
+                    target.posY    = e.data.posY;
+                    target.posZ    = e.data.posZ;
+                    target.heading = e.data.heading;
+                }
+
                 float cx = 0, cy = 0, cz = 0, ch = 0;
                 iv::GetCharCoordinates(e.handle, &cx, &cy, &cz);
                 iv::GetCharHeading(e.handle, &ch);
-                float d = Math::Dist3D(cx, cy, cz, e.data.posX, e.data.posY, e.data.posZ);
-                if (d > 8.0f) {
-                    iv::SetCharCoordinatesNoOffset(e.handle, e.data.posX, e.data.posY, e.data.posZ);
-                    iv::SetCharHeading(e.handle, e.data.heading);
-                } else {
+                float d = Math::Dist3D(cx, cy, cz, target.posX, target.posY, target.posZ);
+                if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
+                                               cz - target.posZ, e.poses.teleportSnapDist)) {
+                    iv::SetCharCoordinatesNoOffset(e.handle, target.posX, target.posY, target.posZ);
+                    iv::SetCharHeading(e.handle, target.heading);
+                } else if (d > 0.04f) {
                     float a = 1.0f - std::exp(-12.0f * dt);
-                    if (d > 0.04f) {
-                        iv::SetCharCoordinatesNoOffset(e.handle,
-                                                       Math::Lerp(cx, e.data.posX, a),
-                                                       Math::Lerp(cy, e.data.posY, a),
-                                                       Math::Lerp(cz, e.data.posZ, a));
-                    }
-                    iv::SetCharHeading(e.handle, Math::LerpAngleDeg(ch, e.data.heading, a));
+                    iv::SetCharCoordinatesNoOffset(e.handle,
+                                                   Math::Lerp(cx, target.posX, a),
+                                                   Math::Lerp(cy, target.posY, a),
+                                                   Math::Lerp(cz, target.posZ, a));
+                    iv::SetCharHeading(e.handle, Math::LerpAngleDeg(ch, target.heading, a));
                 }
 
                 if ((e.data.flags & NPF_SHOOTING) != 0 && (nowMs - e.lastTaskMs >= 300)) {
@@ -1580,6 +1784,16 @@ private:
     }
 
     void CheckPartnerVehicleDamage(iv::Ped localPed, NetClient& net) {
+        // Filter out accidental bump/ram false damage: while seated, only
+        // deliberate shots count; on foot, only real attacks with a weapon.
+        const bool localInVeh    = iv::IsCharInAnyCar(localPed);
+        const bool localShooting = iv::IsCharShooting(localPed);
+        const bool localMelee    = iv::IsCharInMeleeCombat(localPed);
+        uint32_t localWeapon = 0;
+        iv::GetCurrentCharWeapon(localPed, &localWeapon);
+        const bool relayDamage = policy::CollisionAndDamageGuard::ShouldRelayPartnerVehicleDamage(
+            localInVeh, localShooting, localMelee, localWeapon);
+
         for (auto& kv : partnerVehicles_) {
             SyncedVehicleEntry& e = kv.second;
             if (!iv::DoesVehicleExist(e.handle)) continue;
@@ -1588,8 +1802,9 @@ private:
                 uint32_t curHp = 1000;
                 iv::GetCarHealth(e.handle, &curHp);
                 int delta = static_cast<int>(e.lastKnownHealth) - static_cast<int>(curHp);
-                if (delta < 25) delta = 40;
                 e.lastKnownHealth = curHp;
+                if (!relayDamage) continue;
+                if (delta < 25) delta = 40;
 
                 EntityDamagePayload dmg{};
                 dmg.attackerPlayerId = net.GetLocalPlayerId();
@@ -1743,6 +1958,10 @@ private:
     std::string       hostCutsceneName_;
     bool              partnerInCutscene_  = false;
     FadeRegroupState  fadeRegroup_{};
+
+    ext::ExplosionSyncHelper explosionHelper_;
+    ext::RadioSyncHelper     radioHelper_;
+    policy::WantedSyncGuard  wantedGuard_;
 
     uint32_t lastPlayerSendMs_     = 0;
     uint32_t lastShotSentMs_       = 0;

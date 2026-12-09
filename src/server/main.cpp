@@ -379,7 +379,10 @@ ServerConfig loadOrCreateConfig(const std::string& path) {
 gciv::CharProfilePayload makeDefaultProfile() {
     gciv::CharProfilePayload p{};
     p.playerId = 0;
-    p.enabled = 0;
+    // Default to the Liberty City MP character so brand-new Partners do not
+    // clone the Host's story protagonist. The Host keeps the story model via
+    // the client-side CharStudio.
+    p.enabled = 1;
     p.gender = 0;
     for (int i = 0; i < 3; ++i) {
         p.propDraw[i] = -1;
@@ -1567,6 +1570,22 @@ private:
                         if (kv.first == client.id) continue;
                         sendReliable(kv.second, gciv::MsgType::CoopCmd, client.id, &cmd, sizeof(cmd));
                     }
+                }
+                break;
+            }
+            case gciv::CoopCmdKind::ExplosionSync:
+            case gciv::CoopCmdKind::ClearWanted:
+            case gciv::CoopCmdKind::RadioSync: {
+                if (cmd.targetPlayerId != 0 && cmd.targetPlayerId != client.id) {
+                    auto targetIt = clients_.find(cmd.targetPlayerId);
+                    if (targetIt != clients_.end()) {
+                        sendReliable(targetIt->second, gciv::MsgType::CoopCmd, client.id, &cmd, sizeof(cmd));
+                    }
+                    break;
+                }
+                for (auto& kv : clients_) {
+                    if (kv.first == client.id) continue;
+                    sendReliable(kv.second, gciv::MsgType::CoopCmd, client.id, &cmd, sizeof(cmd));
                 }
                 break;
             }

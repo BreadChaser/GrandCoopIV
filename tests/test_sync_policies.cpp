@@ -1,0 +1,411 @@
+// Host unit tests for the pure sync policies in src/shared/sync_policies.hpp.
+// Exit code 0 = all checks pass, non-zero = at least one failure.
+
+#include "shared/sync_policies.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+
+namespace {
+
+int g_checks   = 0;
+int g_failures = 0;
+
+void Check(bool cond, const char* name) {
+    ++g_checks;
+    if (!cond) {
+        ++g_failures;
+        std::printf("FAIL: %s\n", name);
+    }
+}
+
+void CheckNear(float a, float b, const char* name, float eps = 1e-4f) {
+    ++g_checks;
+    float diff = std::fabs(a - b);
+    if (!(diff <= eps)) {
+        ++g_failures;
+        std::printf("FAIL: %s (got %.6f, want %.6f)\n", name, static_cast<double>(a),
+                    static_cast<double>(b));
+    }
+}
+
+constexpr uint32_t U32_MAX_V = 0xFFFFFFFFu;
+
+// ---------------------------------------------------------------------------
+// SnapshotRing
+// ---------------------------------------------------------------------------
+struct Pose {
+    float x = 0, y = 0, z = 0;
+};
+
+void TestRingBasics() {
+    gciv::policy::SnapshotRing<Pose> ring;
+    Check(!ring.HasSamples(), "ring.empty.hasSamples");
+    Check(ring.Size() == 0, "ring.empty.size");
+    Pose out{};
+    Check(!ring.Latest(out), "ring.empty.latest");
+    float alpha = 0, extrap = 0;
+    Pose a{}, b{};
+    Check(!ring.Sample(1000, a, b, alpha, extrap), "ring.empty.sample");
+    Check(alpha == 0.0f && extrap == 0.0f, "ring.empty.sample.outputsZeroed");
+
+    ring.Push(Pose{1, 2, 3}, 1000);
+    ring.Push(Pose{4, 5, 6}, 1100);
+    Check(ring.HasSamples(), "ring.hasSamples");
+    Check(ring.Size() == 2, "ring.size2");
+    Check(ring.Latest(out) && out.x == 4.0f && out.y == 5.0f && out.z == 6.0f,
+          "ring.latest");
+
+    ring.Clear();
+    Check(ring.Size() == 0 && !ring.HasSamples(), "ring.clear");
+}
+
+void TestRingCapacityOverflow() {
+    gciv::policy::SnapshotRing<Pose> ring;
+    for (int i = 0; i < 10; ++i) {
+        ring.Push(Pose{static_cast<float>(i), 0, 0}, static_cast<uint32_t>(1000 + i * 100));
+    }
+    Check(ring.Size() == 8, "ring.overflow.sizeCapped");
+    Pose out{};
+    Check(ring.Latest(out) && out.x == 9.0f, "ring.overflow.latestIsNewest");
+    // Oldest surviving sample is i=2 (t=1200): sampling before it holds it.
+    float alpha = 0, extrap = 0;
+    Pose a{}, b{};
+    Check(ring.Sample(1000 + 90 + 50, a, b, alpha, extrap) && a.x == 2.0f && b.x == 2.0f,
+          "ring.overflow.beforeOldestHoldsOldest");
+}
+
+void TestRingInterpolation() {
+    gciv::policy::SnapshotRing<Pose> ring; // renderDelayMs = 90 by default
+    ring.Push(Pose{10, 0, 0}, 1000);
+    ring.Push(Pose{20, 0, 0}, 1100);
+    ring.Push(Pose{30, 0, 0}, 1200);
+
+    float alpha = 0, extrap = 0;
+    Pose a{}, b{};
+
+    // t = 1240 - 90 = 1150 -> bracket [1100, 1200], alpha = 0.5
+    Check(ring.Sample(1240, a, b, alpha, extrap), "ring.interp.sample");
+    Check(a.x == 20.0f && b.x == 30.0f, "ring.interp.bracketValues");
+    CheckNear(alpha, 0.5f, "ring.interp.bracketAlpha");
+    CheckNear(extrap, 0.0f, "ring.interp.bracketNoExtrap");
+
+    // t = 1190 - 90 = 1100 -> exact hit on the first bracket sample: alpha 1
+    Check(ring.Sample(1190, a, b, alpha, extrap) && a.x == 10.0f && b.x == 20.0f &&
+          alpha == 1.0f && extrap == 0.0f, "ring.interp.exactHit");
+
+    // t = 1050 - 90 = 960 -> before oldest: hold oldest, alpha 0
+    Check(ring.Sample(1050, a, b, alpha, extrap) && a.x == 10.0f && b.x == 10.0f &&
+          alpha == 0.0f && extrap == 0.0f, "ring.interp.beforeOldest");
+
+    // t = 1400 - 90 = 1310 -> past newest by 110ms: alpha 1, extrap 0.11s
+    Check(ring.Sample(1400, a, b, alpha, extrap) && a.x == 30.0f && b.x == 30.0f &&
+          alpha == 1.0f, "ring.interp.pastNewestValues");
+    CheckNear(extrap, 0.11f, "ring.interp.pastNewestExtrap");
+
+    // t = 3000 - 90 = 2910 -> past newest by 1710ms: extrap clamped to 0.15s
+    Check(ring.Sample(3000, a, b, alpha, extrap), "ring.interp.farPast.sample");
+    CheckNear(extrap, 0.15f, "ring.interp.extrapClamped");
+}
+
+void TestRingCustomDelay() {
+    gciv::policy::SnapshotRing<Pose> ring;
+    ring.renderDelayMs = 200;
+    ring.Push(Pose{1, 0, 0}, 1000);
+    ring.Push(Pose{2, 0, 0}, 1100);
+
+    float alpha = 0, extrap = 0;
+    Pose a{}, b{};
+    // t = 1250 - 200 = 1050 -> bracket [1000,1100], alpha 0.5
+    Check(ring.Sample(1250, a, b, alpha, extrap) && a.x == 1.0f && b.x == 2.0f &&
+          std::fabs(alpha - 0.5f) < 1e-4f, "ring.customDelay.bracket");
+    // t = 1000 - 200 = 800 -> before oldest
+    Check(ring.Sample(1000, a, b, alpha, extrap) && a.x == 1.0f && alpha == 0.0f,
+          "ring.customDelay.beforeOldest");
+}
+
+void TestRingWraparound() {
+    gciv::policy::SnapshotRing<Pose> ring;
+    const uint32_t t1 = U32_MAX_V - 200;
+    const uint32_t t2 = U32_MAX_V - 100;
+    ring.Push(Pose{1, 0, 0}, t1);
+    ring.Push(Pose{2, 0, 0}, t2);
+
+    float alpha = 0, extrap = 0;
+    Pose a{}, b{};
+
+    // nowMs = t2 + 40 -> t = t2 - 50: bracket [t1, t2], alpha 0.5 across the wrap
+    const uint32_t nowWrap = t2 + 40; // wraps past U32_MAX
+    Check(ring.Sample(nowWrap, a, b, alpha, extrap) && a.x == 1.0f && b.x == 2.0f &&
+          std::fabs(alpha - 0.5f) < 1e-4f, "ring.wrap.bracket");
+
+    // nowMs small (after wrap), newest is just before U32_MAX: bounded extrapolation
+    // t = 10 - 90 = U32_MAX - 79, newest = U32_MAX - 100 -> 21ms past newest.
+    Check(ring.Sample(10, a, b, alpha, extrap) && a.x == 2.0f && alpha == 1.0f &&
+          std::fabs(extrap - 0.021f) < 1e-4f, "ring.wrap.extrapolate");
+
+    // nowMs far in the "past" relative to samples (negative diff) -> hold oldest
+    Check(ring.Sample(U32_MAX_V - 260, a, b, alpha, extrap) && a.x == 1.0f && alpha == 0.0f,
+          "ring.wrap.holdOldest");
+}
+
+void TestTeleportSnap() {
+    using gciv::policy::ShouldTeleportSnap;
+    Check(!ShouldTeleportSnap(18.0f, 0.0f, 0.0f), "snap.exactThresholdNotSnapped");
+    Check(ShouldTeleportSnap(18.1f, 0.0f, 0.0f), "snap.justOverThreshold");
+    Check(!ShouldTeleportSnap(10.0f, 10.0f, 0.0f), "snap.diagonalUnderThreshold");
+    Check(ShouldTeleportSnap(10.0f, 10.0f, 10.0f, 15.0f), "snap.customThreshold");
+    Check(!ShouldTeleportSnap(0.0f, 0.0f, 0.0f), "snap.zero");
+    Check(ShouldTeleportSnap(-100.0f, 0.0f, 0.0f), "snap.negativeAxis");
+}
+
+// ---------------------------------------------------------------------------
+// ExplosionDedupeGuard
+// ---------------------------------------------------------------------------
+void TestExplosionDedupe() {
+    gciv::policy::ExplosionDedupeGuard guard;
+    Check(!guard.IsDuplicate(0, 0, 0, 1000), "boom.emptyNotDuplicate");
+
+    guard.Record(10.0f, 0.0f, 0.0f, 1000);
+    Check(guard.IsDuplicate(10.5f, 0.0f, 0.0f, 1500), "boom.sameSpotWithinWindow");
+    Check(guard.IsDuplicate(10.0f, 0.0f, 0.0f, 3000), "boom.exactWindowEdgeIsDuplicate");
+    Check(!guard.IsDuplicate(10.0f, 0.0f, 0.0f, 3001), "boom.justOutsideWindow");
+    Check(!guard.IsDuplicate(15.0f, 0.0f, 0.0f, 1500), "boom.outsideRadius");
+    Check(guard.IsDuplicate(14.4f, 0.0f, 0.0f, 1500), "boom.justInsideRadius");
+    Check(!guard.IsDuplicate(10.0f, 0.0f, 0.0f, 900), "boom.futureSampleNotDuplicate");
+    Check(!guard.IsDuplicate(10.0f, 0.0f, 0.0f, 1500, 1.0f, 100), "boom.customParamsReject");
+    Check(guard.IsDuplicate(10.2f, 0.0f, 0.0f, 1050, 1.0f, 100), "boom.customParamsAccept");
+}
+
+void TestExplosionRingExpiry() {
+    gciv::policy::ExplosionDedupeGuard guard;
+    // 17 records at the same spot, 100ms apart: ring holds the last 16.
+    for (int i = 0; i < 17; ++i) {
+        guard.Record(0.0f, 0.0f, 0.0f, static_cast<uint32_t>(i * 100));
+    }
+    // t=1700: entries from t=100..1600 are within the 2000ms window.
+    Check(guard.IsDuplicate(0.0f, 0.0f, 0.0f, 1700), "boomRing.stillDuplicateAfterOverflow");
+    // t=4000: every entry older than 2000ms -> expired.
+    Check(!guard.IsDuplicate(0.0f, 0.0f, 0.0f, 4000), "boomRing.expiredAfterWindow");
+
+    guard.Clear();
+    Check(!guard.IsDuplicate(0.0f, 0.0f, 0.0f, 4000), "boomRing.clear");
+}
+
+void TestExplosionWraparound() {
+    gciv::policy::ExplosionDedupeGuard guard;
+    guard.Record(0.0f, 0.0f, 0.0f, U32_MAX_V - 100);
+    Check(guard.IsDuplicate(0.0f, 0.0f, 0.0f, U32_MAX_V), "boomWrap.duplicateBeforeWrap");
+    Check(guard.IsDuplicate(0.0f, 0.0f, 0.0f, 50), "boomWrap.duplicateAfterWrap");
+    Check(!guard.IsDuplicate(0.0f, 0.0f, 0.0f, 2200), "boomWrap.expiredAfterWrap");
+}
+
+// ---------------------------------------------------------------------------
+// WantedSyncGuard
+// ---------------------------------------------------------------------------
+void TestWantedGuard() {
+    gciv::policy::WantedSyncGuard guard;
+    Check(guard.ShouldApplyHostWanted(3, 0, false, 1000), "wanted.hostDiffersApplies");
+    Check(!guard.ShouldApplyHostWanted(3, 3, false, 1000), "wanted.hostSameSkips");
+    Check(guard.ShouldApplyHostWanted(0, 3, false, 1000), "wanted.hostClearsLocalApplies");
+    Check(!guard.ShouldApplyHostWanted(5, 0, true, 1000), "wanted.cutsceneBlocks");
+
+    guard.MarkCleared(1000);
+    Check(!guard.ShouldApplyHostWanted(2, 0, false, 1000 + 3999), "wanted.suppressedInsideWindow");
+    Check(!guard.ShouldApplyHostWanted(2, 0, false, 5000), "wanted.suppressedAtExactEdge");
+    Check(guard.ShouldApplyHostWanted(2, 0, false, 5001), "wanted.appliesAfterWindow");
+    // Suppression only blocks Host raising stars, never Host clearing them.
+    Check(guard.ShouldApplyHostWanted(0, 3, false, 1100), "wanted.hostClearNotBlocked");
+    Check(!guard.ShouldApplyHostWanted(0, 0, false, 1100), "wanted.hostClearSameStillSkips");
+
+    gciv::policy::WantedSyncGuard g2;
+    g2.MarkCleared(U32_MAX_V - 500);
+    Check(!g2.ShouldApplyHostWanted(2, 0, false, 1000), "wanted.wrap.suppressedAfterWrap");
+    Check(g2.ShouldApplyHostWanted(2, 0, false, 4000), "wanted.wrap.appliesAfterWrapWindow");
+
+    gciv::policy::WantedSyncGuard g3;
+    g3.MarkCleared(1000, 1000);
+    Check(!g3.ShouldApplyHostWanted(1, 0, false, 1999), "wanted.customSuppressInside");
+    Check(!g3.ShouldApplyHostWanted(1, 0, false, 2000), "wanted.customSuppressExactEdge");
+    Check(g3.ShouldApplyHostWanted(1, 0, false, 2001), "wanted.customSuppressJustOutside");
+
+    g3.Clear();
+    Check(g3.ShouldApplyHostWanted(1, 0, false, 1500), "wanted.clearRearms");
+}
+
+// ---------------------------------------------------------------------------
+// RadioSyncGuard
+// ---------------------------------------------------------------------------
+void TestRadioGuard() {
+    using gciv::policy::RadioSyncGuard;
+    Check(RadioSyncGuard::IsValidStationIndex(0), "radio.valid0");
+    Check(RadioSyncGuard::IsValidStationIndex(31), "radio.valid31");
+    Check(!RadioSyncGuard::IsValidStationIndex(32), "radio.invalid32");
+    Check(!RadioSyncGuard::IsValidStationIndex(200), "radio.invalid200");
+    Check(!RadioSyncGuard::IsValidStationIndex(254), "radio.invalid254");
+    Check(RadioSyncGuard::IsValidStationIndex(255), "radio.valid255Off");
+
+    RadioSyncGuard guard;
+    Check(guard.ShouldApplyRemoteStation(5, 3, false, 1000), "radio.passengerApplies");
+    Check(!guard.ShouldApplyRemoteStation(5, 5, false, 1000), "radio.sameStationSkips");
+    Check(!guard.ShouldApplyRemoteStation(5, 3, true, 1000), "radio.driverAuthoritative");
+    Check(!guard.ShouldApplyRemoteStation(40, 3, false, 1000), "radio.invalidRemoteSkips");
+    Check(guard.ShouldApplyRemoteStation(255, 3, false, 1000), "radio.radioOffApplies");
+
+    guard.NoteLocalTune(7, 1000);
+    Check(guard.LastAppliedStation() == 7, "radio.localTuneTracked");
+    Check(!guard.ShouldApplyRemoteStation(5, 7, false, 1000 + 7999), "radio.graceInside");
+    Check(!guard.ShouldApplyRemoteStation(5, 7, false, 9000), "radio.graceExactEdge");
+    Check(guard.ShouldApplyRemoteStation(5, 7, false, 9001), "radio.graceExpired");
+
+    RadioSyncGuard g2;
+    g2.NoteLocalTune(3, U32_MAX_V - 1000);
+    Check(!g2.ShouldApplyRemoteStation(9, 3, false, 1000), "radio.wrap.graceInsideAfterWrap");
+    Check(g2.ShouldApplyRemoteStation(9, 3, false, 8000), "radio.wrap.graceExpiredAfterWrap");
+
+    RadioSyncGuard g3;
+    g3.NoteLocalTune(1, 1000, 500);
+    Check(!g3.ShouldApplyRemoteStation(2, 1, false, 1499), "radio.customGraceInside");
+    Check(!g3.ShouldApplyRemoteStation(2, 1, false, 1500), "radio.customGraceExactEdge");
+    Check(g3.ShouldApplyRemoteStation(2, 1, false, 1501), "radio.customGraceJustOutside");
+
+    g3.Clear();
+    Check(g3.ShouldApplyRemoteStation(2, 1, false, 1200), "radio.clearRearms");
+    Check(g3.LastAppliedStation() == 255, "radio.clearResetsStation");
+
+    g3.NoteRemoteApplied(12);
+    Check(g3.LastAppliedStation() == 12, "radio.remoteAppliedTracked");
+}
+
+// ---------------------------------------------------------------------------
+// EntityPriorityRanker
+// ---------------------------------------------------------------------------
+void TestPriorityRanker() {
+    using gciv::policy::EntityPriorityRanker;
+
+    EntityPriorityRanker::PlayerAnchor anchors[] = {
+        { 0.0f, 0.0f, 0.0f },
+        { 10.0f, 0.0f, 0.0f },
+        { 5.0f, 5.0f, 5.0f },
+    };
+    CheckNear(EntityPriorityRanker::MinDistToPlayers(1.0f, 0.0f, 0.0f, anchors, 3), 1.0f,
+              "rank.minDist.nearestAnchor");
+    CheckNear(EntityPriorityRanker::MinDistToPlayers(20.0f, 0.0f, 0.0f, anchors, 3), 10.0f,
+              "rank.minDist.farEntity");
+    CheckNear(EntityPriorityRanker::MinDistToPlayers(5.0f, 5.0f, 5.0f, anchors, 3), 0.0f,
+              "rank.minDist.onAnchor");
+    CheckNear(EntityPriorityRanker::MinDistToPlayers(0.0f, 0.0f, 0.0f, nullptr, 0),
+              EntityPriorityRanker::kNoAnchorDist, "rank.minDist.noAnchors");
+    CheckNear(EntityPriorityRanker::MinDistToPlayers(0.0f, 0.0f, 0.0f, anchors, 0),
+              EntityPriorityRanker::kNoAnchorDist, "rank.minDist.zeroCount");
+
+    const float d = 50.0f;
+    float plain     = EntityPriorityRanker::ScoreVehicle(d, false, false, false, false);
+    float occupied  = EntityPriorityRanker::ScoreVehicle(d, false, false, false, true);
+    float mission   = EntityPriorityRanker::ScoreVehicle(d, false, false, true, false);
+    float wingman   = EntityPriorityRanker::ScoreVehicle(d, false, true, false, false);
+    float hostVeh   = EntityPriorityRanker::ScoreVehicle(d, true, false, false, false);
+    CheckNear(plain, 50.0f, "rank.veh.plain");
+    CheckNear(occupied, -450.0f, "rank.veh.occupied");
+    CheckNear(mission, -1950.0f, "rank.veh.mission");
+    CheckNear(wingman, -4950.0f, "rank.veh.wingman");
+    CheckNear(hostVeh, -9950.0f, "rank.veh.host");
+    Check(hostVeh < wingman && wingman < mission && mission < occupied && occupied < plain,
+          "rank.veh.ordering");
+    CheckNear(EntityPriorityRanker::ScoreVehicle(d, true, true, true, true),
+              50.0f - 17500.0f, "rank.veh.stacked");
+
+    float pPlain  = EntityPriorityRanker::ScorePed(d, false, false, false, false);
+    float pVeh    = EntityPriorityRanker::ScorePed(d, false, false, false, true);
+    float pWeapon = EntityPriorityRanker::ScorePed(d, false, false, true, false);
+    float pCombat = EntityPriorityRanker::ScorePed(d, true, false, false, false);
+    float pShoot  = EntityPriorityRanker::ScorePed(d, false, true, false, false);
+    CheckNear(pPlain, 50.0f, "rank.ped.plain");
+    CheckNear(pVeh, -750.0f, "rank.ped.inVeh");
+    CheckNear(pWeapon, -1450.0f, "rank.ped.weapon");
+    CheckNear(pCombat, -4950.0f, "rank.ped.combat");
+    CheckNear(pShoot, -4950.0f, "rank.ped.shooting");
+    Check(pCombat < pWeapon && pWeapon < pVeh && pVeh < pPlain, "rank.ped.ordering");
+    Check(pShoot == pCombat, "rank.ped.shootingEqualsCombat");
+}
+
+// ---------------------------------------------------------------------------
+// CollisionAndDamageGuard
+// ---------------------------------------------------------------------------
+void TestCollisionDamageGuard() {
+    using gciv::policy::CollisionAndDamageGuard;
+
+    Check(CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(1.0f, false, false),
+          "coll.relax.bothOnFootClose");
+    Check(CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(0.0f, false, false),
+          "coll.relax.sameSpot");
+    Check(!CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(1.15f, false, false),
+          "coll.relax.atThreshold");
+    Check(CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(1.14f, false, false),
+          "coll.relax.justUnderThreshold");
+    Check(!CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(-0.5f, false, false),
+          "coll.relax.negativeDist");
+    Check(!CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(0.5f, true, false),
+          "coll.relax.remoteInVeh");
+    Check(!CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(0.5f, false, true),
+          "coll.relax.localInVeh");
+    Check(!CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(0.5f, true, true),
+          "coll.relax.bothInVeh");
+
+    Check(!CollisionAndDamageGuard::ShouldRelayPartnerVehicleDamage(true, false, false, 0),
+          "dmg.inVehIdleNoRelay");
+    Check(!CollisionAndDamageGuard::ShouldRelayPartnerVehicleDamage(true, false, true, 123),
+          "dmg.inVehMeleeNoRelay");
+    Check(CollisionAndDamageGuard::ShouldRelayPartnerVehicleDamage(true, true, false, 0),
+          "dmg.inVehShootingRelays");
+    Check(!CollisionAndDamageGuard::ShouldRelayPartnerVehicleDamage(false, false, false, 0),
+          "dmg.onFootIdleNoRelay");
+    Check(CollisionAndDamageGuard::ShouldRelayPartnerVehicleDamage(false, true, false, 0),
+          "dmg.onFootShootingRelays");
+    Check(CollisionAndDamageGuard::ShouldRelayPartnerVehicleDamage(false, false, true, 0),
+          "dmg.onFootMeleeRelays");
+    Check(CollisionAndDamageGuard::ShouldRelayPartnerVehicleDamage(false, false, false, 7),
+          "dmg.onFootWeaponRelays");
+
+    Check(!CollisionAndDamageGuard::IsWithinLethalBlowGrace(0, 100), "lethal.unarmedZero");
+    Check(CollisionAndDamageGuard::IsWithinLethalBlowGrace(1000, 1000), "lethal.atHit");
+    Check(CollisionAndDamageGuard::IsWithinLethalBlowGrace(1000, 1599), "lethal.inside");
+    Check(CollisionAndDamageGuard::IsWithinLethalBlowGrace(1000, 1600), "lethal.exactEdge");
+    Check(!CollisionAndDamageGuard::IsWithinLethalBlowGrace(1000, 1601), "lethal.outside");
+    Check(!CollisionAndDamageGuard::IsWithinLethalBlowGrace(1000, 999), "lethal.beforeHit");
+    Check(!CollisionAndDamageGuard::IsWithinLethalBlowGrace(1000, 5000), "lethal.longAfter");
+    Check(CollisionAndDamageGuard::IsWithinLethalBlowGrace(U32_MAX_V - 100, 100),
+          "lethal.wraparound");
+    Check(!CollisionAndDamageGuard::IsWithinLethalBlowGrace(U32_MAX_V - 100, 600),
+          "lethal.wraparoundExpired");
+    Check(CollisionAndDamageGuard::IsWithinLethalBlowGrace(1000, 1300, 300),
+          "lethal.customGraceInside");
+    Check(!CollisionAndDamageGuard::IsWithinLethalBlowGrace(1000, 1301, 300),
+          "lethal.customGraceOutside");
+}
+
+} // namespace
+
+int main() {
+    TestRingBasics();
+    TestRingCapacityOverflow();
+    TestRingInterpolation();
+    TestRingCustomDelay();
+    TestRingWraparound();
+    TestTeleportSnap();
+    TestExplosionDedupe();
+    TestExplosionRingExpiry();
+    TestExplosionWraparound();
+    TestWantedGuard();
+    TestRadioGuard();
+    TestPriorityRanker();
+    TestCollisionDamageGuard();
+
+    std::printf("test_sync_policies: %d checks, %d failures\n", g_checks, g_failures);
+    if (g_failures == 0) {
+        std::printf("ALL PASS\n");
+        return 0;
+    }
+    return 1;
+}
