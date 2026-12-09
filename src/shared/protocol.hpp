@@ -101,6 +101,9 @@ enum class CoopCmdKind : uint8_t {
     HostSwitchRegroup = 4, // Host->Partners: smooth fade regroup to coords
     SwapSeatsReq      = 5, // Partner/Host: request driver/passenger swap
     NotifyToast       = 6, // S->C: display notification text
+    ExplosionSync     = 7, // Any->All: relayed explosion (x,y,z; flag=explosionType; netId=sourcePlayerId)
+    ClearWanted       = 8, // Any->All: broadcast clear wanted stars for all players
+    RadioSync         = 9, // Driver->All: shared vehicle radio change (netId=vehNetId; flag=stationIndex)
 };
 
 #pragma pack(push, 1)

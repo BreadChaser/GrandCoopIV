@@ -8,6 +8,7 @@
 #include "net_client.hpp"
 #include "char_studio.hpp"
 #include "world_sync.hpp"
+#include "world_sync_ext.hpp"
 #include "partner_ride.hpp"
 #include "hud_menu.hpp"
 #include "../shared/protocol.hpp"
@@ -243,7 +244,7 @@ private:
                 if (len < sizeof(WorldStatePayload)) break;
                 WorldStatePayload ws{};
                 std::memcpy(&ws, data, sizeof(ws));
-                world_.OnWorldState(ws, isHost);
+                world_.OnWorldState(ws, isHost, nowMs);
                 break;
             }
             case MsgType::VehicleBatch: {

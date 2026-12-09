@@ -108,6 +108,12 @@ inline void ApplyWantedLevelChangeNow(Player player) {
 inline void ClearWantedLevel(Player player) {
     Call<void>(0x205622ACu, player);
 }
+inline uint32_t GetPlayerRadioStationIndex() {
+    return Call<uint32_t>(0x4E493AAFu);
+}
+inline void RetuneRadioToStationIndex(uint32_t stationIndex) {
+    Call<void>(0x48ED6432u, stationIndex);
+}
 inline void GetPlayersLastCarNoSave(Vehicle* outVeh) {
     Call<void>(0x12067E8Du, outVeh);
 }
@@ -325,6 +331,13 @@ inline void ClearCharLastDamageEntity(Ped ped) {
 }
 inline void FireSingleBullet(float x1, float y1, float z1, float x2, float y2, float z2, uint32_t damage = 1) {
     Call<void>(0x30975326u, x1, y1, z1, x2, y2, z2, damage);
+}
+inline void AddExplosion(float x, float y, float z, int32_t explosionType, float sizeScale,
+                         bool makeSound = true, bool noFx = false, float camShake = 1.0f) {
+    Call<void>(0x32DA5E3Au, x, y, z, explosionType, sizeScale, makeSound, noFx, camShake);
+}
+inline bool IsExplosionInSphere(int32_t explosionType, float x, float y, float z, float radius) {
+    return Call<bool>(0x47A77D2Eu, explosionType, x, y, z, radius);
 }
 inline void GetOffsetFromCharInWorldCoords(Ped ped, float ox, float oy, float oz, float* x, float* y, float* z) {
     Call<void>(0x737F24F9u, ped, ox, oy, oz, x, y, z);
