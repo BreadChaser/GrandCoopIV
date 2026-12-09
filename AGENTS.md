@@ -1,0 +1,70 @@
+# AGENTS.md — Grand Coop IV
+
+Two-player co-op mod for GTA IV / EFLC (CE 1.2.0.59): a permanent ASI loader plus a
+hot-reloadable client payload DLL, talking UDP to a small authoritative relay server.
+
+## Module map
+
+- `src/shared/` — wire & platform-neutral code (no game headers):
+  - `protocol.hpp` — packet structs (`PacketHeader`, `PlayerStatePayload`, ...). **Wire
+    format is frozen; never break compatibility.**
+  - `loader_api.hpp` — `LoaderHostApi` C ABI bridge + payload entry-point typedefs.
+  - `sync_policies.hpp` — pure, portable sync rules (snapshot interpolation, dedupe,
+    wanted/radio guards, crash-log throttle). Must stay compilable by plain Linux g++.
+- `src/server/main.cpp` — standalone relay server (Linux + 32-bit Windows builds).
+- `src/client/` — game-side code, all headers are include-once-per-TU style:
+  - `loader_main.cpp` — **GrandCoopIV.asi** (permanent loader): pattern-scans GTAIV.exe,
+    hooks `CGameProcess`, resolves the native table/pools, loads & hot-reloads the
+    payload DLL, owns the F9 connect menu, auto-updater and crash logger.
+  - `payload_main.cpp` — **GrandCoopIV.Client.dll** (hot-reloadable payload): `Init` /
+    `OnTick` / `Shutdown` exports; wires all subsystems below.
+  - `iv_hooks.hpp` — logger (`GCIV_LOG`), pattern scanner, `IVHooks` (native dispatch,
+    tick phase, engine pointers).
+  - `iv_natives.hpp` — typed native wrappers (`iv::` namespace) and model hashes.
+  - `crash_guard.hpp` — Windows VEH + atomic tick-thread `jmp_buf` crash guard (no `emutls`).
+  - `ui_theme.hpp` — per-episode UI color tokens (`EpisodeTheme`, `GetEpisodeTheme`).
+  - `world_sync.hpp` / `world_sync_ext.hpp` — remote players, synced vehicles/peds,
+    blips, cutscene & wanted sync, floating nametags.
+  - `partner_ride.hpp` — Ride Along / Wingman, teleport, summon, seat swap.
+  - `char_studio.hpp` — partner character profile editor & sync.
+  - `hud_menu.hpp` — F7 co-op menu, F6 studio menu, top status pill, toasts.
+  - `net_client.hpp` — UDP client (connect, reliable sends, ping).
+  - `config.hpp` — `GrandCoopIV.ini` load/save.
+- `tests/` — host unit tests: `test_sync_policies.cpp` (gates the build),
+  `test_peer.cpp` (protocol test peer).
+
+## Build & test
+
+```bash
+nice -n 19 bash ./build.sh
+```
+
+Builds Linux server, Windows server, both test binaries, the ASI and the payload DLL
+with `g++` / `i686-w64-mingw32-g++` (`-std=c++17 -Wall -Wextra`), runs
+`dist/tests/test_sync_policies` (exit code gates the build), then packages
+`dist/GrandCoopIV-v1_0_1.zip`. Zero warnings is a hard requirement on every target.
+
+## Hot-reload architecture
+
+`GrandCoopIV.asi` (loader, never unloaded while the game runs) resolves engine
+addresses once and passes them, plus callbacks (`logFn`, `requestHotReloadFn`,
+`setTickPhaseFn`, ...), in a `LoaderHostApi` struct to `GrandCoopIV.Client.dll`.
+The server can push a `ClientUpdateNotify`; the payload asks the loader to
+`requestHotReloadFn`, which downloads the new DLL, calls `GCIV_Shutdown`, unmaps the
+old payload and loads the new one — the ASI and its CGameProcess hook stay untouched.
+
+## Safety invariants
+
+- **Never spawn the `"player"` model (0x6F0783F5) as an NPC ped** — it hijacks the
+  local protagonist. `world_sync.hpp` rejects/remaps it before `CreateChar`.
+- **Unregister the VEH (`TickCrashGuard`) before payload unload/hot-reload** —
+  `Shutdown()` does it first; `DllMain(DLL_PROCESS_DETACH)` is the safety net.
+  A dangling vectored-handler pointer after unmapping = instant CTD.
+- **Keep `src/shared/sync_policies.hpp` portable** — no Windows/game headers; it is
+  compiled by Linux g++ for the tests and by MinGW for the game.
+- **Never edit `src/shared/protocol.hpp` field sizes/order** without a matching
+  server + payload + test_peer update; the wire format must stay compatible.
+- `loader_main.cpp` stays under ~1,450 lines and `world_sync.hpp` under ~2,000;
+  new logic goes in small modular headers.
+- The guard only ever intercepts faults on the thread currently inside
+  `GuardedTick(...)`; unrelated game threads must pass through untouched.

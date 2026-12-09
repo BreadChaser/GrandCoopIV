@@ -5,6 +5,7 @@
 #include "iv_natives.hpp"
 #include "net_client.hpp"
 #include "partner_ride.hpp"
+#include "ui_theme.hpp"
 #include "world_sync.hpp"
 
 #include <algorithm>
@@ -58,6 +59,17 @@ public:
     void Tick(uint32_t nowMs, ClientConfig& cfg, NetClient& net,
               WorldSync& world, PartnerRide& ride, CharStudio& studio) {
         bool focused = IsGameWindowFocused();
+        const EpisodeTheme& theme =
+            GetEpisodeTheme(IVHooks::Instance().GetCurrentEpisodeMemory());
+
+        // Story cutscene: hide every co-op HUD element (pill, menus, toasts)
+        // and keep polling keys so nothing fires as "just pressed" when the
+        // cutscene ends.
+        if (world.IsCutsceneActive()) {
+            PollAllKeys();
+            if (activeMenu_ != ActiveMenu::None) CloseMenu();
+            return;
+        }
 
         // 1. Global hotkeys (only when game window is focused and not typing in a text field)
         if (focused && editingField_ < 0) {
@@ -99,23 +111,23 @@ public:
 
         // 3. Draw Partner Top HUD Pill
         if (cfg.partnerHud && net.IsConnected()) {
-            DrawTopHudPill(net, world);
+            DrawTopHudPill(net, world, theme);
         }
 
         // 4. Draw & handle active overlay menu
 #ifndef GCIV_PAYLOAD_DLL
         if (activeMenu_ == ActiveMenu::Connect) {
-            RenderConnectMenu(nowMs, focused, cfg, net);
+            RenderConnectMenu(nowMs, focused, cfg, net, theme);
         } else
 #endif
         if (activeMenu_ == ActiveMenu::CoopMain) {
-            RenderCoopMainMenu(nowMs, focused, cfg, net, world, ride, studio);
+            RenderCoopMainMenu(nowMs, focused, cfg, net, world, ride, studio, theme);
         } else if (activeMenu_ == ActiveMenu::CharStudio) {
-            RenderCharStudioMenu(nowMs, focused, net, studio);
+            RenderCharStudioMenu(nowMs, focused, net, studio, theme);
         }
 
         // 5. Draw Toast Notification Queue
-        DrawToasts(nowMs);
+        DrawToasts(nowMs, theme);
     }
 
 private:
@@ -146,6 +158,14 @@ private:
         bool just = down && !prevKeyDown_[vk];
         prevKeyDown_[vk] = down;
         return just;
+    }
+
+    // Refresh all key states without acting on them (used while a cutscene
+    // hides the HUD, so held keys do not fire as "just pressed" afterwards).
+    void PollAllKeys() {
+        for (int k = 0; k < 256; ++k) {
+            prevKeyDown_[k] = (GetAsyncKeyState(k) & 0x8000) != 0;
+        }
     }
 
     bool GetNormalizedMouse(float& mx, float& my) const {
@@ -239,7 +259,8 @@ private:
     // Returns: action (0=none, 1=enter/click, -1=left, +1=right, 2=close)
     int DrawPanelAndNavigate(bool focused, const char* title, const std::string& subtitle,
                              const std::vector<MenuRow>& rows, const char* footerHint,
-                             float panelX, float panelY, float panelW) {
+                             float panelX, float panelY, float panelW,
+                             const EpisodeTheme& theme) {
         const float headerH = 0.056f;
         const float rowH    = 0.032f;
         const float footerH = 0.028f;
@@ -290,39 +311,39 @@ private:
             lastMouseY_ = my;
         }
 
-        // Draw outer panel background + amber header bar
+        // Draw outer panel background + episode accent header bar
         float totalH = headerH + count * rowH + footerH;
-        DrawRectTL(panelX, panelY, panelW, totalH, 10, 14, 22, 218);
-        DrawRectTL(panelX, panelY, panelW, 0.004f, 250, 204, 21, 245); // gold top accent
-        DrawRectTL(panelX, panelY + 0.004f, panelW, headerH - 0.004f, 18, 24, 38, 235);
+        DrawRectTL(panelX, panelY, panelW, totalH, theme.panelBg.r, theme.panelBg.g, theme.panelBg.b, theme.panelBg.a);
+        DrawRectTL(panelX, panelY, panelW, 0.004f, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a);
+        DrawRectTL(panelX, panelY + 0.004f, panelW, headerH - 0.004f, theme.headerBg.r, theme.headerBg.g, theme.headerBg.b, theme.headerBg.a);
 
-        DrawTextLeft(panelX + 0.012f, panelY + 0.010f, 0.28f, 0.42f, 250, 204, 21, 255, title);
-        DrawTextLeft(panelX + 0.012f, panelY + 0.036f, 0.17f, 0.26f, 180, 195, 215, 230, subtitle.c_str());
+        DrawTextLeft(panelX + 0.012f, panelY + 0.010f, 0.28f, 0.42f, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a, title);
+        DrawTextLeft(panelX + 0.012f, panelY + 0.036f, 0.17f, 0.26f, theme.textMuted.r, theme.textMuted.g, theme.textMuted.b, theme.textMuted.a, subtitle.c_str());
 
         // Rows
         float ry = panelY + headerH;
         for (int i = 0; i < count; ++i) {
             bool sel = (i == selectedIdx_);
             if (sel) {
-                DrawRectTL(panelX + 0.003f, ry + 0.002f, panelW - 0.006f, rowH - 0.004f, 38, 92, 168, 225);
-                DrawRectTL(panelX + 0.003f, ry + 0.002f, 0.004f, rowH - 0.004f, 250, 204, 21, 255);
+                DrawRectTL(panelX + 0.003f, ry + 0.002f, panelW - 0.006f, rowH - 0.004f, theme.rowHighlight.r, theme.rowHighlight.g, theme.rowHighlight.b, theme.rowHighlight.a);
+                DrawRectTL(panelX + 0.003f, ry + 0.002f, 0.004f, rowH - 0.004f, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a);
             } else if ((i & 1) == 1) {
-                DrawRectTL(panelX, ry, panelW, rowH, 16, 21, 32, 110);
+                DrawRectTL(panelX, ry, panelW, rowH, theme.rowStripe.r, theme.rowStripe.g, theme.rowStripe.b, theme.rowStripe.a);
             }
 
-            uint8_t lr = 238, lg = 242, lb = 248;
+            uint8_t lr = theme.textPrimary.r, lg = theme.textPrimary.g, lb = theme.textPrimary.b;
             if (rows[i].disabled) {
                 if (sel) { lr = 198; lg = 208; lb = 224; }
                 else     { lr = 128; lg = 136; lb = 148; }
             } else if (rows[i].accent) {
-                lr = 250; lg = 204; lb = 21;
+                lr = theme.accent.r; lg = theme.accent.g; lb = theme.accent.b;
             }
 
             DrawTextLeft(panelX + 0.014f, ry + 0.006f, 0.21f, 0.32f, lr, lg, lb, 255, rows[i].label.c_str());
             if (!rows[i].value.empty()) {
-                uint8_t vr = sel ? 255 : 160;
-                uint8_t vg = sel ? 235 : 210;
-                uint8_t vb = sel ? 140 : 250;
+                uint8_t vr = sel ? 255 : theme.textMuted.r;
+                uint8_t vg = sel ? 235 : theme.textMuted.g;
+                uint8_t vb = sel ? 140 : theme.textMuted.b;
                 if (rows[i].disabled) {
                     if (sel) { vr = 198; vg = 208; vb = 224; }
                     else     { vr = 128; vg = 136; vb = 148; }
@@ -333,15 +354,16 @@ private:
         }
 
         // Footer bar
-        DrawRectTL(panelX, ry, panelW, footerH, 14, 18, 28, 240);
-        DrawTextLeft(panelX + 0.012f, ry + 0.006f, 0.16f, 0.24f, 155, 170, 192, 230, footerHint);
+        DrawRectTL(panelX, ry, panelW, footerH, theme.footerBg.r, theme.footerBg.g, theme.footerBg.b, theme.footerBg.a);
+        DrawTextLeft(panelX + 0.012f, ry + 0.006f, 0.16f, 0.24f, theme.textMuted.r, theme.textMuted.g, theme.textMuted.b, theme.textMuted.a, footerHint);
 
         return action;
     }
 
 #ifndef GCIV_PAYLOAD_DLL
     // --- F9 Connect Menu ---
-    void RenderConnectMenu(uint32_t nowMs, bool focused, ClientConfig& cfg, NetClient& net) {
+    void RenderConnectMenu(uint32_t nowMs, bool focused, ClientConfig& cfg, NetClient& net,
+                           const EpisodeTheme& theme) {
         // Active inline text editing
         if (editingField_ >= 0 && focused) {
             PollTextEditKeys(cfg);
@@ -377,7 +399,7 @@ private:
             ? "Type value | ENTER: Save | ESC: Cancel"
             : "UP/DOWN: Select | ENTER: Edit/Run | F9: Close";
 
-        int act = DrawPanelAndNavigate(focused, "GRAND COOP IV - CONNECT", statusLine, rows, hint, 0.04f, 0.14f, 0.33f);
+        int act = DrawPanelAndNavigate(focused, "GRAND COOP IV - CONNECT", statusLine, rows, hint, 0.04f, 0.14f, 0.33f, theme);
         if (act == 2) { CloseMenu(); return; }
 
         if (act == 10) {
@@ -422,7 +444,8 @@ private:
 
     // --- F7 Grand Coop IV Main Menu ---
     void RenderCoopMainMenu(uint32_t nowMs, bool focused, ClientConfig& cfg, NetClient& net,
-                            WorldSync& world, PartnerRide& ride, CharStudio& studio) {
+                            WorldSync& world, PartnerRide& ride, CharStudio& studio,
+                            const EpisodeTheme& theme) {
         bool conn   = net.IsConnected();
         bool isHost = net.IsHost();
 
@@ -444,6 +467,7 @@ private:
               conn ? "[ENTER]" : "Offline",                                        false, !conn },
             { "Teleport to Host",       "[F11]",                                   false, !conn || isHost },
             { "Summon All Players",     conn ? "[ENTER]" : "Offline",              false, !conn },
+            { "Clear Wanted Level (All Players)", conn ? "[ENTER]" : "Offline",    false, !conn },
             { "Swap Driver / Passenger","",                                        false, false },
             { "Unfreeze Player",        "[F12]",                                   false, false },
             { "Clean World (Partners)", cfg.cleanWorld ? "ON" : "OFF",             false, false },
@@ -455,7 +479,7 @@ private:
 
         int act = DrawPanelAndNavigate(focused, "GRAND COOP IV", sub, rows,
                                        "UP/DOWN: Select | LEFT/RIGHT/ENTER: Toggle | F7: Close",
-                                       0.04f, 0.12f, 0.34f);
+                                       0.04f, 0.12f, 0.34f, theme);
         if (act == 2) { CloseMenu(); return; }
 
         if (act == 10 || act == -1 || act == 1) {
@@ -484,20 +508,26 @@ private:
                     if (!toggle) { CloseMenu(); ride.SummonAllPlayers(net, world); }
                     break;
                 case 5:
-                    if (!toggle) { CloseMenu(); ride.SwapDriverPassengerSeats(net, world); }
+                    if (!toggle && conn) {
+                        world.ClearWantedAll(net, nowMs);
+                        PushToast("Cleared wanted level for all players");
+                    }
                     break;
                 case 6:
-                    if (!toggle) { CloseMenu(); ride.UnfreezePlayer(); }
+                    if (!toggle) { CloseMenu(); ride.SwapDriverPassengerSeats(net, world); }
                     break;
                 case 7:
-                    cfg.cleanWorld = !cfg.cleanWorld; cfg.Save(); break;
+                    if (!toggle) { CloseMenu(); ride.UnfreezePlayer(); }
+                    break;
                 case 8:
-                    cfg.cutsceneSync = !cfg.cutsceneSync; cfg.Save(); break;
+                    cfg.cleanWorld = !cfg.cleanWorld; cfg.Save(); break;
                 case 9:
-                    cfg.partnerHud = !cfg.partnerHud; cfg.Save(); break;
+                    cfg.cutsceneSync = !cfg.cutsceneSync; cfg.Save(); break;
                 case 10:
-                    cfg.autoFollowHost = !cfg.autoFollowHost; cfg.Save(); break;
+                    cfg.partnerHud = !cfg.partnerHud; cfg.Save(); break;
                 case 11:
+                    cfg.autoFollowHost = !cfg.autoFollowHost; cfg.Save(); break;
+                case 12:
                     if (!toggle) {
 #ifdef GCIV_PAYLOAD_DLL
                         CloseMenu();
@@ -513,7 +543,8 @@ private:
     }
 
     // --- F6 Partner Character Studio UI ---
-    void RenderCharStudioMenu(uint32_t nowMs, bool focused, NetClient& net, CharStudio& studio) {
+    void RenderCharStudioMenu(uint32_t nowMs, bool focused, NetClient& net, CharStudio& studio,
+                              const EpisodeTheme& theme) {
         const auto& prof = studio.GetLocalProfile();
         const CharPreset* presets = (prof.gender == 1) ? kFemalePresets : kMalePresets;
 
@@ -549,7 +580,7 @@ private:
                                        "Partners Only | Saved per username on server",
                                        rows,
                                        "LEFT/RIGHT: Change | ENTER: Apply/Save | F6: Close",
-                                       0.04f, 0.12f, 0.36f);
+                                       0.04f, 0.12f, 0.36f, theme);
         if (act == 2) { CloseMenu(); return; }
 
         int dir = (act == -1) ? -1 : ((act == 1 || act == 10) ? 1 : 0);
@@ -597,28 +628,28 @@ private:
     }
 
     // --- Partner Top HUD Pill ---
-    void DrawTopHudPill(const NetClient& net, const WorldSync& world) {
+    void DrawTopHudPill(const NetClient& net, const WorldSync& world, const EpisodeTheme& theme) {
         const bool isHost = net.IsHost();
         const float pillW = isHost ? 0.34f : 0.44f;
         const float pillH = 0.032f;
         const float pillX = 0.5f - pillW * 0.5f;
         const float pillY = 0.012f;
 
-        DrawRectTL(pillX, pillY, pillW, pillH, 10, 14, 22, 198);
+        DrawRectTL(pillX, pillY, pillW, pillH, theme.panelBg.r, theme.panelBg.g, theme.panelBg.b, theme.panelBg.a);
         if (isHost) {
-            DrawRectTL(pillX, pillY, pillW, 0.003f, 250, 204, 21, 240);
+            DrawRectTL(pillX, pillY, pillW, 0.003f, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a);
             unsigned playerCount = static_cast<unsigned>(world.GetRemotePlayers().size() + 1);
             char line[128] = {};
             std::snprintf(line, sizeof(line), "HOST  |  %u %s  |  %ums  |  [F7] Menu",
                           playerCount,
                           playerCount == 1 ? "Player" : "Players",
                           static_cast<unsigned>(net.GetPingMs()));
-            DrawTextCentre(0.5f, pillY + 0.007f, 0.19f, 0.29f, 250, 225, 130, 255, line);
+            DrawTextCentre(0.5f, pillY + 0.007f, 0.19f, 0.29f, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a, line);
             return;
         }
 
         // Partner pill: Host HP/Armor mini-bars + Mission Hint + [F8] Ride
-        DrawRectTL(pillX, pillY, pillW, 0.003f, 56, 189, 248, 240);
+        DrawRectTL(pillX, pillY, pillW, 0.003f, theme.partner.r, theme.partner.g, theme.partner.b, theme.partner.a);
 
         const RemotePlayer* host = world.GetHostRemotePlayer();
         int hpPct = 100, armPct = 0;
@@ -640,25 +671,25 @@ private:
             hint = hbuf;
         }
 
-        DrawTextLeft(pillX + 0.010f, pillY + 0.007f, 0.18f, 0.27f, 125, 211, 252, 255, hostName.c_str());
+        DrawTextLeft(pillX + 0.010f, pillY + 0.007f, 0.18f, 0.27f, theme.partner.r, theme.partner.g, theme.partner.b, theme.partner.a, hostName.c_str());
 
-        // Host HP bar (green) & Armor bar (cyan)
+        // Host HP bar (success green) & Armor bar (partner accent)
         float barX = pillX + 0.082f;
         float barW = 0.068f;
-        DrawRectTL(barX, pillY + 0.009f, barW, 0.006f, 40, 46, 58, 220);
-        DrawRectTL(barX, pillY + 0.009f, barW * (hpPct / 100.0f), 0.006f, 74, 222, 128, 245);
-        DrawRectTL(barX, pillY + 0.018f, barW, 0.005f, 40, 46, 58, 220);
-        DrawRectTL(barX, pillY + 0.018f, barW * (armPct / 100.0f), 0.005f, 56, 189, 248, 245);
+        DrawRectTL(barX, pillY + 0.009f, barW, 0.006f, theme.barTrack.r, theme.barTrack.g, theme.barTrack.b, theme.barTrack.a);
+        DrawRectTL(barX, pillY + 0.009f, barW * (hpPct / 100.0f), 0.006f, theme.success.r, theme.success.g, theme.success.b, theme.success.a);
+        DrawRectTL(barX, pillY + 0.018f, barW, 0.005f, theme.barTrack.r, theme.barTrack.g, theme.barTrack.b, theme.barTrack.a);
+        DrawRectTL(barX, pillY + 0.018f, barW * (armPct / 100.0f), 0.005f, theme.partner.r, theme.partner.g, theme.partner.b, theme.partner.a);
 
         char mid[96] = {};
         std::snprintf(mid, sizeof(mid), "%s  |  %ums", hint.c_str(), static_cast<unsigned>(net.GetPingMs()));
-        DrawTextLeft(barX + barW + 0.012f, pillY + 0.007f, 0.17f, 0.27f, 232, 238, 246, 245, mid);
+        DrawTextLeft(barX + barW + 0.012f, pillY + 0.007f, 0.17f, 0.27f, theme.textPrimary.r, theme.textPrimary.g, theme.textPrimary.b, theme.textPrimary.a, mid);
 
-        DrawTextRight(pillX + pillW - 0.010f, pillY + 0.007f, 0.17f, 0.27f, 250, 204, 21, 255, "[F8] Ride");
+        DrawTextRight(pillX + pillW - 0.010f, pillY + 0.007f, 0.17f, 0.27f, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a, "[F8] Ride");
     }
 
     // --- Toast Notification Stack ---
-    void DrawToasts(uint32_t nowMs) {
+    void DrawToasts(uint32_t nowMs, const EpisodeTheme& theme) {
         while (!toasts_.empty()) {
             const auto& front = toasts_.front();
             // Guard against unsigned wraparound when toast was created later in the same tick
@@ -680,9 +711,9 @@ private:
             }
             float w = Math::Clamp(0.026f + static_cast<float>(t.text.size()) * 0.0056f, 0.18f, 0.48f);
             float x = 0.98f - w;
-            DrawRectTL(x, ty, w, 0.028f, 12, 16, 26, alpha);
-            DrawRectTL(x, ty, 0.004f, 0.028f, 250, 204, 21, alpha);
-            DrawTextLeft(x + 0.010f, ty + 0.005f, 0.18f, 0.27f, 242, 246, 252, alpha, t.text.c_str());
+            DrawRectTL(x, ty, w, 0.028f, theme.panelBg.r, theme.panelBg.g, theme.panelBg.b, alpha);
+            DrawRectTL(x, ty, 0.004f, 0.028f, theme.accent.r, theme.accent.g, theme.accent.b, alpha);
+            DrawTextLeft(x + 0.010f, ty + 0.005f, 0.18f, 0.27f, theme.textPrimary.r, theme.textPrimary.g, theme.textPrimary.b, alpha, t.text.c_str());
             ty += 0.032f;
         }
     }

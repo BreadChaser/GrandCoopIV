@@ -343,5 +343,70 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------
+// CrashThrottlePolicy: throttles repeated crash logging and tracks consecutive
+// fault bursts. If a mod tick faults >= burstLimit times in a row, ticks are
+// paused for a cooldown window before retrying. Portable: no platform headers,
+// wrap-safe 32-bit millisecond timestamps only.
+// ---------------------------------------------------------------------------
+class CrashThrottlePolicy {
+public:
+    static constexpr uint32_t kDefaultLogIntervalMs = 2000;
+    static constexpr uint32_t kDefaultBurstLimit    = 10;
+    static constexpr uint32_t kDefaultCooldownMs    = 5000;
+
+    void Reset() {
+        hasLogged_         = false;
+        lastLogMs_         = 0;
+        consecutiveFaults_ = 0;
+        cooldownArmed_     = false;
+        cooldownUntilMs_   = 0;
+    }
+
+    // True (and records the log) when at least `logIntervalMs` has passed
+    // since the last logged fault; the first fault always logs.
+    bool AllowLog(uint32_t nowMs, uint32_t logIntervalMs = kDefaultLogIntervalMs) {
+        if (hasLogged_ &&
+            TimeDiffMs(nowMs, lastLogMs_) < static_cast<int32_t>(logIntervalMs)) {
+            return false;
+        }
+        hasLogged_ = true;
+        lastLogMs_ = nowMs;
+        return true;
+    }
+
+    // Call once per caught fault. After `burstLimit` consecutive faults the
+    // tick cooldown engages and the burst counter restarts.
+    void NoteFault(uint32_t nowMs, uint32_t burstLimit = kDefaultBurstLimit,
+                   uint32_t cooldownMs = kDefaultCooldownMs) {
+        ++consecutiveFaults_;
+        if (burstLimit > 0 && consecutiveFaults_ >= burstLimit) {
+            cooldownArmed_   = true;
+            cooldownUntilMs_ = nowMs + cooldownMs;
+            consecutiveFaults_ = 0;
+        }
+    }
+
+    // Call after a clean (fault-free) tick: breaks the consecutive burst.
+    void NoteSuccess() {
+        consecutiveFaults_ = 0;
+    }
+
+    // True while the post-burst cooldown is still running.
+    bool IsTickPaused(uint32_t nowMs) const {
+        if (!cooldownArmed_) return false;
+        return TimeDiffMs(nowMs, cooldownUntilMs_) <= 0;
+    }
+
+    uint32_t ConsecutiveFaults() const { return consecutiveFaults_; }
+
+private:
+    bool     hasLogged_         = false;
+    uint32_t lastLogMs_         = 0;
+    uint32_t consecutiveFaults_ = 0;
+    bool     cooldownArmed_     = false;
+    uint32_t cooldownUntilMs_   = 0;
+};
+
 } // namespace policy
 } // namespace gciv

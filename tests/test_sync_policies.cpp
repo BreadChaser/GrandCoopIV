@@ -385,6 +385,73 @@ void TestCollisionDamageGuard() {
           "lethal.customGraceOutside");
 }
 
+// ---------------------------------------------------------------------------
+// CrashThrottlePolicy
+// ---------------------------------------------------------------------------
+void TestCrashThrottleLog() {
+    gciv::policy::CrashThrottlePolicy p;
+    Check(p.AllowLog(1000), "crashThrottle.firstFaultLogs");
+    Check(!p.AllowLog(1001), "crashThrottle.immediateRepeatSuppressed");
+    Check(!p.AllowLog(2999), "crashThrottle.insideIntervalSuppressed");
+    Check(p.AllowLog(3000), "crashThrottle.atExactIntervalLogs");
+    Check(!p.AllowLog(3500), "crashThrottle.secondRepeatSuppressed");
+    Check(p.AllowLog(5000), "crashThrottle.afterIntervalLogs");
+
+    // Custom interval
+    gciv::policy::CrashThrottlePolicy p2;
+    Check(p2.AllowLog(1000, 500), "crashThrottle.customFirstLogs");
+    Check(!p2.AllowLog(1499, 500), "crashThrottle.customInside");
+    Check(p2.AllowLog(1500, 500), "crashThrottle.customEdge");
+}
+
+void TestCrashThrottleBurst() {
+    gciv::policy::CrashThrottlePolicy p;
+    for (int i = 0; i < 9; ++i) {
+        p.NoteFault(static_cast<uint32_t>(1000 + i * 10));
+    }
+    Check(!p.IsTickPaused(1090), "crashThrottle.burst.notPausedUnderLimit");
+    Check(p.ConsecutiveFaults() == 9, "crashThrottle.burst.countsTo9");
+
+    // 10th consecutive fault engages the 5000ms cooldown and restarts counting
+    p.NoteFault(1100);
+    Check(p.IsTickPaused(1100), "crashThrottle.burst.pausedAtLimit");
+    Check(p.IsTickPaused(6099), "crashThrottle.burst.pausedInsideCooldown");
+    Check(p.IsTickPaused(6100), "crashThrottle.burst.pausedAtExactEdge");
+    Check(!p.IsTickPaused(6101), "crashThrottle.burst.resumesAfterCooldown");
+    Check(p.ConsecutiveFaults() == 0, "crashThrottle.burst.counterResetAfterCooldown");
+
+    // A clean tick breaks the burst before the limit
+    gciv::policy::CrashThrottlePolicy p2;
+    for (int i = 0; i < 9; ++i) p2.NoteFault(static_cast<uint32_t>(i));
+    p2.NoteSuccess();
+    Check(p2.ConsecutiveFaults() == 0, "crashThrottle.successBreaksBurst");
+    p2.NoteFault(100);
+    Check(!p2.IsTickPaused(100), "crashThrottle.success.noPauseAfterReset");
+}
+
+void TestCrashThrottleWraparound() {
+    gciv::policy::CrashThrottlePolicy p;
+    // Log throttle across the 32-bit timestamp wrap
+    Check(p.AllowLog(U32_MAX_V - 500), "crashThrottle.wrap.firstLogs");
+    Check(!p.AllowLog(U32_MAX_V - 400), "crashThrottle.wrap.insideSuppressed");
+    Check(p.AllowLog(1600), "crashThrottle.wrap.afterWrapLogs"); // +2100ms past first
+
+    // Cooldown across the wrap: fault burst triggers at U32_MAX-100, cooldown
+    // until (U32_MAX-100)+5000 = 4900 (wrapped).
+    gciv::policy::CrashThrottlePolicy p2;
+    for (int i = 0; i < 10; ++i) p2.NoteFault(U32_MAX_V - 100);
+    Check(p2.IsTickPaused(0), "crashThrottle.wrap.pausedAfterWrap");
+    Check(p2.IsTickPaused(4899), "crashThrottle.wrap.pausedInsideWrappedCooldown");
+    Check(!p2.IsTickPaused(4901), "crashThrottle.wrap.resumedAfterWrappedCooldown");
+
+    // Reset clears everything
+    p.Reset();
+    p2.Reset();
+    Check(p.AllowLog(10), "crashThrottle.reset.logRearms");
+    Check(!p2.IsTickPaused(10), "crashThrottle.reset.cooldownCleared");
+    Check(p2.ConsecutiveFaults() == 0, "crashThrottle.reset.counterCleared");
+}
+
 } // namespace
 
 int main() {
@@ -401,6 +468,9 @@ int main() {
     TestRadioGuard();
     TestPriorityRanker();
     TestCollisionDamageGuard();
+    TestCrashThrottleLog();
+    TestCrashThrottleBurst();
+    TestCrashThrottleWraparound();
 
     std::printf("test_sync_policies: %d checks, %d failures\n", g_checks, g_failures);
     if (g_failures == 0) {
