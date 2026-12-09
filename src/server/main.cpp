@@ -608,9 +608,11 @@ public:
             FD_ZERO(&readSet);
             FD_SET(sock_, &readSet);
 
+            // sleep until the next timer is due (or a packet arrives), not a fixed 10ms spin
+            uint64_t waitMs = msUntilNextTick(nowMs());
             timeval tv{};
-            tv.tv_sec = 0;
-            tv.tv_usec = 10000; // 10ms tick granularity
+            tv.tv_sec = static_cast<long>(waitMs / 1000);
+            tv.tv_usec = static_cast<long>((waitMs % 1000) * 1000);
 
 #ifdef _WIN32
             int ready = select(0, &readSet, nullptr, nullptr, &tv);
@@ -1702,6 +1704,19 @@ private:
             sendUnreliableRaw(from, gciv::MsgType::ClientChunkData, chunkIdx, 0,
                               &chunk, sizeof(chunk));
         }
+    }
+
+    // time until tick() has something to do: payload file check, a heartbeat timeout or a reliable resend
+    uint64_t msUntilNextTick(uint64_t now) const {
+        uint64_t due = lastPayloadCheckMs_ + PAYLOAD_WATCH_INTERVAL_MS;
+        for (const auto& kv : clients_) {
+            const ClientSession& client = kv.second;
+            due = std::min(due, client.lastSeenMs + HEARTBEAT_TIMEOUT_MS);
+            for (const auto& p : client.pendingReliable) {
+                due = std::min(due, p.lastSentMs + RELIABLE_RETRY_MS);
+            }
+        }
+        return due > now ? due - now : 0;
     }
 
     void tick(uint64_t now) {
