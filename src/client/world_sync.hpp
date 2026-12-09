@@ -487,6 +487,14 @@ public:
     const WorldStatePayload& GetLastWorldState() const { return lastWorldState_; }
     bool HasWorldState() const { return hasWorldState_; }
 
+    // True while any story cutscene is running (host-driven, partner-driven,
+    // or a local cutscene that has loaded but not finished). The HUD uses this
+    // to hide co-op elements over cutscenes.
+    bool IsCutsceneActive() const {
+        return hostCutsceneActive_ || partnerInCutscene_ ||
+               (iv::HasCutsceneLoaded() && !iv::HasCutsceneFinished());
+    }
+
     size_t GetSyncedVehicleCount(bool isHost) const {
         return isHost ? hostVehNetToHandle_.size() : partnerVehicles_.size();
     }
@@ -879,7 +887,7 @@ private:
                 rp.lastCollisionRelaxed = relaxCollision;
             }
 
-            if (distToLocal < 80.0f && distToLocal > 0.4f) {
+            if (!IsCutsceneActive() && distToLocal < 80.0f && distToLocal > 0.4f) {
                 float sx = 0, sy = 0;
                 if (iv::WorldToScreen(px, py, pz + 1.15f, sx, sy)) {
                     DrawFloatingNametag(sx, sy, rp.username, rp.isHost, distToLocal);

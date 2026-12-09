@@ -1,6 +1,7 @@
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
 #include "config.hpp"
+#include "ui_theme.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/loader_api.hpp"
 
@@ -1033,6 +1034,9 @@ private:
     }
 
     void RenderConnectMenu(bool focused) {
+        const EpisodeTheme& theme =
+            GetEpisodeTheme(IVHooks::Instance().GetCurrentEpisodeMemory());
+
         if (editingField_ >= 0 && focused) {
             PollTextEditKeys();
         }
@@ -1109,18 +1113,18 @@ private:
 
         // Outer frame + header
         float totalH = headerH + count * rowH + footerH + noticeH;
-        DrawRectTL(panelX, panelY, panelW, totalH, 10, 14, 22, 224);
-        DrawRectTL(panelX, panelY, panelW, 0.004f, 250, 204, 21, 245);
-        DrawRectTL(panelX, panelY + 0.004f, panelW, headerH - 0.004f, 18, 24, 38, 238);
+        DrawRectTL(panelX, panelY, panelW, totalH, theme.panelBg.r, theme.panelBg.g, theme.panelBg.b, theme.panelBg.a);
+        DrawRectTL(panelX, panelY, panelW, 0.004f, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a);
+        DrawRectTL(panelX, panelY + 0.004f, panelW, headerH - 0.004f, theme.headerBg.r, theme.headerBg.g, theme.headerBg.b, theme.headerBg.a);
 
         std::string statusLine = ComputeLiveStatusLine();
-        uint8_t sr = 180, sg = 195, sb = 215;
+        uint8_t sr = theme.textMuted.r, sg = theme.textMuted.g, sb = theme.textMuted.b;
         if (isLive && !busy) {
-            sr = 74; sg = 222; sb = 128;
+            sr = theme.success.r; sg = theme.success.g; sb = theme.success.b;
         } else if (busy) {
-            sr = 250; sg = 204; sb = 21;
+            sr = theme.accent.r; sg = theme.accent.g; sb = theme.accent.b;
         }
-        DrawTextLeft(panelX + 0.012f, panelY + 0.010f, 0.27f, 0.41f, 250, 204, 21, 255, "GRAND COOP IV - CONNECT");
+        DrawTextLeft(panelX + 0.012f, panelY + 0.010f, 0.27f, 0.41f, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a, "GRAND COOP IV - CONNECT");
         DrawTextLeft(panelX + 0.012f, panelY + 0.036f, 0.17f, 0.26f, sr, sg, sb, 240, statusLine.c_str());
 
         // Rows
@@ -1128,18 +1132,18 @@ private:
         for (int i = 0; i < count; ++i) {
             bool sel = (i == selectedIdx_);
             if (sel) {
-                DrawRectTL(panelX + 0.003f, ry + 0.002f, panelW - 0.006f, rowH - 0.004f, 38, 92, 168, 225);
-                DrawRectTL(panelX + 0.003f, ry + 0.002f, 0.004f, rowH - 0.004f, 250, 204, 21, 255);
+                DrawRectTL(panelX + 0.003f, ry + 0.002f, panelW - 0.006f, rowH - 0.004f, theme.rowHighlight.r, theme.rowHighlight.g, theme.rowHighlight.b, theme.rowHighlight.a);
+                DrawRectTL(panelX + 0.003f, ry + 0.002f, 0.004f, rowH - 0.004f, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a);
             } else if ((i & 1) == 1) {
-                DrawRectTL(panelX, ry, panelW, rowH, 16, 21, 32, 110);
+                DrawRectTL(panelX, ry, panelW, rowH, theme.rowStripe.r, theme.rowStripe.g, theme.rowStripe.b, theme.rowStripe.a);
             }
 
-            uint8_t lr = 238, lg = 242, lb = 248;
+            uint8_t lr = theme.textPrimary.r, lg = theme.textPrimary.g, lb = theme.textPrimary.b;
             if (rows[i].disabled) {
                 if (sel) { lr = 198; lg = 208; lb = 224; }
                 else     { lr = 128; lg = 136; lb = 148; }
             } else if (rows[i].accent) {
-                lr = 250; lg = 204; lb = 21;
+                lr = theme.accent.r; lg = theme.accent.g; lb = theme.accent.b;
             }
 
             DrawTextLeft(panelX + 0.014f, ry + 0.006f, 0.21f, 0.32f, lr, lg, lb, 255, rows[i].label.c_str());
@@ -1160,8 +1164,8 @@ private:
         const char* hint = (editingField_ >= 0)
             ? "Type value | ENTER: Save | ESC: Cancel"
             : "UP/DOWN: Select | ENTER: Edit/Run | F9: Close";
-        DrawRectTL(panelX, ry, panelW, footerH, 14, 18, 28, 240);
-        DrawTextLeft(panelX + 0.012f, ry + 0.005f, 0.16f, 0.24f, 155, 170, 192, 230, hint);
+        DrawRectTL(panelX, ry, panelW, footerH, theme.footerBg.r, theme.footerBg.g, theme.footerBg.b, theme.footerBg.a);
+        DrawTextLeft(panelX + 0.012f, ry + 0.005f, 0.16f, 0.24f, theme.textMuted.r, theme.textMuted.g, theme.textMuted.b, theme.textMuted.a, hint);
         ry += footerH;
 
         // Security trust notice
@@ -1210,6 +1214,8 @@ private:
     }
 
     void DrawToasts(uint32_t nowMs) {
+        const EpisodeTheme& theme =
+            GetEpisodeTheme(IVHooks::Instance().GetCurrentEpisodeMemory());
         while (!toasts_.empty()) {
             const auto& front = toasts_.front();
             if (nowMs >= front.createdMs && (nowMs - front.createdMs >= front.durationMs)) {
@@ -1230,9 +1236,9 @@ private:
             }
             float w = ClampF(0.026f + static_cast<float>(t.text.size()) * 0.0056f, 0.18f, 0.50f);
             float x = 0.98f - w;
-            DrawRectTL(x, ty, w, 0.028f, 12, 16, 26, alpha);
-            DrawRectTL(x, ty, 0.004f, 0.028f, 250, 204, 21, alpha);
-            DrawTextLeft(x + 0.010f, ty + 0.005f, 0.18f, 0.27f, 242, 246, 252, alpha, t.text.c_str());
+            DrawRectTL(x, ty, w, 0.028f, theme.panelBg.r, theme.panelBg.g, theme.panelBg.b, alpha);
+            DrawRectTL(x, ty, 0.004f, 0.028f, theme.accent.r, theme.accent.g, theme.accent.b, alpha);
+            DrawTextLeft(x + 0.010f, ty + 0.005f, 0.18f, 0.27f, theme.textPrimary.r, theme.textPrimary.g, theme.textPrimary.b, alpha, t.text.c_str());
             ty += 0.032f;
         }
     }
