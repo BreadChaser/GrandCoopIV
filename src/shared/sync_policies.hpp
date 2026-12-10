@@ -473,5 +473,26 @@ struct ScriptObjectSyncPolicy {
     }
 };
 
+// ---------------------------------------------------------------------------
+// CutsceneNamePolicy: rejects malformed/non-printable cutscene names from
+// wire packets before they can ever reach GTA IV's native cutscene loader.
+// ---------------------------------------------------------------------------
+struct CutsceneNamePolicy {
+    static constexpr size_t kMaxNameLen = 47;
+
+    static bool IsValidCutsceneName(const char* name) {
+        if (!name || name[0] == '\0') return false;
+        size_t len = 0;
+        for (; name[len] != '\0'; ++len) {
+            if (len >= kMaxNameLen) return false;
+            unsigned char ch = static_cast<unsigned char>(name[len]);
+            if (ch < 0x21u || ch > 0x7Eu) return false; // printable non-space ASCII only
+            if (ch == '/' || ch == '\\') return false;  // reject path traversal
+            if (ch == '.' && len > 0 && name[len - 1] == '.') return false;
+        }
+        return len > 0;
+    }
+};
+
 } // namespace policy
 } // namespace gciv

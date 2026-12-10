@@ -82,6 +82,7 @@ enum VehicleFlags : uint16_t {
     VF_MISSION_CAR  = 1u << 6,
     VF_WINGMAN_CAR  = 1u << 7,
     VF_DEAD         = 1u << 8,
+    VF_ON_FIRE      = 1u << 9,
 };
 
 enum PedFlags : uint16_t {

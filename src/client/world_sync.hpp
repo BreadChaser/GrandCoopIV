@@ -381,6 +381,17 @@ public:
     void OnBulletShot(const BulletShotPayload& bs, uint32_t localId) {
         if (bs.shooterPlayerId == localId) return;
         iv::FireSingleBullet(bs.fromX, bs.fromY, bs.fromZ, bs.toX, bs.toY, bs.toZ, 1);
+        auto it = remotePlayers_.find(bs.shooterPlayerId);
+        if (it != remotePlayers_.end()) {
+            RemotePlayer& rp = it->second;
+            if (iv::DoesCharExist(rp.ped) && !iv::IsCharInAnyCar(rp.ped)) {
+                uint32_t now = GetTickCount();
+                if (now - rp.lastTaskMs >= 150u) {
+                    rp.lastTaskMs = now;
+                    iv::TaskShootAtCoord(rp.ped, bs.toX, bs.toY, bs.toZ, 260u, 3u);
+                }
+            }
+        }
     }
 
     void OnEntityDamage(const EntityDamagePayload& dmg, bool isHost) {
@@ -425,7 +436,10 @@ public:
             if (!cfg.cutsceneSync) return;
             char nameBuf[49] = {};
             std::memcpy(nameBuf, ce.cutsceneName, 48);
-            if (nameBuf[0] == '\0') return;
+            if (!policy::CutsceneNamePolicy::IsValidCutsceneName(nameBuf)) {
+                GCIV_LOG("WorldSync: Dropped invalid/non-printable cutscene name from wire");
+                return;
+            }
             std::string reqName(nameBuf);
 
             // Ignore duplicate start for the exact cutscene already loading/playing
@@ -1648,6 +1662,7 @@ private:
         if (isMission) flags |= VF_MISSION_CAR;
         if (isWingman) flags |= VF_WINGMAN_CAR;
         if (iv::IsCarDead(v)) flags |= VF_DEAD;
+        if (iv::IsCarOnFire(v)) flags |= VF_ON_FIRE;
         dst.flags = flags;
     }
 
@@ -2273,8 +2288,19 @@ private:
                     }
                     e.lastAppliedDamageMask = e.data.reserved;
                 }
+                // Explicit car fire sync: ignite or extinguish to match owner's VF_ON_FIRE state
+                bool wantFire = (e.data.flags & VF_ON_FIRE) != 0;
+                bool hasFire  = iv::IsCarOnFire(e.handle);
+                if (wantFire && !hasFire) {
+                    iv::StartCarFire(e.handle);
+                } else if (!wantFire && hasFire) {
+                    iv::ExtinguishCarFire(e.handle);
+                }
             }
             if ((e.data.flags & VF_DEAD) != 0 && !iv::IsCarDead(e.handle)) {
+                // Suppress local explosion probe at this car's coords so the synced
+                // car-death blast is never echo-rebroadcast back to the owner.
+                explosionHelper_.SuppressAt(cx, cy, cz, nowMs);
                 iv::ExplodeCar(e.handle, true, false);
             }
 

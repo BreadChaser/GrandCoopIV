@@ -488,6 +488,23 @@ void TestScriptObjectSyncPolicy() {
           "objSync.realMoveDetected");
 }
 
+void TestCutsceneNamePolicy() {
+    using gciv::policy::CutsceneNamePolicy;
+    Check(CutsceneNamePolicy::IsValidCutsceneName("Rom3_a"), "cutName.validSimple");
+    Check(CutsceneNamePolicy::IsValidCutsceneName("intro_1-b"), "cutName.validDashUnderscore");
+    Check(!CutsceneNamePolicy::IsValidCutsceneName(nullptr), "cutName.rejectNull");
+    Check(!CutsceneNamePolicy::IsValidCutsceneName(""), "cutName.rejectEmpty");
+    Check(!CutsceneNamePolicy::IsValidCutsceneName("rom 3"), "cutName.rejectSpace");
+    Check(!CutsceneNamePolicy::IsValidCutsceneName("rom\x01a"), "cutName.rejectControlChar");
+    Check(!CutsceneNamePolicy::IsValidCutsceneName("rom\xFF"), "cutName.rejectHighByte");
+    Check(!CutsceneNamePolicy::IsValidCutsceneName("../bad"), "cutName.rejectSlash");
+    Check(!CutsceneNamePolicy::IsValidCutsceneName("a..b"), "cutName.rejectDotDot");
+    char tooLong[49];
+    for (int i = 0; i < 48; ++i) tooLong[i] = 'a';
+    tooLong[48] = '\0';
+    Check(!CutsceneNamePolicy::IsValidCutsceneName(tooLong), "cutName.rejectTooLong");
+}
+
 } // namespace
 
 int main() {
@@ -509,6 +526,7 @@ int main() {
     TestCrashThrottleWraparound();
     TestVehicleDamageMask();
     TestScriptObjectSyncPolicy();
+    TestCutsceneNamePolicy();
 
     std::printf("test_sync_policies: %d checks, %d failures\n", g_checks, g_failures);
     if (g_failures == 0) {
