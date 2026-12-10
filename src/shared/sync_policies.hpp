@@ -506,6 +506,59 @@ struct VehicleVisualPolicy {
 };
 
 // ---------------------------------------------------------------------------
+// RemoteAnimPolicy: decides when a remote ped may play a smooth enter/exit car
+// animation instead of an instant teleport, and when a rising climb edge should
+// replay. Keeps remote avatars fluid without ever warping a moving car.
+// ---------------------------------------------------------------------------
+struct RemoteAnimPolicy {
+    static constexpr float    kSmoothEnterMaxDistM = 5.0f;
+    static constexpr float    kSmoothCarMaxSpeedMps = 2.0f;
+    static constexpr uint32_t kEnterTimeoutMs      = 1800u;
+    static constexpr uint32_t kExitTimeoutMs       = 1400u;
+
+    static bool ShouldUseSmoothCarEnter(float pedToCarDistM, float carSpeedMps,
+                                        uint32_t animStartMs, uint32_t nowMs) {
+        if (!(pedToCarDistM <= kSmoothEnterMaxDistM && carSpeedMps <= kSmoothCarMaxSpeedMps)) {
+            return false;
+        }
+        return animStartMs == 0 ||
+               TimeDiffMs(nowMs, animStartMs) < static_cast<int32_t>(kEnterTimeoutMs);
+    }
+
+    static bool ShouldUseSmoothCarExit(float carSpeedMps, uint32_t animStartMs, uint32_t nowMs) {
+        if (!(carSpeedMps <= kSmoothCarMaxSpeedMps)) return false;
+        return animStartMs == 0 ||
+               TimeDiffMs(nowMs, animStartMs) < static_cast<int32_t>(kExitTimeoutMs);
+    }
+
+    static bool ShouldTriggerClimb(float velZ, float horizSpeed, bool inAir, bool wasClimbing) {
+        return !wasClimbing && !inAir && velZ >= 1.3f && horizSpeed <= 2.6f;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// CutsceneStagePolicy: pure rules for the crash-free 8-stage partner cutscene
+// state machine (abort preload, choose the post-teardown stage, and the
+// wrap-safe Host-flag fallback unlock).
+// ---------------------------------------------------------------------------
+struct CutsceneStagePolicy {
+    static bool ShouldAbortPreloadStage(int stage, bool hostEnded, bool hasQueuedNext) {
+        return (stage == 1 || stage == 2 || stage == 3) && hostEnded && !hasQueuedNext;
+    }
+
+    // Stage 5 = hold for Host, Stage 7 = restore MP / start queued cutscene.
+    static int NextStageAfterClear(bool hostEnded, bool hasQueuedNext) {
+        return (!hostEnded && !hasQueuedNext) ? 5 : 7;
+    }
+
+    static bool ShouldFallbackUnlockFromHostFlag(uint32_t hostNotInCutSinceMs, uint32_t nowMs,
+                                                 uint32_t thresholdMs = 2500u) {
+        if (hostNotInCutSinceMs == 0) return false;
+        return TimeDiffMs(nowMs, hostNotInCutSinceMs) >= static_cast<int32_t>(thresholdMs);
+    }
+};
+
+// ---------------------------------------------------------------------------
 // CutsceneNamePolicy: rejects malformed/non-printable cutscene names from
 // wire packets before they can ever reach GTA IV's native cutscene loader.
 // ---------------------------------------------------------------------------

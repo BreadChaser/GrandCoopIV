@@ -528,6 +528,85 @@ void TestVehicleVisualPolicy() {
           "vehVisual.brakeZeroDt");
 }
 
+void TestRemoteAnimPolicy() {
+    using gciv::policy::RemoteAnimPolicy;
+
+    // Smooth enter: near, slow, no animation running yet.
+    Check(RemoteAnimPolicy::ShouldUseSmoothCarEnter(3.0f, 1.0f, 0, 1000),
+          "remoteAnim.enter.nearSlow");
+    Check(RemoteAnimPolicy::ShouldUseSmoothCarEnter(5.0f, 2.0f, 0, 1000),
+          "remoteAnim.enter.exactBoundary");
+    Check(!RemoteAnimPolicy::ShouldUseSmoothCarEnter(5.1f, 1.0f, 0, 1000),
+          "remoteAnim.enter.tooFar");
+    Check(!RemoteAnimPolicy::ShouldUseSmoothCarEnter(3.0f, 2.1f, 0, 1000),
+          "remoteAnim.enter.carMoving");
+
+    // Running enter animation within / past the 1800ms timeout.
+    Check(RemoteAnimPolicy::ShouldUseSmoothCarEnter(2.0f, 0.0f, 1000, 2799),
+          "remoteAnim.enter.insideTimeout");
+    Check(!RemoteAnimPolicy::ShouldUseSmoothCarEnter(2.0f, 0.0f, 1000, 2800),
+          "remoteAnim.enter.timeoutEdge");
+    Check(!RemoteAnimPolicy::ShouldUseSmoothCarEnter(2.0f, 0.0f, 1000, 2801),
+          "remoteAnim.enter.pastTimeout");
+
+    // 32-bit timestamp wraparound for the enter timeout.
+    const uint32_t enterStart = U32_MAX_V - 500;
+    Check(RemoteAnimPolicy::ShouldUseSmoothCarEnter(2.0f, 0.0f, enterStart, 500),
+          "remoteAnim.enter.wrapInside");
+    Check(!RemoteAnimPolicy::ShouldUseSmoothCarEnter(2.0f, 0.0f, enterStart, 2000),
+          "remoteAnim.enter.wrapExpired");
+
+    // Smooth exit: slow car and no animation running.
+    Check(RemoteAnimPolicy::ShouldUseSmoothCarExit(1.0f, 0, 1000), "remoteAnim.exit.slow");
+    Check(RemoteAnimPolicy::ShouldUseSmoothCarExit(2.0f, 0, 1000), "remoteAnim.exit.exactBoundary");
+    Check(!RemoteAnimPolicy::ShouldUseSmoothCarExit(2.1f, 0, 1000), "remoteAnim.exit.carMoving");
+    Check(RemoteAnimPolicy::ShouldUseSmoothCarExit(0.0f, 1000, 2399), "remoteAnim.exit.insideTimeout");
+    Check(!RemoteAnimPolicy::ShouldUseSmoothCarExit(0.0f, 1000, 2400), "remoteAnim.exit.timeoutEdge");
+    Check(!RemoteAnimPolicy::ShouldUseSmoothCarExit(0.0f, 1000, 2401), "remoteAnim.exit.pastTimeout");
+    const uint32_t exitStart = U32_MAX_V - 300;
+    Check(RemoteAnimPolicy::ShouldUseSmoothCarExit(0.0f, exitStart, 500), "remoteAnim.exit.wrapInside");
+    Check(!RemoteAnimPolicy::ShouldUseSmoothCarExit(0.0f, exitStart, 2000), "remoteAnim.exit.wrapExpired");
+
+    // Climb rising-edge trigger.
+    Check(RemoteAnimPolicy::ShouldTriggerClimb(1.3f, 2.6f, false, false), "remoteAnim.climb.edge");
+    Check(RemoteAnimPolicy::ShouldTriggerClimb(2.0f, 0.0f, false, false), "remoteAnim.climb.fastUp");
+    Check(!RemoteAnimPolicy::ShouldTriggerClimb(1.3f, 2.6f, false, true), "remoteAnim.climb.alreadyClimbing");
+    Check(!RemoteAnimPolicy::ShouldTriggerClimb(1.3f, 2.6f, true, false), "remoteAnim.climb.inAir");
+    Check(!RemoteAnimPolicy::ShouldTriggerClimb(1.2f, 1.0f, false, false), "remoteAnim.climb.tooSlowVert");
+    Check(!RemoteAnimPolicy::ShouldTriggerClimb(1.5f, 2.7f, false, false), "remoteAnim.climb.tooFastHoriz");
+}
+
+void TestCutsceneStagePolicy() {
+    using gciv::policy::CutsceneStagePolicy;
+
+    // Preload stages abort only on Host end with no queued follow-up.
+    Check(CutsceneStagePolicy::ShouldAbortPreloadStage(1, true, false), "cutStage.abort.stage1");
+    Check(CutsceneStagePolicy::ShouldAbortPreloadStage(2, true, false), "cutStage.abort.stage2");
+    Check(CutsceneStagePolicy::ShouldAbortPreloadStage(3, true, false), "cutStage.abort.stage3");
+    Check(!CutsceneStagePolicy::ShouldAbortPreloadStage(4, true, false), "cutStage.abort.stage4No");
+    Check(!CutsceneStagePolicy::ShouldAbortPreloadStage(6, true, false), "cutStage.abort.stage6No");
+    Check(!CutsceneStagePolicy::ShouldAbortPreloadStage(7, true, false), "cutStage.abort.stage7No");
+    Check(!CutsceneStagePolicy::ShouldAbortPreloadStage(2, false, false), "cutStage.abort.hostStillIn");
+    Check(!CutsceneStagePolicy::ShouldAbortPreloadStage(2, true, true), "cutStage.abort.hasQueued");
+
+    // Stage 6 teardown choice; regression: Host-ended during settle must go to 7, not 5.
+    Check(CutsceneStagePolicy::NextStageAfterClear(false, false) == 5, "cutStage.next.waitHost");
+    Check(CutsceneStagePolicy::NextStageAfterClear(true, false) == 7, "cutStage.next.hostEndedRace");
+    Check(CutsceneStagePolicy::NextStageAfterClear(false, true) == 7, "cutStage.next.queued");
+    Check(CutsceneStagePolicy::NextStageAfterClear(true, true) == 7, "cutStage.next.both");
+
+    // Wrap-safe Host-flag fallback unlock.
+    Check(!CutsceneStagePolicy::ShouldFallbackUnlockFromHostFlag(0, 100000), "cutStage.fallback.zero");
+    Check(!CutsceneStagePolicy::ShouldFallbackUnlockFromHostFlag(1000, 3499), "cutStage.fallback.under");
+    Check(CutsceneStagePolicy::ShouldFallbackUnlockFromHostFlag(1000, 3500), "cutStage.fallback.atEdge");
+    Check(CutsceneStagePolicy::ShouldFallbackUnlockFromHostFlag(1000, 4000), "cutStage.fallback.past");
+    const uint32_t flagMs = U32_MAX_V - 1000;
+    Check(!CutsceneStagePolicy::ShouldFallbackUnlockFromHostFlag(flagMs, 1000),
+          "cutStage.fallback.wrapUnder");
+    Check(CutsceneStagePolicy::ShouldFallbackUnlockFromHostFlag(flagMs, 1500),
+          "cutStage.fallback.wrapAtEdge");
+}
+
 void TestCutsceneNamePolicy() {
     using gciv::policy::CutsceneNamePolicy;
     Check(CutsceneNamePolicy::IsValidCutsceneName("Rom3_a"), "cutName.validSimple");
@@ -567,6 +646,8 @@ int main() {
     TestVehicleDamageMask();
     TestScriptObjectSyncPolicy();
     TestVehicleVisualPolicy();
+    TestRemoteAnimPolicy();
+    TestCutsceneStagePolicy();
     TestCutsceneNamePolicy();
 
     std::printf("test_sync_policies: %d checks, %d failures\n", g_checks, g_failures);
