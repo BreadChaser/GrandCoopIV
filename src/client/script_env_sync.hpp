@@ -574,6 +574,7 @@ public:
             return;
         }
         if (std::strcmp(cmdStr, "XRM") == 0) {
+            if (!policy::WireSanitizer::IsValidWorldPos(cmd.x, cmd.y, cmd.z)) return;
             partnerHasExtraRoom_ = true;
             partnerExtraX_ = cmd.x; partnerExtraY_ = cmd.y; partnerExtraZ_ = cmd.z;
             iv::RequestCollisionAtPosn(cmd.x, cmd.y, cmd.z);
@@ -586,6 +587,7 @@ public:
             return;
         }
         if (std::strcmp(cmdStr, "LSC") == 0) {
+            if (!policy::WireSanitizer::IsValidWorldPos(cmd.x, cmd.y, cmd.z)) return;
             // Never call StartLoadScene while Partner is actively watching a cutscene (causes audio desync/stutter)
             if (!partnerInCutscene && (std::fabs(cmd.x) > 1.0f || std::fabs(cmd.y) > 1.0f)) {
                 iv::RequestCollisionAtPosn(cmd.x, cmd.y, cmd.z);
@@ -693,6 +695,7 @@ public:
             return;
         }
         if (std::strncmp(cmdStr, "DR:", 3) == 0) {
+            if (!policy::WireSanitizer::IsValidWorldPos(cmd.x, cmd.y, cmd.z)) return;
             unsigned model = 0, locked = 0;
             int hInt = 0;
             if (std::sscanf(cmdStr + 3, "%X:%u:%d", &model, &locked, &hInt) >= 2 && model != 0) {
@@ -702,6 +705,7 @@ public:
             return;
         }
         if (std::strncmp(cmdStr, "BS:", 3) == 0) {
+            if (!policy::WireSanitizer::IsValidWorldPos(cmd.x, cmd.y, cmd.z)) return;
             unsigned fromM = 0, toM = 0;
             int rInt = 60;
             if (std::sscanf(cmdStr + 3, "%X:%X:%d", &fromM, &toM, &rInt) >= 2 && fromM != 0 && toM != 0) {
@@ -713,6 +717,7 @@ public:
             return;
         }
         if (std::strncmp(cmdStr, "FIRE:", 5) == 0) {
+            if (!policy::WireSanitizer::IsValidWorldPos(cmd.x, cmd.y, cmd.z)) return;
             if (partnerInCutscene) return;
             int maxC = 4, gas = 0;
             std::sscanf(cmdStr + 5, "%d:%d", &maxC, &gas);

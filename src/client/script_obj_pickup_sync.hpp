@@ -194,6 +194,7 @@ public:
         if (!cmdStr || !cmdStr[0]) return false;
 
         if (std::strncmp(cmdStr, "OBJ+:", 5) == 0) {
+            if (!policy::WireSanitizer::IsValidWorldPos(cmd.x, cmd.y, cmd.z)) return true;
             unsigned oid = 0, model = 0, noOff = 0;
             int hDeg = 0;
             int n = std::sscanf(cmdStr + 5, "%u:%X:%u:%d", &oid, &model, &noOff, &hDeg);
@@ -219,6 +220,7 @@ public:
             return true;
         }
         if (std::strncmp(cmdStr, "OBJM:", 5) == 0) {
+            if (!policy::WireSanitizer::IsValidWorldPos(cmd.x, cmd.y, cmd.z)) return true;
             unsigned oid = 0;
             int hDeg = 0;
             int n = std::sscanf(cmdStr + 5, "%u:%d", &oid, &hDeg);
@@ -248,6 +250,7 @@ public:
             return true;
         }
         if (std::strncmp(cmdStr, "PKP+:", 5) == 0) {
+            if (!policy::WireSanitizer::IsValidWorldPos(cmd.x, cmd.y, cmd.z)) return true;
             unsigned pid = 0, model = 0, ptype = 0;
             if (std::sscanf(cmdStr + 5, "%u:%X:%u", &pid, &model, &ptype) >= 2 &&
                 pid != 0 && model != 0) {

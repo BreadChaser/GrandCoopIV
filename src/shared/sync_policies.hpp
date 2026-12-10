@@ -31,6 +31,50 @@ inline float ClampMs(uint32_t deltaMs, uint32_t maxMs) {
 }
 
 // ---------------------------------------------------------------------------
+// WireSanitizer: portable guards for values that arrive over the wire and are
+// then handed straight to GTA IV natives. A single NaN/Inf/out-of-world coord
+// or degenerate quaternion can crash the engine instantly, so every incoming
+// packet boundary funnels through these checks.
+// ---------------------------------------------------------------------------
+struct WireSanitizer {
+    static bool IsFinite(float v) {
+        return std::isfinite(v);
+    }
+
+    static bool IsValidWorldPos(float x, float y, float z) {
+        return std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
+               std::fabs(x) <= 12000.0f && std::fabs(y) <= 12000.0f &&
+               z >= -500.0f && z <= 4000.0f;
+    }
+
+    static bool IsValidVelocity(float vx, float vy, float vz) {
+        if (!std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz)) return false;
+        return (vx * vx + vy * vy + vz * vz) <= (400.0f * 400.0f);
+    }
+
+    static bool SanitizeQuat(float& qx, float& qy, float& qz, float& qw) {
+        if (!std::isfinite(qx) || !std::isfinite(qy) ||
+            !std::isfinite(qz) || !std::isfinite(qw)) {
+            qx = 0.0f; qy = 0.0f; qz = 0.0f; qw = 1.0f;
+            return false;
+        }
+        float lenSq = qx * qx + qy * qy + qz * qz + qw * qw;
+        if (lenSq < 1e-12f) {
+            qx = 0.0f; qy = 0.0f; qz = 0.0f; qw = 1.0f;
+            return false;
+        }
+        float inv = 1.0f / std::sqrt(lenSq);
+        qx *= inv; qy *= inv; qz *= inv; qw *= inv;
+        return true;
+    }
+
+    static float SanitizeFinite(float v, float fallback, float lo, float hi) {
+        if (!std::isfinite(v)) return fallback;
+        return (v < lo) ? lo : ((v > hi) ? hi : v);
+    }
+};
+
+// ---------------------------------------------------------------------------
 // SnapshotRing: render-delayed snapshot buffer with interpolation, bounded
 // extrapolation and teleport-snap detection. Wrap-safe on 32-bit timestamps.
 // ---------------------------------------------------------------------------

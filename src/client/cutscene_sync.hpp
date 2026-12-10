@@ -197,6 +197,13 @@ public:
     // --- Partner: incoming CutsceneEvent (start / stop / switch / queue) ---
     void OnEvent(const CutsceneEventPayload& ce, const ClientConfig& cfg,
                  CharStudio& studio, uint32_t nowMs) {
+        // Sanitize wire coords once: bad camera/regroup coords crash GTA IV
+        // natives, but a cutscene must still run without them.
+        float ceX = ce.posX, ceY = ce.posY, ceZ = ce.posZ;
+        if (!policy::WireSanitizer::IsValidWorldPos(ceX, ceY, ceZ)) {
+            ceX = 0.0f; ceY = 0.0f; ceZ = 0.0f;
+            GCIV_LOG("WorldSync: Zeroed invalid cutscene coords from wire");
+        }
         if (ce.active != 0) {
             if (!cfg.cutsceneSync) return;
             char nameBuf[49] = {};
@@ -222,9 +229,9 @@ public:
             if (partnerCutsceneStage_ == 3 || partnerCutsceneStage_ == 4) {
                 queuedCutscenePending_  = true;
                 queuedCutsceneName_     = reqName;
-                queuedCutsceneX_        = ce.posX;
-                queuedCutsceneY_        = ce.posY;
-                queuedCutsceneZ_        = ce.posZ;
+                queuedCutsceneX_        = ceX;
+                queuedCutsceneY_        = ceY;
+                queuedCutsceneZ_        = ceZ;
                 partnerCutsceneReadyMs_ = nowMs + 100;
                 partnerCutsceneStage_   = 6;
                 GCIV_LOG("WorldSync: Switching cutscene -> safely clearing '%s' before '%s'",
@@ -234,14 +241,14 @@ public:
             if (partnerCutsceneStage_ == 6 || partnerCutsceneStage_ == 7 || partnerCutsceneStage_ == 8) {
                 queuedCutscenePending_ = true;
                 queuedCutsceneName_    = reqName;
-                queuedCutsceneX_       = ce.posX;
-                queuedCutsceneY_       = ce.posY;
-                queuedCutsceneZ_       = ce.posZ;
+                queuedCutsceneX_       = ceX;
+                queuedCutsceneY_       = ceY;
+                queuedCutsceneZ_       = ceZ;
                 GCIV_LOG("WorldSync: Queued next cutscene '%s' while previous teardown finishes", nameBuf);
                 return;
             }
 
-            StartSequence(reqName, ce.posX, ce.posY, ce.posZ, studio, nowMs);
+            StartSequence(reqName, ceX, ceY, ceZ, studio, nowMs);
         } else {
             // ALWAYS record that Host ended the cutscene (fixes Stage 6 race condition where STOP
             // arriving during Stage 6's 250ms settle left partnerCutsceneHostEnded_==false and
@@ -252,9 +259,9 @@ public:
 
             if (cfg.autoFollowHost) {
                 pendingRegroupAfterCutscene_.active    = true;
-                pendingRegroupAfterCutscene_.x         = ce.posX;
-                pendingRegroupAfterCutscene_.y         = ce.posY;
-                pendingRegroupAfterCutscene_.z         = ce.posZ;
+                pendingRegroupAfterCutscene_.x         = ceX;
+                pendingRegroupAfterCutscene_.y         = ceY;
+                pendingRegroupAfterCutscene_.z         = ceZ;
                 pendingRegroupAfterCutscene_.vehNetId  = (ce.hostInVehicle != 0) ? ce.hostVehNetId : 0;
                 pendingRegroupAfterCutscene_.seatIndex = ce.freeSeatIndex;
             } else {
