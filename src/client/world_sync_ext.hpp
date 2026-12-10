@@ -32,19 +32,26 @@ inline float LerpAngleDeg(float a, float b, float t) {
 }
 
 inline void QuatNormalize(float& x, float& y, float& z, float& w) {
-    float len = std::sqrt(x * x + y * y + z * z + w * w);
-    if (len < 1e-6f) {
+    if (!policy::WireSanitizer::SanitizeQuat(x, y, z, w)) {
         x = 0.0f; y = 0.0f; z = 0.0f; w = 1.0f;
-        return;
     }
-    float inv = 1.0f / len;
-    x *= inv; y *= inv; z *= inv; w *= inv;
 }
 
 inline void QuatSlerp(float ax, float ay, float az, float aw,
                       float bx, float by, float bz, float bw,
                       float t,
                       float& ox, float& oy, float& oz, float& ow) {
+    // Guard non-finite / degenerate inputs before any trig: a NaN quaternion
+    // would otherwise poison the native SetVehicleQuaternion call downstream.
+    if (!policy::WireSanitizer::SanitizeQuat(ax, ay, az, aw)) {
+        ox = 0.0f; oy = 0.0f; oz = 0.0f; ow = 1.0f;
+        return;
+    }
+    if (!policy::WireSanitizer::SanitizeQuat(bx, by, bz, bw)) {
+        ox = 0.0f; oy = 0.0f; oz = 0.0f; ow = 1.0f;
+        return;
+    }
+    if (!policy::WireSanitizer::IsFinite(t)) t = 0.0f;
     float dot = ax * bx + ay * by + az * bz + aw * bw;
     if (dot < 0.0f) {
         bx = -bx; by = -by; bz = -bz; bw = -bw;

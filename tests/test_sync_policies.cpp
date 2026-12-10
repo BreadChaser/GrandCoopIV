@@ -2,10 +2,12 @@
 // Exit code 0 = all checks pass, non-zero = at least one failure.
 
 #include "shared/sync_policies.hpp"
+#include "shared/protocol.hpp"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 
 namespace {
 
@@ -624,6 +626,91 @@ void TestCutsceneNamePolicy() {
     Check(!CutsceneNamePolicy::IsValidCutsceneName(tooLong), "cutName.rejectTooLong");
 }
 
+// Wire layout is frozen: a failing Check here means a struct size drifted.
+static_assert(sizeof(gciv::PacketHeader) == 16, "PacketHeader wire size drifted");
+static_assert(sizeof(gciv::PlayerStatePayload) == 72, "PlayerStatePayload wire size drifted");
+static_assert(sizeof(gciv::SyncedVehicleData) == 68, "SyncedVehicleData wire size drifted");
+static_assert(sizeof(gciv::SyncedPedData) == 64, "SyncedPedData wire size drifted");
+static_assert(sizeof(gciv::WorldStatePayload) == 252, "WorldStatePayload wire size drifted");
+static_assert(sizeof(gciv::CutsceneEventPayload) == 68, "CutsceneEventPayload wire size drifted");
+static_assert(sizeof(gciv::CoopCmdPayload) == 88, "CoopCmdPayload wire size drifted");
+
+void TestWireSanitizer() {
+    using W = gciv::policy::WireSanitizer;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+
+    Check(!W::IsFinite(nan), "sanitize.finite.nan");
+    Check(!W::IsFinite(inf), "sanitize.finite.inf");
+    Check(!W::IsFinite(-inf), "sanitize.finite.ninf");
+    Check(W::IsFinite(0.0f), "sanitize.finite.zero");
+
+    Check(W::IsValidWorldPos(0, 0, 0), "sanitize.pos.origin");
+    Check(W::IsValidWorldPos(11999.0f, -11999.0f, 3999.0f), "sanitize.pos.inside");
+    Check(!W::IsValidWorldPos(nan, 0, 0), "sanitize.pos.nan");
+    Check(!W::IsValidWorldPos(0, inf, 0), "sanitize.pos.inf");
+    Check(!W::IsValidWorldPos(12001.0f, 0, 0), "sanitize.pos.xTooFar");
+    Check(!W::IsValidWorldPos(0, -12001.0f, 0), "sanitize.pos.yTooFar");
+    Check(!W::IsValidWorldPos(0, 0, -501.0f), "sanitize.pos.zTooLow");
+    Check(!W::IsValidWorldPos(0, 0, 4001.0f), "sanitize.pos.zTooHigh");
+
+    Check(W::IsValidVelocity(0, 0, 0), "sanitize.vel.zero");
+    Check(W::IsValidVelocity(400, 0, 0), "sanitize.vel.atMax");
+    Check(!W::IsValidVelocity(401, 0, 0), "sanitize.vel.overMax");
+    Check(!W::IsValidVelocity(nan, 0, 0), "sanitize.vel.nan");
+    Check(!W::IsValidVelocity(300, 300, 0), "sanitize.vel.diagonalTooFast");
+
+    float qx = 0, qy = 0, qz = 0, qw = 0;
+    Check(!W::SanitizeQuat(qx, qy, qz, qw), "sanitize.quat.zeroRejected");
+    Check(qx == 0 && qy == 0 && qz == 0 && qw == 1, "sanitize.quat.zeroFallbackIdentity");
+    qx = nan; qy = 0; qz = 0; qw = 1;
+    Check(!W::SanitizeQuat(qx, qy, qz, qw), "sanitize.quat.nanRejected");
+    Check(qx == 0 && qy == 0 && qz == 0 && qw == 1, "sanitize.quat.nanFallbackIdentity");
+    qx = 0; qy = 0; qz = 0; qw = 2;
+    Check(W::SanitizeQuat(qx, qy, qz, qw), "sanitize.quat.normalAccepted");
+    CheckNear(qw, 1.0f, "sanitize.quat.normalizedW");
+    qx = 0.5f; qy = 0.5f; qz = 0.5f; qw = 0.5f;
+    Check(W::SanitizeQuat(qx, qy, qz, qw), "sanitize.quat.unitAccepted");
+    CheckNear(qx * qx + qy * qy + qz * qz + qw * qw, 1.0f, "sanitize.quat.unitLength");
+
+    Check(W::SanitizeFinite(nan, 7.0f, 0.0f, 10.0f) == 7.0f, "sanitize.finite.nanFallback");
+    Check(W::SanitizeFinite(-5.0f, 7.0f, 0.0f, 10.0f) == 0.0f, "sanitize.finite.clampLow");
+    Check(W::SanitizeFinite(50.0f, 7.0f, 0.0f, 10.0f) == 10.0f, "sanitize.finite.clampHigh");
+    Check(W::SanitizeFinite(3.0f, 7.0f, 0.0f, 10.0f) == 3.0f, "sanitize.finite.passthrough");
+}
+
+void TestCutsceneNameExhaustiveBytes() {
+    using gciv::policy::CutsceneNamePolicy;
+    for (int b = 0; b <= 0xFF; ++b) {
+        char name[2] = { static_cast<char>(b), '\0' };
+        bool expected = (b >= 0x21 && b <= 0x7E) && b != '/' && b != '\\';
+        char label[48];
+        std::snprintf(label, sizeof(label), "cutName.byte.0x%02X", b);
+        Check(CutsceneNamePolicy::IsValidCutsceneName(name) == expected, label);
+    }
+    // Two-char names exercise the preceding-byte dot-dot rule too.
+    for (int hi = 0; hi <= 0xFF; ++hi) {
+        char name[3] = { 'a', static_cast<char>(hi), '\0' };
+        // A 0x00 suffix just terminates the name early ("a" is valid).
+        bool expected = (hi == 0) ||
+                        ((hi >= 0x21 && hi <= 0x7E) && hi != '/' && hi != '\\');
+        char label[48];
+        std::snprintf(label, sizeof(label), "cutName.suffix.0x%02X", hi);
+        Check(CutsceneNamePolicy::IsValidCutsceneName(name) == expected, label);
+    }
+}
+
+void TestProtocolWireSizes() {
+    using namespace gciv;
+    Check(sizeof(PacketHeader) == 16, "wire.header.size");
+    Check(sizeof(PlayerStatePayload) == 72, "wire.playerState.size");
+    Check(sizeof(SyncedVehicleData) == 68, "wire.syncedVehicle.size");
+    Check(sizeof(SyncedPedData) == 64, "wire.syncedPed.size");
+    Check(sizeof(WorldStatePayload) == 252, "wire.worldState.size");
+    Check(sizeof(CutsceneEventPayload) == 68, "wire.cutsceneEvent.size");
+    Check(sizeof(CoopCmdPayload) == 88, "wire.coopCmd.size");
+}
+
 } // namespace
 
 int main() {
@@ -649,6 +736,9 @@ int main() {
     TestRemoteAnimPolicy();
     TestCutsceneStagePolicy();
     TestCutsceneNamePolicy();
+    TestWireSanitizer();
+    TestCutsceneNameExhaustiveBytes();
+    TestProtocolWireSizes();
 
     std::printf("test_sync_policies: %d checks, %d failures\n", g_checks, g_failures);
     if (g_failures == 0) {
