@@ -603,6 +603,23 @@ struct CutsceneStagePolicy {
 };
 
 // ---------------------------------------------------------------------------
+// VehicleDoorOpenPolicy: 6-bit door open mask (0..5 = FL, FR, RL, RR, hood,
+// trunk) diffing so the Host only relays doors that actually changed. Portable
+// and wire-free: the mask travels inside an existing @SYS:VDO: toast string.
+// ---------------------------------------------------------------------------
+struct VehicleDoorOpenPolicy {
+    static constexpr uint8_t kDoorMask = 0x3Fu; // bits 0..5
+
+    static uint8_t DiffToOpen(uint8_t prevMask, uint8_t curMask) {
+        return static_cast<uint8_t>((curMask & static_cast<uint8_t>(~prevMask)) & kDoorMask);
+    }
+
+    static uint8_t DiffToShut(uint8_t prevMask, uint8_t curMask) {
+        return static_cast<uint8_t>((prevMask & static_cast<uint8_t>(~curMask)) & kDoorMask);
+    }
+};
+
+// ---------------------------------------------------------------------------
 // CutsceneNamePolicy: rejects malformed/non-printable cutscene names from
 // wire packets before they can ever reach GTA IV's native cutscene loader.
 // ---------------------------------------------------------------------------

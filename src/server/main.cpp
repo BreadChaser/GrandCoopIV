@@ -1,4 +1,5 @@
 #include "shared/protocol.hpp"
+#include "shared/sync_policies.hpp"
 
 #ifdef _WIN32
   #ifndef WIN32_LEAN_AND_MEAN
@@ -1393,20 +1394,11 @@ private:
     }
 
     void handleVehicleBatch(ClientSession& client, const uint8_t* payload, size_t payloadLen) {
-        constexpr size_t kHeaderBytes = offsetof(gciv::VehicleBatchPayload, vehicles);
-        if (payloadLen < kHeaderBytes) return;
+        if (payloadLen < sizeof(gciv::VehicleBatchPayload)) return;
 
         gciv::VehicleBatchPayload batch{};
-        std::memcpy(&batch, payload, kHeaderBytes);
+        std::memcpy(&batch, payload, sizeof(batch));
         if (batch.count > gciv::MAX_VEHICLES_PER_BATCH) return;
-
-        size_t needed = kHeaderBytes + static_cast<size_t>(batch.count) * sizeof(gciv::SyncedVehicleData);
-        if (payloadLen < needed) return;
-
-        if (batch.count > 0) {
-            std::memcpy(batch.vehicles, payload + kHeaderBytes,
-                        static_cast<size_t>(batch.count) * sizeof(gciv::SyncedVehicleData));
-        }
 
         if (client.id == hostPlayerId_) {
             for (auto& kv : clients_) {
@@ -1447,21 +1439,11 @@ private:
 
     void handlePedBatch(ClientSession& client, const uint8_t* payload, size_t payloadLen) {
         if (client.id != hostPlayerId_) return;
-
-        constexpr size_t kHeaderBytes = offsetof(gciv::PedBatchPayload, peds);
-        if (payloadLen < kHeaderBytes) return;
+        if (payloadLen < sizeof(gciv::PedBatchPayload)) return;
 
         gciv::PedBatchPayload batch{};
-        std::memcpy(&batch, payload, kHeaderBytes);
+        std::memcpy(&batch, payload, sizeof(batch));
         if (batch.count > gciv::MAX_PEDS_PER_BATCH) return;
-
-        size_t needed = kHeaderBytes + static_cast<size_t>(batch.count) * sizeof(gciv::SyncedPedData);
-        if (payloadLen < needed) return;
-
-        if (batch.count > 0) {
-            std::memcpy(batch.peds, payload + kHeaderBytes,
-                        static_cast<size_t>(batch.count) * sizeof(gciv::SyncedPedData));
-        }
 
         for (auto& kv : clients_) {
             if (kv.first == hostPlayerId_) continue;
@@ -1504,6 +1486,9 @@ private:
         ev.cutsceneName[sizeof(ev.cutsceneName) - 1] = '\0';
 
         if (ev.active != 0) {
+            if (!gciv::policy::CutsceneNamePolicy::IsValidCutsceneName(ev.cutsceneName)) {
+                return;
+            }
             cachedCutscene_ = ev;
             hasCachedCutscene_ = true;
         } else {
