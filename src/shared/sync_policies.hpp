@@ -471,6 +471,91 @@ struct ScriptObjectSyncPolicy {
         float dz = newZ - oldZ;
         return (dx * dx + dy * dy + dz * dz) >= (kMoveThresholdMeters * kMoveThresholdMeters);
     }
+
+    // True when the shortest 360-degree arc between two headings is at least
+    // `threshDeg` degrees. Wrap-safe across the 359 -> 0 boundary.
+    static bool HasHeadingChangedEnough(float oldDeg, float newDeg, float threshDeg = 4.0f) {
+        float d = std::fmod(newDeg - oldDeg, 360.0f);
+        if (d < 0.0f) d += 360.0f;  // now in [0, 360)
+        if (d > 180.0f) d = 360.0f - d;
+        return d >= threshDeg;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// VehicleVisualPolicy: derives purely cosmetic remote-vehicle cues (steering
+// wheel angle and brake-light intent) from already-synced motion, so the wire
+// format needs no change.
+// ---------------------------------------------------------------------------
+struct VehicleVisualPolicy {
+    static float EstimateSteerBias(float yawRateDegPerSec, float speedMps) {
+        if (speedMps < 0.8f) return 0.0f;
+        float bias = yawRateDegPerSec / 90.0f;
+        return std::max(-0.55f, std::min(0.55f, bias));
+    }
+
+    static bool ShouldShowBrakeLights(float prevSpeedMps, float curSpeedMps,
+                                      float dtSec, bool hasDriver) {
+        if (hasDriver && curSpeedMps < 0.35f) return true;
+        if (dtSec > 0.01f && curSpeedMps > 1.2f &&
+            ((prevSpeedMps - curSpeedMps) / dtSec) >= 3.5f) {
+            return true;
+        }
+        return false;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// RemoteAnimPolicy: decides when a remote ped may play a smooth enter/exit car
+// animation instead of an instant teleport, and when a rising climb edge should
+// replay. Keeps remote avatars fluid without ever warping a moving car.
+// ---------------------------------------------------------------------------
+struct RemoteAnimPolicy {
+    static constexpr float    kSmoothEnterMaxDistM = 5.0f;
+    static constexpr float    kSmoothCarMaxSpeedMps = 2.0f;
+    static constexpr uint32_t kEnterTimeoutMs      = 1800u;
+    static constexpr uint32_t kExitTimeoutMs       = 1400u;
+
+    static bool ShouldUseSmoothCarEnter(float pedToCarDistM, float carSpeedMps,
+                                        uint32_t animStartMs, uint32_t nowMs) {
+        if (!(pedToCarDistM <= kSmoothEnterMaxDistM && carSpeedMps <= kSmoothCarMaxSpeedMps)) {
+            return false;
+        }
+        return animStartMs == 0 ||
+               TimeDiffMs(nowMs, animStartMs) < static_cast<int32_t>(kEnterTimeoutMs);
+    }
+
+    static bool ShouldUseSmoothCarExit(float carSpeedMps, uint32_t animStartMs, uint32_t nowMs) {
+        if (!(carSpeedMps <= kSmoothCarMaxSpeedMps)) return false;
+        return animStartMs == 0 ||
+               TimeDiffMs(nowMs, animStartMs) < static_cast<int32_t>(kExitTimeoutMs);
+    }
+
+    static bool ShouldTriggerClimb(float velZ, float horizSpeed, bool inAir, bool wasClimbing) {
+        return !wasClimbing && !inAir && velZ >= 1.3f && horizSpeed <= 2.6f;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// CutsceneStagePolicy: pure rules for the crash-free 8-stage partner cutscene
+// state machine (abort preload, choose the post-teardown stage, and the
+// wrap-safe Host-flag fallback unlock).
+// ---------------------------------------------------------------------------
+struct CutsceneStagePolicy {
+    static bool ShouldAbortPreloadStage(int stage, bool hostEnded, bool hasQueuedNext) {
+        return (stage == 1 || stage == 2 || stage == 3) && hostEnded && !hasQueuedNext;
+    }
+
+    // Stage 5 = hold for Host, Stage 7 = restore MP / start queued cutscene.
+    static int NextStageAfterClear(bool hostEnded, bool hasQueuedNext) {
+        return (!hostEnded && !hasQueuedNext) ? 5 : 7;
+    }
+
+    static bool ShouldFallbackUnlockFromHostFlag(uint32_t hostNotInCutSinceMs, uint32_t nowMs,
+                                                 uint32_t thresholdMs = 2500u) {
+        if (hostNotInCutSinceMs == 0) return false;
+        return TimeDiffMs(nowMs, hostNotInCutSinceMs) >= static_cast<int32_t>(thresholdMs);
+    }
 };
 
 // ---------------------------------------------------------------------------

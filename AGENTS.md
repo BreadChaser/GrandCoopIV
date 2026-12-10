@@ -24,10 +24,16 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `crash_guard.hpp` — Windows VEH + atomic tick-thread `jmp_buf` crash guard (no `emutls`).
   - `ui_theme.hpp` — per-episode UI color tokens (`EpisodeTheme`, `GetEpisodeTheme`).
   - `world_sync.hpp` / `world_sync_ext.hpp` — remote players, synced vehicles/peds,
-    blips, cutscene & wanted sync, explosions/radio, enemy scaling, floating nametags.
+    blips, wanted sync, explosions/radio, enemy scaling, floating nametags.
+  - `cutscene_sync.hpp` — `CutsceneSyncController`: Host cutscene detection/relay and the
+    crash-free 8-stage Partner playback state machine. Wired into `WorldSync` through small
+    callbacks (vehicle-net-id allocator, fade-regroup starter, notifier, Host probe) so it
+    has no circular header dependency.
   - `script_env_sync.hpp` — reload-safe persistent native-table trampolines (IPLs,
     cutscene rooms, GXT/subtitles/mission titles, dialogue/phone audio, cash, doors,
-    story building swaps, fires, scripted mission objects) + cutscene-skip lock patch.
+    story building swaps, fires) + cutscene-skip lock patch.
+  - `script_obj_pickup_sync.hpp` — scripted mission object (pos + heading) & mission pickup
+    (`CREATE_PICKUP`/`REMOVE_PICKUP`) replication owned by `ScriptEnvSync`.
   - `deep_telemetry.hpp` — compact F10 bug report & optional dev telemetry (`GCIV_DEV_TELEMETRY=1`).
   - `partner_ride.hpp` — Ride Along / Wingman, `G` passenger entry, teleport, summon, seat swap.
   - `char_studio.hpp` — partner character profile editor & sync.
@@ -46,7 +52,7 @@ nice -n 19 bash ./build.sh
 Builds Linux server, Windows server, both test binaries, the ASI and the payload DLL
 with `g++` / `i686-w64-mingw32-g++` (`-std=c++17 -Wall -Wextra`), runs
 `dist/tests/test_sync_policies` (exit code gates the build), then packages
-`dist/GrandCoopIV-v1_0_3.zip`. Pass `GCIV_DEV_TELEMETRY=1` for playtest deep telemetry.
+`dist/GrandCoopIV-v1_0_4.zip`. Pass `GCIV_DEV_TELEMETRY=1` for playtest deep telemetry.
 Zero warnings is a hard requirement on every target.
 
 ## Hot-reload architecture
