@@ -28,6 +28,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <chrono>
 #include <cinttypes>
@@ -506,6 +507,29 @@ struct ClientSession {
     bool hasActiveProfile = false;
     gciv::CharProfilePayload activeProfile = makeDefaultProfile();
 
+    struct TelemetrySnap {
+        bool valid = false;
+        uint64_t recvMs = 0;
+        float x = 0, y = 0, z = 0;
+        uint32_t vehNet = 0;
+        int8_t seat = -2;
+        uint32_t visRemotes = 0;
+        uint32_t totalRemotes = 0;
+        int ep = 0;
+        unsigned hp = 0, wanted = 0, hr = 0, mn = 0, weather = 0;
+        int mission = 0, cutscene = 0;
+        unsigned pedPool = 0, vehPool = 0, syncVehs = 0, syncPeds = 0;
+        uint32_t invisHostStreak = 0;
+        uint32_t invisPartnerStreak = 0;
+        uint32_t wantedDiffStreak = 0;
+        uint32_t weatherDiffStreak = 0;
+        uint32_t timeDiffStreak = 0;
+        uint32_t cutsceneDiffStreak = 0;
+        uint32_t vehStallStreak = 0;
+        uint32_t pedStallStreak = 0;
+    };
+    TelemetrySnap telem{};
+
     bool recordReliableSeq(uint32_t seq) {
         if (seenSeqSet.find(seq) != seenSeqSet.end()) {
             return false;
@@ -525,8 +549,9 @@ class CoopServer {
 public:
     static constexpr uint64_t RELIABLE_RETRY_MS = 150;
     static constexpr int RELIABLE_MAX_ATTEMPTS = 10;
-    static constexpr uint64_t HEARTBEAT_TIMEOUT_MS = 12000;
+    static constexpr uint64_t HEARTBEAT_TIMEOUT_MS = 45000;
     static constexpr uint64_t PAYLOAD_WATCH_INTERVAL_MS = 2000;
+    static constexpr uint64_t SYNC_DIFF_INTERVAL_MS = 5000;
     static constexpr uint16_t PAYLOAD_MAX_BURST = 16;
 
     explicit CoopServer(const ServerConfig& cfg) : config_(cfg) {}
@@ -598,6 +623,7 @@ public:
         exeDir_ = getExecutableDir();
         loadInitialPayload();
         lastPayloadCheckMs_ = nowMs();
+        lastSyncDiffMs_ = lastPayloadCheckMs_;
 
         std::fflush(stdout);
         return true;
@@ -695,6 +721,7 @@ private:
     uint64_t payloadHash_ = 0;
     uint32_t payloadTotalChunks_ = 0;
     uint64_t lastPayloadCheckMs_ = 0;
+    uint64_t lastSyncDiffMs_ = 0;
 
     std::vector<std::string> buildPayloadCandidatePaths() const {
         std::vector<std::string> candidates;
@@ -1589,6 +1616,37 @@ private:
                 }
                 break;
             }
+            case gciv::CoopCmdKind::BugReport: {
+                std::string note = sanitizeDisplayText(readFixedString(cmd.text));
+                std::printf("[GrandCoopIV] [BUG REPORT] '%s' (id=%u, role=%s) pos=(%.1f,%.1f,%.1f) vis=%u/%u %s\n",
+                            client.username.c_str(),
+                            client.id,
+                            (client.id == hostPlayerId_) ? "HOST" : "PARTNER",
+                            cmd.x, cmd.y, cmd.z,
+                            static_cast<unsigned>(cmd.flag),
+                            static_cast<unsigned>(cmd.netId),
+                            note.c_str());
+                std::fflush(stdout);
+                break;
+            }
+            case gciv::CoopCmdKind::SyncTelemetry: {
+                std::string txt = readFixedString(cmd.text);
+                auto& t = client.telem;
+                t.valid = true;
+                t.recvMs = nowMs();
+                t.x = cmd.x;
+                t.y = cmd.y;
+                t.z = cmd.z;
+                t.vehNet = cmd.netId;
+                t.seat = cmd.seatIndex;
+                t.visRemotes = static_cast<uint32_t>(cmd.flag);
+                t.totalRemotes = cmd.targetPlayerId;
+                std::sscanf(txt.c_str(),
+                            "ep=%d hp=%u w=%u t=%u:%u we=%u m=%d c=%d p=%u v=%u sv=%u sp=%u",
+                            &t.ep, &t.hp, &t.wanted, &t.hr, &t.mn, &t.weather,
+                            &t.mission, &t.cutscene, &t.pedPool, &t.vehPool, &t.syncVehs, &t.syncPeds);
+                break;
+            }
             default:
                 break;
         }
@@ -1728,6 +1786,9 @@ private:
     // time until tick() has something to do: payload file check, a heartbeat timeout or a reliable resend
     uint64_t msUntilNextTick(uint64_t now) const {
         uint64_t due = lastPayloadCheckMs_ + PAYLOAD_WATCH_INTERVAL_MS;
+        if (clients_.size() >= 2) {
+            due = std::min(due, lastSyncDiffMs_ + SYNC_DIFF_INTERVAL_MS);
+        }
         for (const auto& kv : clients_) {
             const ClientSession& client = kv.second;
             due = std::min(due, client.lastSeenMs + HEARTBEAT_TIMEOUT_MS);
@@ -1738,10 +1799,75 @@ private:
         return due > now ? due - now : 0;
     }
 
+    void tickSyncDiff(uint64_t now) {
+        if (clients_.size() < 2 || hostPlayerId_ == 0) return;
+        auto hostIt = clients_.find(hostPlayerId_);
+        if (hostIt == clients_.end()) return;
+        const auto& h = hostIt->second.telem;
+        if (!h.valid || (now - h.recvMs) > 15000) return;
+
+        for (auto& kv : clients_) {
+            if (kv.first == hostPlayerId_) continue;
+            auto& p = kv.second.telem;
+            if (!p.valid || (now - p.recvMs) > 15000) continue;
+
+            float dx = h.x - p.x, dy = h.y - p.y, dz = h.z - p.z;
+            float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+
+            int hMin = static_cast<int>((h.hr % 24u) * 60u + (h.mn % 60u));
+            int pMin = static_cast<int>((p.hr % 24u) * 60u + (p.mn % 60u));
+            int timeDiff = std::abs(hMin - pMin);
+            if (timeDiff > 720) timeDiff = 1440 - timeDiff;
+
+            p.invisHostStreak    = (dist <= 180.0f && h.visRemotes < h.totalRemotes) ? (p.invisHostStreak + 1) : 0;
+            p.invisPartnerStreak = (dist <= 180.0f && p.visRemotes < p.totalRemotes) ? (p.invisPartnerStreak + 1) : 0;
+            p.wantedDiffStreak   = (!h.cutscene && !p.cutscene && h.wanted != p.wanted) ? (p.wantedDiffStreak + 1) : 0;
+            p.weatherDiffStreak  = (h.weather != p.weather) ? (p.weatherDiffStreak + 1) : 0;
+            p.timeDiffStreak     = (timeDiff > 15) ? (p.timeDiffStreak + 1) : 0;
+            p.cutsceneDiffStreak = (h.cutscene != p.cutscene) ? (p.cutsceneDiffStreak + 1) : 0;
+            p.vehStallStreak     = (h.syncVehs >= 4 && p.syncVehs == 0) ? (p.vehStallStreak + 1) : 0;
+            p.pedStallStreak     = (h.syncPeds >= 4 && p.syncPeds == 0) ? (p.pedStallStreak + 1) : 0;
+
+            std::string flags;
+            auto addFlag = [&](const std::string& f) {
+                if (!flags.empty()) flags += ",";
+                flags += f;
+            };
+            if (p.invisHostStreak >= 2)    addFlag("HOST_CANT_SEE_PARTNER");
+            if (p.invisPartnerStreak >= 2) addFlag("PARTNER_CANT_SEE_HOST");
+            if (p.wantedDiffStreak >= 2)   addFlag("WANTED_DIFF");
+            if (p.weatherDiffStreak >= 2)  addFlag("WEATHER_DIFF");
+            if (p.timeDiffStreak >= 2)     addFlag("TIME_DIFF");
+            if (p.cutsceneDiffStreak >= 2) addFlag("CUTSCENE_DIFF");
+            if (h.ep != p.ep)              addFlag("EPISODE_DIFF");
+            if (p.vehStallStreak >= 2)     addFlag("VEH_SYNC_STALL");
+            if (p.pedStallStreak >= 2)     addFlag("PED_SYNC_STALL");
+            if (h.vehPool >= 95 || h.pedPool >= 95 || p.vehPool >= 95 || p.pedPool >= 95) addFlag("POOL_SPIKE");
+            if (dist < 8.0f && h.vehNet != 0 && p.vehNet != 0 && h.vehNet != p.vehNet) addFlag("CAR_NET_DIFF");
+
+            std::printf("[GrandCoopIV] [SYNC DIFF] dist=%.1fm H'%s'(%.0f,%.0f,%.0f w=%u %02u:%02u we=%u m=%d c=%d v=%u/%u p=%u/%u vis=%u/%u car=%u) P'%s'(%.0f,%.0f,%.0f w=%u %02u:%02u we=%u m=%d c=%d v=%u/%u p=%u/%u vis=%u/%u car=%u)%s%s%s\n",
+                        dist,
+                        hostIt->second.username.c_str(),
+                        h.x, h.y, h.z, h.wanted, h.hr, h.mn, h.weather, h.mission, h.cutscene,
+                        h.syncVehs, h.vehPool, h.syncPeds, h.pedPool, h.visRemotes, h.totalRemotes, h.vehNet,
+                        kv.second.username.c_str(),
+                        p.x, p.y, p.z, p.wanted, p.hr, p.mn, p.weather, p.mission, p.cutscene,
+                        p.syncVehs, p.vehPool, p.syncPeds, p.pedPool, p.visRemotes, p.totalRemotes, p.vehNet,
+                        flags.empty() ? "" : " [DESYNC: ",
+                        flags.c_str(),
+                        flags.empty() ? "" : "]");
+            std::fflush(stdout);
+        }
+    }
+
     void tick(uint64_t now) {
         if (now - lastPayloadCheckMs_ >= PAYLOAD_WATCH_INTERVAL_MS) {
             lastPayloadCheckMs_ = now;
             checkPayloadUpdate();
+        }
+        if (now - lastSyncDiffMs_ >= SYNC_DIFF_INTERVAL_MS) {
+            lastSyncDiffMs_ = now;
+            tickSyncDiff(now);
         }
 
         std::vector<uint32_t> timedOut;

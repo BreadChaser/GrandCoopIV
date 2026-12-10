@@ -564,6 +564,34 @@ public:
         return fn;
     }
 
+    // Locate the live native hash table slot (&table[2*idx + 1]) for a given native hash.
+    // Returns nullptr if the table pointer is unavailable or the hash is not present.
+    uint32_t* FindNativeTableSlot(uint32_t hash) {
+        if (hash == 0 || !nativeTableSize_ || !nativeTablePtr_) return nullptr;
+        uint32_t tableSize = *nativeTableSize_;
+        uint32_t* table = *nativeTablePtr_;
+        uint32_t tableSizeAfter = *nativeTableSize_;
+        if (tableSize == 0 || tableSizeAfter != tableSize || !table) return nullptr;
+
+        uint32_t idx = hash % tableSize;
+        uint32_t tmp = hash;
+        uint32_t cur = table[2 * idx];
+        uint32_t probes = 0;
+        while (cur != hash && cur != 0 && probes < tableSize) {
+            tmp = (tmp >> 1) + 1;
+            idx = (tmp + idx) % tableSize;
+            cur = table[2 * idx];
+            ++probes;
+        }
+        return (cur == hash) ? &table[2 * idx + 1] : nullptr;
+    }
+
+    void CacheNativeHandler(uint32_t hash, NativeHandler fn) {
+        if (hash != 0 && fn != nullptr) {
+            handlerCache_[hash] = fn;
+        }
+    }
+
     template <typename R, typename... Args>
     inline R InvokeNative(uint32_t hash, Args... args) {
         NativeContext ctx;

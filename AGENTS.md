@@ -24,8 +24,12 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `crash_guard.hpp` — Windows VEH + atomic tick-thread `jmp_buf` crash guard (no `emutls`).
   - `ui_theme.hpp` — per-episode UI color tokens (`EpisodeTheme`, `GetEpisodeTheme`).
   - `world_sync.hpp` / `world_sync_ext.hpp` — remote players, synced vehicles/peds,
-    blips, cutscene & wanted sync, floating nametags.
-  - `partner_ride.hpp` — Ride Along / Wingman, teleport, summon, seat swap.
+    blips, cutscene & wanted sync, explosions/radio, enemy scaling, floating nametags.
+  - `script_env_sync.hpp` — reload-safe persistent native-table trampolines (IPLs,
+    cutscene rooms, GXT/subtitles/mission titles, dialogue/phone audio, cash, doors,
+    story building swaps, fires, scripted mission objects) + cutscene-skip lock patch.
+  - `deep_telemetry.hpp` — compact F10 bug report & optional dev telemetry (`GCIV_DEV_TELEMETRY=1`).
+  - `partner_ride.hpp` — Ride Along / Wingman, `G` passenger entry, teleport, summon, seat swap.
   - `char_studio.hpp` — partner character profile editor & sync.
   - `hud_menu.hpp` — F7 co-op menu, F6 studio menu, top status pill, toasts.
   - `net_client.hpp` — UDP client (connect, reliable sends, ping).
@@ -42,7 +46,8 @@ nice -n 19 bash ./build.sh
 Builds Linux server, Windows server, both test binaries, the ASI and the payload DLL
 with `g++` / `i686-w64-mingw32-g++` (`-std=c++17 -Wall -Wextra`), runs
 `dist/tests/test_sync_policies` (exit code gates the build), then packages
-`dist/GrandCoopIV-v1_0_1.zip`. Zero warnings is a hard requirement on every target.
+`dist/GrandCoopIV-v1_0_2.zip`. Pass `GCIV_DEV_TELEMETRY=1` for playtest deep telemetry.
+Zero warnings is a hard requirement on every target.
 
 ## Hot-reload architecture
 
@@ -60,6 +65,10 @@ old payload and loads the new one — the ASI and its CGameProcess hook stay unt
 - **Unregister the VEH (`TickCrashGuard`) before payload unload/hot-reload** —
   `Shutdown()` does it first; `DllMain(DLL_PROCESS_DETACH)` is the safety net.
   A dangling vectored-handler pointer after unmapping = instant CTD.
+- **Never write raw DLL function pointers into GTA IV's native table** — `.sco`
+  scripts cache native pointers in `scrProgram->m_pNatives[]` across DLL hot-reloads.
+  All native hooks must go through `ScriptEnvSync::InstallOne` (persistent `VirtualAlloc`
+  trampoline whose detour pointer is atomically zeroed on unload).
 - **Keep `src/shared/sync_policies.hpp` portable** — no Windows/game headers; it is
   compiled by Linux g++ for the tests and by MinGW for the game.
 - **Never edit `src/shared/protocol.hpp` field sizes/order** without a matching

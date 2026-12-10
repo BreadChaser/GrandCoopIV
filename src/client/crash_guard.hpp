@@ -30,8 +30,17 @@
 
 namespace gciv {
 
+struct TickFaultReport {
+    DWORD     code = 0;
+    uintptr_t eip = 0;
+    uintptr_t faultAddr = 0;
+    uint32_t  lastNative = 0;
+    char      phase[32]{};
+};
+
 class TickCrashGuard {
 public:
+    using FaultReport = TickFaultReport;
     static TickCrashGuard& Instance() {
         static TickCrashGuard inst;
         return inst;
@@ -66,6 +75,12 @@ public:
             RemoveVectoredExceptionHandler(handle_);
             handle_ = nullptr;
         }
+    }
+
+    bool ConsumeFaultReport(FaultReport& out) {
+        if (!hasFaultReport_.exchange(false, std::memory_order_acq_rel)) return false;
+        out = lastFault_;
+        return true;
     }
 
     // Runs `fn` on the calling thread with fault recovery. Only faults on this
@@ -133,12 +148,20 @@ private:
         }
 
         throttle_.NoteFault(nowMs);
+        lastFault_.code = code;
+        lastFault_.eip = eip;
+        lastFault_.faultAddr = faultAddr;
+        lastFault_.lastNative = IVHooks::Instance().GetLastNativeHash();
+        const char* ph = IVHooks::Instance().GetTickPhase();
+        std::snprintf(lastFault_.phase, sizeof(lastFault_.phase), "%s", ph ? ph : "?");
+        hasFaultReport_.store(true, std::memory_order_release);
         if (throttle_.AllowLog(nowMs)) {
-            GCIV_LOG("CRASH GUARD: recovered fault code=0x%08lX eip=0x%08lX addr=0x%08lX phase='%s' - tick abandoned, game continues",
+            GCIV_LOG("CRASH GUARD: recovered fault code=0x%08lX eip=0x%08lX addr=0x%08lX phase='%s' nat=0x%08X - tick abandoned, game continues",
                      static_cast<unsigned long>(code),
                      static_cast<unsigned long>(eip),
                      static_cast<unsigned long>(faultAddr),
-                     IVHooks::Instance().GetTickPhase());
+                     lastFault_.phase,
+                     lastFault_.lastNative);
         }
 
         // Clear guard state before leaving this thread's fault context.
@@ -151,6 +174,8 @@ private:
     inline static std::atomic<DWORD> armedThreadId_{0};
     inline static jmp_buf jmp_{};
     inline static policy::CrashThrottlePolicy throttle_{};
+    inline static FaultReport lastFault_;
+    inline static std::atomic<bool> hasFaultReport_{false};
 };
 
 } // namespace gciv

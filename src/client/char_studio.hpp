@@ -130,8 +130,16 @@ public:
         net.SendReliable(MsgType::CharProfileReq, &dummy, sizeof(dummy));
         lastKnownIsHost_ = net.IsHost();
         if (net.IsHost()) {
-            // Host MUST stay Story Protagonist
-            QueueLocalModelChange(iv::Models::StoryProtagonistForEpisode(IVHooks::Instance().GetCurrentEpisodeMemory()), false);
+            // Host MUST stay Story Protagonist, but avoid redundant RequestModel/MarkNoLongerNeeded when already on it
+            uint32_t storyModel = iv::Models::StoryProtagonistForEpisode(IVHooks::Instance().GetCurrentEpisodeMemory());
+            iv::Ped me = iv::GetLocalPlayerPed();
+            uint32_t curModel = 0;
+            if (iv::DoesCharExist(me)) {
+                iv::GetCharModel(me, &curModel);
+            }
+            if (curModel != storyModel) {
+                QueueLocalModelChange(storyModel, false);
+            }
         }
     }
 
@@ -140,6 +148,7 @@ public:
         remoteProfileVersions_.clear();
         pendingModelHash_ = 0;
         pendingApplyVariations_ = false;
+        cutsceneLocked_ = false;
     }
 
     // Automatically enforces Story Protagonist on Partner -> Host and restores custom MP on Host -> Partner
@@ -309,8 +318,19 @@ public:
         }
     }
 
+    void SetCutsceneLock(bool locked) { cutsceneLocked_ = locked; }
+
+    void RestoreLocalProfileAfterCutscene() {
+        cutsceneLocked_ = false;
+        if (!lastKnownIsHost_ && localProfile_.enabled) {
+            int32_t ep = IVHooks::Instance().GetCurrentEpisodeMemory();
+            QueueLocalModelChange(ModelHashForProfile(localProfile_, ep), true);
+        }
+    }
+
     // Per-frame non-blocking model streaming + Host protagonist enforcement
     void Tick(uint32_t nowMs, bool isConnected, bool isHost) {
+        if (cutsceneLocked_) return;
         if (isConnected) {
             OnRoleChanged(isHost);
         }
@@ -413,6 +433,7 @@ private:
     ToastFn toastFn_;
     CharProfilePayload localProfile_{};
     bool     lastKnownIsHost_        = false;
+    bool     cutsceneLocked_         = false;
     uint32_t pendingModelHash_       = 0;
     bool     pendingApplyVariations_ = false;
     uint32_t modelRequestMs_         = 0;

@@ -452,6 +452,42 @@ void TestCrashThrottleWraparound() {
     Check(p2.ConsecutiveFaults() == 0, "crashThrottle.reset.counterCleared");
 }
 
+void TestVehicleDamageMask() {
+    using gciv::policy::VehicleDamageMask;
+    uint8_t packed = VehicleDamageMask::Pack(0x05u, 0x0Au);
+    Check(VehicleDamageMask::TyreBits(packed) == 0x05u, "vehDmg.tyreBits");
+    Check(VehicleDamageMask::DoorBits(packed) == 0x0Au, "vehDmg.doorBits");
+    Check(VehicleDamageMask::IsTyreBurst(packed, 0), "vehDmg.tyre0");
+    Check(!VehicleDamageMask::IsTyreBurst(packed, 1), "vehDmg.tyre1");
+    Check(VehicleDamageMask::IsTyreBurst(packed, 2), "vehDmg.tyre2");
+    Check(!VehicleDamageMask::IsTyreBurst(packed, 3), "vehDmg.tyre3");
+    Check(!VehicleDamageMask::IsDoorBroken(packed, 0), "vehDmg.door0");
+    Check(VehicleDamageMask::IsDoorBroken(packed, 1), "vehDmg.door1");
+    Check(!VehicleDamageMask::IsDoorBroken(packed, 2), "vehDmg.door2");
+    Check(VehicleDamageMask::IsDoorBroken(packed, 3), "vehDmg.door3");
+    Check(!VehicleDamageMask::IsTyreBurst(packed, -1), "vehDmg.tyreNegOob");
+    Check(!VehicleDamageMask::IsDoorBroken(packed, 4), "vehDmg.doorHighOob");
+    Check(VehicleDamageMask::Pack(0xFFu, 0xFFu) == 0xFFu, "vehDmg.maskClamps");
+}
+
+void TestScriptObjectSyncPolicy() {
+    using gciv::policy::ScriptObjectSyncPolicy;
+    Check(!ScriptObjectSyncPolicy::ShouldReplicateObject(0u, 100.f, 100.f, 10.f, 100.f, 100.f, 10.f, true),
+          "objSync.rejectZeroModel");
+    Check(!ScriptObjectSyncPolicy::ShouldReplicateObject(0x1234u, 0.2f, -0.3f, 0.1f, 0.0f, 0.0f, 0.0f, true),
+          "objSync.rejectOriginJunk");
+    Check(ScriptObjectSyncPolicy::ShouldReplicateObject(0x1234u, 200.f, 100.f, 10.f, 100.f, 100.f, 10.f, true),
+          "objSync.allowMissionWithin260m");
+    Check(!ScriptObjectSyncPolicy::ShouldReplicateObject(0x1234u, 200.f, 100.f, 10.f, 100.f, 100.f, 10.f, false),
+          "objSync.rejectFreeRoamBeyond85m");
+    Check(ScriptObjectSyncPolicy::ShouldReplicateObject(0x1234u, 150.f, 100.f, 10.f, 100.f, 100.f, 10.f, false),
+          "objSync.allowFreeRoamWithin85m");
+    Check(!ScriptObjectSyncPolicy::HasMovedEnough(10.f, 10.f, 10.f, 10.1f, 10.1f, 10.0f),
+          "objSync.smallJitterIgnored");
+    Check(ScriptObjectSyncPolicy::HasMovedEnough(10.f, 10.f, 10.f, 10.5f, 10.0f, 10.0f),
+          "objSync.realMoveDetected");
+}
+
 } // namespace
 
 int main() {
@@ -471,6 +507,8 @@ int main() {
     TestCrashThrottleLog();
     TestCrashThrottleBurst();
     TestCrashThrottleWraparound();
+    TestVehicleDamageMask();
+    TestScriptObjectSyncPolicy();
 
     std::printf("test_sync_policies: %d checks, %d failures\n", g_checks, g_failures);
     if (g_failures == 0) {

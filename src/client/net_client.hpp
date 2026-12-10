@@ -4,6 +4,7 @@
 #include "../shared/protocol.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -24,8 +25,13 @@ class NetClient {
 public:
     using PacketCallback = std::function<void(const PacketHeader&, const uint8_t*, size_t)>;
 
-    NetClient() = default;
-    ~NetClient() { Shutdown(); }
+    NetClient() {
+        InitializeCriticalSection(&sendCs_);
+    }
+    ~NetClient() {
+        Shutdown();
+        DeleteCriticalSection(&sendCs_);
+    }
 
     bool InitWinsock() {
         if (wsaReady_) return true;
@@ -70,12 +76,14 @@ public:
             return false;
         }
 
+        EnterCriticalSection(&sendCs_);
         std::memset(&serverAddr_, 0, sizeof(serverAddr_));
         std::memcpy(&serverAddr_, res->ai_addr, std::min(sizeof(serverAddr_), static_cast<size_t>(res->ai_addrlen)));
         freeaddrinfo(res);
 
         sock_ = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (sock_ == INVALID_SOCKET) {
+            LeaveCriticalSection(&sendCs_);
             lastStatus_ = "UDP socket creation failed";
             GCIV_LOG("NetClient: socket() failed (err=%d)", WSAGetLastError());
             return false;
@@ -104,7 +112,9 @@ public:
         connectStartMs_  = now;
         lastRecvMs_      = now;
         lastPingSentMs_  = now;
+        lastPollMs_      = now;
         lastStatus_      = "Connecting to " + ip + ":" + std::to_string(port) + "...";
+        LeaveCriticalSection(&sendCs_);
 
         HelloPayload hello{};
         std::strncpy(hello.username, username.c_str(), sizeof(hello.username) - 1);
@@ -116,13 +126,18 @@ public:
     }
 
     void Disconnect(bool notifyServer = true) {
+        EnterCriticalSection(&sendCs_);
         if (sock_ != INVALID_SOCKET) {
             if (notifyServer && state_ == NetState::Connected) {
                 const char reason[32] = "Client disconnected";
+                LeaveCriticalSection(&sendCs_);
                 SendUnreliable(MsgType::Disconnect, reason, sizeof(reason));
+                EnterCriticalSection(&sendCs_);
             }
-            closesocket(sock_);
-            sock_ = INVALID_SOCKET;
+            if (sock_ != INVALID_SOCKET) {
+                closesocket(sock_);
+                sock_ = INVALID_SOCKET;
+            }
         }
         bool wasActive = (state_ != NetState::Disconnected);
         state_          = NetState::Disconnected;
@@ -132,10 +147,38 @@ public:
         pendingReliable_.clear();
         seenReliableSet_.clear();
         seenReliableOrder_.clear();
+        LeaveCriticalSection(&sendCs_);
         if (wasActive) {
             lastStatus_ = "Disconnected";
             GCIV_LOG("NetClient: Disconnected");
         }
+    }
+
+    // Thread-safe heartbeat used while GTA IV's main thread is paused, dead,
+    // or in a hospital respawn / loading screen so the server never drops us.
+    void SendKeepaliveFromThread(uint32_t nowMs) {
+        EnterCriticalSection(&sendCs_);
+        if (sock_ != INVALID_SOCKET && state_ == NetState::Connected) {
+            uint32_t sincePoll = nowMs - lastPollMs_;
+            uint32_t sincePing = nowMs - lastPingSentMs_;
+            if (sincePoll >= 1500 && sincePing >= 2000) {
+                uint8_t buf[sizeof(PacketHeader) + sizeof(PingPayload)]{};
+                PacketHeader hdr{};
+                hdr.magic    = PROTO_MAGIC;
+                hdr.version  = PROTO_VERSION;
+                hdr.type     = static_cast<uint8_t>(MsgType::Ping);
+                hdr.flags    = FLAG_NONE;
+                hdr.seq      = nextSeq_++;
+                hdr.senderId = localPlayerId_;
+                PingPayload ping{ nowMs };
+                std::memcpy(buf, &hdr, sizeof(hdr));
+                std::memcpy(buf + sizeof(hdr), &ping, sizeof(ping));
+                sendto(sock_, reinterpret_cast<const char*>(buf), static_cast<int>(sizeof(buf)), 0,
+                       reinterpret_cast<const sockaddr*>(&serverAddr_), sizeof(serverAddr_));
+                lastPingSentMs_ = nowMs;
+            }
+        }
+        LeaveCriticalSection(&sendCs_);
     }
 
     template <typename T>
@@ -199,6 +242,13 @@ public:
     void Poll(uint32_t nowMs, const PacketCallback& onPacket) {
         if (sock_ == INVALID_SOCKET || state_ == NetState::Disconnected) return;
 
+        // If the game was paused, dead, or on a loading screen since our last Poll,
+        // refresh lastRecvMs_ so we don't immediately self-timeout before reading pongs.
+        if (lastPollMs_ != 0 && (nowMs - lastPollMs_) > 3000) {
+            lastRecvMs_ = nowMs;
+        }
+        lastPollMs_ = nowMs;
+
         uint8_t buf[2048];
         for (int iter = 0; iter < 128; ++iter) {
             sockaddr_in from{};
@@ -252,10 +302,12 @@ public:
             if (type == MsgType::Welcome && payloadLen >= sizeof(WelcomePayload)) {
                 WelcomePayload w{};
                 std::memcpy(&w, payload, sizeof(w));
+                EnterCriticalSection(&sendCs_);
                 state_         = NetState::Connected;
                 localPlayerId_ = w.playerId;
                 hostPlayerId_  = w.hostPlayerId;
                 isHost_        = (w.isHost != 0) || (w.playerId == w.hostPlayerId);
+                LeaveCriticalSection(&sendCs_);
                 char nameBuf[49] = {};
                 std::memcpy(nameBuf, w.serverName, 48);
                 serverName_ = nameBuf;
@@ -314,9 +366,11 @@ public:
             if (nowMs >= lastPingSentMs_ && (nowMs - lastPingSentMs_ >= 2000)) {
                 PingPayload p{ nowMs };
                 SendUnreliable(MsgType::Ping, p);
+                EnterCriticalSection(&sendCs_);
                 lastPingSentMs_ = nowMs;
+                LeaveCriticalSection(&sendCs_);
             }
-            if (nowMs >= lastRecvMs_ && (nowMs - lastRecvMs_ >= 15000)) {
+            if (nowMs >= lastRecvMs_ && (nowMs - lastRecvMs_ >= 45000)) {
                 GCIV_LOG("NetClient: Server heartbeat timeout");
                 Disconnect(false);
                 lastStatus_ = "Lost connection to server";
@@ -344,9 +398,12 @@ private:
     };
 
     void SendRaw(const void* data, size_t len) {
-        if (sock_ == INVALID_SOCKET) return;
-        sendto(sock_, reinterpret_cast<const char*>(data), static_cast<int>(len), 0,
-               reinterpret_cast<const sockaddr*>(&serverAddr_), sizeof(serverAddr_));
+        EnterCriticalSection(&sendCs_);
+        if (sock_ != INVALID_SOCKET) {
+            sendto(sock_, reinterpret_cast<const char*>(data), static_cast<int>(len), 0,
+                   reinterpret_cast<const sockaddr*>(&serverAddr_), sizeof(serverAddr_));
+        }
+        LeaveCriticalSection(&sendCs_);
     }
 
     void SendAck(uint32_t seq) {
@@ -382,11 +439,13 @@ private:
     uint32_t    localPlayerId_   = 0;
     uint32_t    hostPlayerId_    = 0;
     bool        isHost_          = false;
-    uint32_t    nextSeq_         = 1;
+    std::atomic<uint32_t> nextSeq_{1};
     uint32_t    pingMs_          = 0;
     uint32_t    connectStartMs_  = 0;
     uint32_t    lastRecvMs_      = 0;
     uint32_t    lastPingSentMs_  = 0;
+    std::atomic<uint32_t> lastPollMs_{0};
+    CRITICAL_SECTION sendCs_{};
 
     std::string serverName_;
     std::string lastStatus_      = "Offline";

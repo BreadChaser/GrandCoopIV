@@ -187,7 +187,8 @@ public:
         float px = 0, py = 0, pz = 0;
         iv::GetCharCoordinates(localPed, &px, &py, &pz);
 
-        static constexpr int32_t kExplosiveTypes[] = { 0, 1, 2, 4, 7 };
+        // Cover grenades (0), molotov (1), RPG (2), barrels/gas (3), cars (4), heli (5), petrol (6), bike (7), pipe/sticky (8)
+        static constexpr int32_t kExplosiveTypes[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8 };
         for (int32_t type : kExplosiveTypes) {
             if (!iv::IsExplosionInSphere(type, px, py, pz, 35.0f)) continue;
             float ex = px, ey = py, ez = pz;
@@ -266,9 +267,11 @@ public:
 
     void Reset() {
         guard_.Clear();
-        lastPollMs_        = 0;
-        lastLocalStation_  = 255;
-        haveStation_       = false;
+        lastPollMs_          = 0;
+        lastBroadcastMs_     = 0;
+        lastDriverVehNetId_  = 0;
+        lastLocalStation_    = 255;
+        haveStation_         = false;
     }
 
     void TickSharedRadioSync(uint32_t nowMs, iv::Ped localPed, NetClient& net,
@@ -283,31 +286,52 @@ public:
 
         bool     isDriver = false;
         iv::Vehicle veh   = 0;
+        uint32_t vehNetId = 0;
         if (iv::IsCharInAnyCar(localPed)) {
             iv::StoreCarCharIsInNoSave(localPed, &veh);
             if (iv::DoesVehicleExist(veh)) {
                 iv::Ped drv = 0;
                 iv::GetDriverOfCar(veh, &drv);
                 isDriver = (drv == localPed);
+                if (isDriver && resolveNetId) vehNetId = resolveNetId(veh);
             }
         }
 
         if (!haveStation_) {
             haveStation_      = true;
             lastLocalStation_ = station;
+            if (isDriver && vehNetId != 0) {
+                lastDriverVehNetId_ = vehNetId;
+                lastBroadcastMs_    = nowMs;
+                CoopCmdPayload cmd{};
+                cmd.kind  = static_cast<uint8_t>(CoopCmdKind::RadioSync);
+                cmd.flag  = station;
+                cmd.netId = vehNetId;
+                net.SendReliable(MsgType::CoopCmd, cmd);
+            }
             return;
         }
-        if (station == lastLocalStation_) return;
 
-        lastLocalStation_ = station;
-        guard_.NoteLocalTune(station, nowMs);
+        bool stationChanged = (station != lastLocalStation_);
+        if (stationChanged) {
+            lastLocalStation_ = station;
+            guard_.NoteLocalTune(station, nowMs);
+        }
 
-        if (isDriver && resolveNetId) {
+        // Broadcast when driver changes station, enters a new vehicle, or every 5s so
+        // late-boarding passengers immediately sync to the driver's active station!
+        bool vehChanged = (isDriver && vehNetId != 0 && vehNetId != lastDriverVehNetId_);
+        bool periodic   = (isDriver && vehNetId != 0 && (nowMs - lastBroadcastMs_) >= 5000u);
+        if (isDriver && vehNetId != 0 && (stationChanged || vehChanged || periodic)) {
+            lastDriverVehNetId_ = vehNetId;
+            lastBroadcastMs_    = nowMs;
             CoopCmdPayload cmd{};
             cmd.kind  = static_cast<uint8_t>(CoopCmdKind::RadioSync);
             cmd.flag  = station;
-            cmd.netId = resolveNetId(veh);
+            cmd.netId = vehNetId;
             net.SendReliable(MsgType::CoopCmd, cmd);
+        } else if (!isDriver) {
+            lastDriverVehNetId_ = 0;
         }
     }
 
@@ -344,9 +368,11 @@ public:
 
 private:
     policy::RadioSyncGuard guard_;
-    uint32_t lastPollMs_       = 0;
-    uint8_t  lastLocalStation_ = 255;
-    bool     haveStation_      = false;
+    uint32_t lastPollMs_         = 0;
+    uint32_t lastBroadcastMs_    = 0;
+    uint32_t lastDriverVehNetId_ = 0;
+    uint8_t  lastLocalStation_   = 255;
+    bool     haveStation_        = false;
 };
 
 // ---------------------------------------------------------------------------
