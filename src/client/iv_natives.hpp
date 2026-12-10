@@ -14,6 +14,7 @@ using Vehicle = int32_t;
 using Player  = int32_t;
 using Blip    = int32_t;
 using Camera  = int32_t;
+using Object  = int32_t;
 
 // Jenkins One-at-a-Time hash (matches GTA IV GET_HASH_KEY for ASCII model/weapon names)
 inline uint32_t Joaat(const char* str) {
@@ -80,6 +81,9 @@ inline bool IsPlayerDead(Player player) {
 }
 inline void SetPlayerControl(Player player, bool enable) {
     Call<void>(0x1A6203EAu, player, enable);
+}
+inline bool IsPlayerControlOn(Player player) {
+    return Call<bool>(0x30CD2F1Fu, player);
 }
 inline void SetCameraControlsDisabledWithPlayerControls(bool disabled) {
     Call<void>(0x3C714F12u, disabled);
@@ -169,6 +173,9 @@ inline void DamageChar(Ped ped, uint32_t hitPoints, bool unknownFalse = false) {
 }
 inline void GetCharModel(Ped ped, uint32_t* model) {
     Call<void>(0x0A3D60CEu, ped, model);
+}
+inline void GetInteriorFromChar(Ped ped, uint32_t* outInterior) {
+    Call<void>(0x028227F7u, ped, outInterior);
 }
 inline void CreateChar(int32_t pedType, uint32_t model, float x, float y, float z, Ped* outPed, bool unknownTrue = true) {
     Call<void>(0x4A673763u, pedType, model, x, y, z, outPed, unknownTrue);
@@ -284,6 +291,9 @@ inline void WarpCharIntoCar(Ped ped, Vehicle veh) {
 inline void WarpCharIntoCarAsPassenger(Ped ped, Vehicle veh, uint32_t seatIdx) {
     Call<void>(0x172376FEu, ped, veh, seatIdx);
 }
+inline void TaskEnterCarAsPassenger(Ped ped, Vehicle veh, uint32_t timeMs, uint32_t seatIdx) {
+    Call<void>(0x0A2C70AFu, ped, veh, timeMs, seatIdx);
+}
 inline void WarpCharFromCarToCoord(Ped ped, float x, float y, float z) {
     Call<void>(0x6A77506Au, ped, x, y, z);
 }
@@ -298,6 +308,12 @@ inline void TaskGoStraightToCoord(Ped ped, float x, float y, float z, uint32_t m
 }
 inline void TaskAimGunAtCoord(Ped ped, float x, float y, float z, uint32_t durationMs) {
     Call<void>(0x0AA202B0u, ped, x, y, z, durationMs);
+}
+inline void TaskCombat(Ped ped, Ped target) {
+    Call<void>(0x1F157FD3u, ped, target);
+}
+inline bool IsPedRagdoll(Ped ped) {
+    return Call<uint32_t>(0x3E251ADEu, ped) != 0;
 }
 inline void TaskShootAtCoord(Ped ped, float x, float y, float z, uint32_t durationMs, uint32_t shootMode = 3) {
     Call<void>(0x705231A9u, ped, x, y, z, durationMs, shootMode);
@@ -338,6 +354,12 @@ inline void AddExplosion(float x, float y, float z, int32_t explosionType, float
 }
 inline bool IsExplosionInSphere(int32_t explosionType, float x, float y, float z, float radius) {
     return Call<bool>(0x47A77D2Eu, explosionType, x, y, z, radius);
+}
+inline uint32_t GetNumberOfFiresInRange(float x, float y, float z, float radius) {
+    return Call<uint32_t>(0x283821D2u, x, y, z, radius);
+}
+inline uint32_t StartScriptFire(float x, float y, float z, int32_t maxChildren = 5, int32_t isGasFire = 0) {
+    return Call<uint32_t>(0x24742BB9u, x, y, z, maxChildren, isGasFire);
 }
 inline void GetOffsetFromCharInWorldCoords(Ped ped, float ox, float oy, float oz, float* x, float* y, float* z) {
     Call<void>(0x737F24F9u, ped, ox, oy, oz, x, y, z);
@@ -469,6 +491,33 @@ inline void LockCarDoors(Vehicle veh, uint32_t lockStatus) {
 }
 inline void GetCarDoorLockStatus(Vehicle veh, uint32_t* lockStatus) {
     Call<void>(0x774426C2u, veh, lockStatus);
+}
+inline bool IsCarDoorDamaged(Vehicle veh, int32_t doorIdx) {
+    return Call<bool>(0x5AFE791Fu, veh, doorIdx);
+}
+inline bool IsCarDoorFullyOpen(Vehicle veh, int32_t doorIdx) {
+    return Call<bool>(0x55444602u, veh, doorIdx);
+}
+inline void OpenCarDoor(Vehicle veh, uint32_t doorIdx) {
+    Call<void>(0x1E352CEFu, veh, doorIdx);
+}
+inline void ShutCarDoor(Vehicle veh, uint32_t doorIdx) {
+    Call<void>(0x5E7A620Eu, veh, doorIdx);
+}
+inline void BreakCarDoor(Vehicle veh, uint32_t doorIdx, bool instant = true) {
+    Call<void>(0x18BD071Bu, veh, doorIdx, instant ? 1u : 0u);
+}
+inline bool IsCarTyreBurst(Vehicle veh, uint32_t wheelIdx) {
+    return Call<bool>(0x1DF623F9u, veh, wheelIdx);
+}
+inline void BurstCarTyre(Vehicle veh, uint32_t wheelIdx) {
+    Call<void>(0x690D344Fu, veh, wheelIdx);
+}
+inline void FixCarTyre(Vehicle veh, uint32_t wheelIdx) {
+    Call<void>(0x0FDA7965u, veh, wheelIdx);
+}
+inline void SmashCarWindow(Vehicle veh, uint32_t winIdx) {
+    Call<void>(0x2CDF628Cu, veh, winIdx);
 }
 inline void GetMaximumNumberOfPassengers(Vehicle veh, uint32_t* maxPass) {
     Call<void>(0x554014F1u, veh, maxPass);
@@ -629,6 +678,9 @@ inline void StopCutscene() {
 inline void ClearCutscene() {
     Call<void>(0x79611458u);
 }
+inline void ClearNamedCutscene(const char* name) {
+    Call<void>(0x62EF058Eu, const_cast<char*>(name));
+}
 inline bool HasCutsceneLoaded() {
     return Call<bool>(0x5DE43980u);
 }
@@ -637,6 +689,108 @@ inline bool HasCutsceneFinished() {
 }
 inline void MakePlayerSafeForCutscene(Player player) {
     Call<void>(0x45852A03u, player);
+}
+inline void SetCutsceneExtraRoomPos(float x, float y, float z) {
+    Call<void>(0x226A7227u, x, y, z);
+}
+inline void LoadScene(float x, float y, float z) {
+    Call<void>(0x39F62BFBu, x, y, z);
+}
+inline void StartLoadScene(float x, float y, float z) {
+    Call<void>(0x54320B58u, x, y, z);
+}
+inline void LoadAllObjectsNow() {
+    Call<void>(0x4BF36A32u);
+}
+inline void LoadSceneForRoomByKey(uint32_t interior, uint32_t roomKey) {
+    Call<void>(0x6E904C1Au, interior, roomKey);
+}
+inline void RequestIpl(const char* name) {
+    Call<void>(0x59FD4E83u, const_cast<char*>(name));
+}
+inline void RemoveIpl(const char* name) {
+    Call<void>(0x787F38B5u, const_cast<char*>(name));
+}
+inline void RequestAdditionalText(const char* gxtName, uint32_t slot) {
+    Call<void>(0x6A9F01AFu, const_cast<char*>(gxtName), slot);
+}
+inline void PrintNow(const char* gxtKey, uint32_t timeMs, bool enable) {
+    Call<void>(0x73B01573u, const_cast<char*>(gxtKey), timeMs, enable ? 1u : 0u);
+}
+inline void Print(const char* gxtKey, uint32_t timeMs, bool enable = true) {
+    Call<void>(0x0A491CFFu, const_cast<char*>(gxtKey), timeMs, enable ? 1u : 0u);
+}
+inline void PrintBig(const char* gxtKey, uint32_t timeMs, uint32_t style = 1) {
+    Call<void>(0x2C8A5404u, const_cast<char*>(gxtKey), timeMs, style);
+}
+inline void PrintBigQ(const char* gxtKey, uint32_t timeMs, uint32_t style = 1) {
+    Call<void>(0x2B2E39BBu, const_cast<char*>(gxtKey), timeMs, style);
+}
+inline void ClearPrints() {
+    Call<void>(0x1D8C324Au);
+}
+inline void PrintHelp(const char* gxtKey) {
+    Call<void>(0x71076BBAu, const_cast<char*>(gxtKey));
+}
+inline void CreateObject(uint32_t modelHash, float x, float y, float z, Object* outObj, bool unknownTrue = true) {
+    Call<void>(0x4DE152A0u, modelHash, x, y, z, outObj, unknownTrue ? 1u : 0u);
+}
+inline void CreateObjectNoOffset(uint32_t modelHash, float x, float y, float z, Object* outObj, bool unknownTrue = true) {
+    Call<void>(0x75C51A26u, modelHash, x, y, z, outObj, unknownTrue ? 1u : 0u);
+}
+inline void DeleteObject(Object* pObj) {
+    Call<void>(0x62FE6290u, pObj);
+}
+inline bool DoesObjectExist(Object obj) {
+    return obj != 0 && Call<bool>(0x6DAB78CDu, obj);
+}
+inline void GetObjectCoordinates(Object obj, float* x, float* y, float* z) {
+    Call<void>(0x49DA4F9Eu, obj, x, y, z);
+}
+inline void SetObjectCoordinates(Object obj, float x, float y, float z) {
+    Call<void>(0x52FD30EBu, obj, x, y, z);
+}
+inline void SetObjectHeading(Object obj, float heading) {
+    Call<void>(0x4F5D027Cu, obj, heading);
+}
+inline void MarkObjectAsNoLongerNeeded(Object* pObj) {
+    Call<void>(0x493B655Bu, pObj);
+}
+inline void NewScriptedConversation() {
+    Call<void>(0x6C213305u);
+}
+inline void AddNewFrontendConversationSpeaker(uint32_t speakerIdx, const char* voiceName) {
+    Call<void>(0x13D44996u, speakerIdx, const_cast<char*>(voiceName));
+}
+inline void AddLineToScriptedConversation(uint32_t speakerIdx, const char* audioRef, const char* subtitleKey) {
+    Call<void>(0x416413F6u, speakerIdx, const_cast<char*>(audioRef), const_cast<char*>(subtitleKey));
+}
+inline void StartScriptConversation(bool displaySubtitles, bool addToBrief) {
+    Call<void>(0x288E50A3u, displaySubtitles ? 1u : 0u, addToBrief ? 1u : 0u);
+}
+inline void StoreScore(Player player, int32_t* outScore) {
+    Call<void>(0x1E203014u, player, outScore);
+}
+inline void AddScore(Player player, int32_t delta) {
+    Call<void>(0x537379A8u, player, delta);
+}
+inline void SetStateOfClosestDoorOfType(uint32_t modelHash, float x, float y, float z, bool locked, float heading) {
+    Call<void>(0x10974B70u, modelHash, x, y, z, locked ? 1u : 0u, heading);
+}
+inline void SwapNearestBuildingModel(float x, float y, float z, float radius, uint32_t fromModel, uint32_t toModel) {
+    Call<void>(0x5E077484u, x, y, z, radius, fromModel, toModel);
+}
+inline void GetInteriorAtCoords(float x, float y, float z, uint32_t* outInterior) {
+    Call<void>(0x29216610u, x, y, z, outInterior);
+}
+inline void ActivateInterior(uint32_t interior, bool activate) {
+    Call<void>(0x66DD4F67u, interior, activate ? 1 : 0);
+}
+inline void GetRootCam(uint32_t* outCam) {
+    Call<void>(0x75E005F1u, outCam);
+}
+inline void GetCamPos(uint32_t cam, float* x, float* y, float* z) {
+    Call<void>(0x60C22E93u, cam, x, y, z);
 }
 inline void DoScreenFadeOut(uint32_t ms) {
     Call<void>(0x65DE621Cu, ms);
@@ -681,6 +835,9 @@ inline void ChangeBlipNameFromAscii(Blip blip, const char* name) {
 }
 inline void SetBlipAsShortRange(Blip blip, bool shortRange) {
     Call<void>(0x2ED90276u, blip, shortRange);
+}
+inline void SetRoute(Blip blip, bool enable) {
+    Call<void>(0x7B8D68E7u, blip, enable ? 1u : 0u);
 }
 inline void SetBlipAsFriendly(Blip blip, bool friendly) {
     Call<void>(0x0580462Au, blip, friendly);

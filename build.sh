@@ -43,9 +43,15 @@ if [[ -f src/client/loader_main.cpp ]]; then
         -lws2_32 -luser32
 fi
 
+DEV_FLAGS=()
+if [[ "${GCIV_DEV_TELEMETRY:-0}" == "1" ]]; then
+    DEV_FLAGS+=(-DGCIV_DEV_TELEMETRY)
+    echo "[build] Dev deep telemetry enabled (-DGCIV_DEV_TELEMETRY)"
+fi
+
 if [[ -f src/client/payload_main.cpp ]]; then
     echo "[build] Compiling Windows hot-reloadable payload DLL -> dist/client/GrandCoopIV.Client.dll"
-    i686-w64-mingw32-g++ -shared -O2 -s -ffunction-sections -fdata-sections -Wl,--gc-sections -std=c++17 -Wall -Wextra -DGCIV_PAYLOAD_DLL -static -static-libgcc -static-libstdc++ -Isrc \
+    i686-w64-mingw32-g++ -shared -O2 -s -ffunction-sections -fdata-sections -Wl,--gc-sections -std=c++17 -Wall -Wextra -DGCIV_PAYLOAD_DLL "${DEV_FLAGS[@]}" -static -static-libgcc -static-libstdc++ -Isrc \
         src/client/payload_main.cpp \
         -o dist/client/GrandCoopIV.Client.dll \
         -lws2_32 -luser32
@@ -54,7 +60,7 @@ if [[ -f src/client/payload_main.cpp ]]; then
     cp dist/client/GrandCoopIV.Client.dll dist/server/windows/client/GrandCoopIV.Client.dll
 fi
 
-RELEASE_VER="${RELEASE_VER:-v1_0_1}"
+RELEASE_VER="${RELEASE_VER:-v1_0_2}"
 rm -rf dist/tools dist/server-template dist/.pkg "dist/GrandCoopIV-${RELEASE_VER}.zip"
 cp -r tools dist/tools
 cp -r server-template dist/server-template

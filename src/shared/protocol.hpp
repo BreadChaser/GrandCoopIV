@@ -104,6 +104,8 @@ enum class CoopCmdKind : uint8_t {
     ExplosionSync     = 7, // Any->All: relayed explosion (x,y,z; flag=explosionType; netId=sourcePlayerId)
     ClearWanted       = 8, // Any->All: broadcast clear wanted stars for all players
     RadioSync         = 9, // Driver->All: shared vehicle radio change (netId=vehNetId; flag=stationIndex)
+    BugReport         = 10,// Client->Server: F10 live diagnostic snapshot (x,y,z + summary text)
+    SyncTelemetry     = 11,// Client->Server: periodic 3s world snapshot for automatic Host-vs-Partner diffing
 };
 
 #pragma pack(push, 1)

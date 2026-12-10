@@ -47,6 +47,20 @@ public:
         iv::Ped me = iv::GetLocalPlayerPed();
         if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) return;
 
+        float lx = 0, ly = 0, lz = 0;
+        iv::GetCharCoordinates(me, &lx, &ly, &lz);
+        float distToHost = Math::Dist3D(lx, ly, lz, host->state.posX, host->state.posY, host->state.posZ);
+
+        // 0. If Partner is far from Host (>65m), smoothly regroup to Host (and straight into
+        //    Host's car if driving) instead of trying to spawn a Wingman car 250m away!
+        if (distToHost > 65.0f) {
+            uint32_t hostVehNet = ((host->state.flags & PF_IN_VEHICLE) != 0) ? host->state.vehNetId : 0u;
+            int8_t wantSeat = (hostVehNet != 0) ? static_cast<int8_t>(0) : static_cast<int8_t>(-2);
+            world.BeginFadeRegroup(host->state.posX, host->state.posY, host->state.posZ, hostVehNet, wantSeat, nowMs);
+            Notify(hostVehNet != 0 ? "Warping into Mission Host's ride..." : "Regrouping with Mission Host...");
+            return;
+        }
+
         // 1. If Host is in a synced vehicle with an open passenger seat -> seat directly!
         if ((host->state.flags & PF_IN_VEHICLE) != 0 && host->state.vehNetId != 0) {
             iv::Vehicle hostVeh = world.GetLocalVehicleByNetId(host->state.vehNetId, false);
@@ -81,34 +95,217 @@ public:
         (void)nowMs;
     }
 
-    // F11 Teleport to Host
+    // G Key: RageCoopV-style Enter Nearest Passenger Seat (never steals driver seat!)
+    void EnterNearestPassengerSeat(NetClient& net, WorldSync& world, uint32_t nowMs) {
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) return;
+        if (iv::IsCharInAnyCar(me)) {
+            Notify("Already in a vehicle (use F7 -> Swap Seats).");
+            return;
+        }
+
+        float lx = 0, ly = 0, lz = 0;
+        iv::GetCharCoordinates(me, &lx, &ly, &lz);
+
+        iv::Vehicle bestVeh = 0;
+        int bestSeat = -1;
+        float bestDist = 11.0f;
+
+        // 1. Prefer teammate/Host vehicle if within 14m and has an open passenger seat
+        if (net.IsConnected()) {
+            const RemotePlayer* host = world.GetHostRemotePlayer();
+            if (!net.IsHost() && host && host->hasState &&
+                (host->state.flags & PF_IN_VEHICLE) != 0 && host->state.vehNetId != 0) {
+                iv::Vehicle hv = world.GetLocalVehicleByNetId(host->state.vehNetId, false);
+                if (iv::DoesVehicleExist(hv) && !iv::IsCarDead(hv)) {
+                    float vx = 0, vy = 0, vz = 0;
+                    iv::GetCarCoordinates(hv, &vx, &vy, &vz);
+                    float d = Math::Dist3D(lx, ly, lz, vx, vy, vz);
+                    int s = FindFreePassengerSeat(hv);
+                    if (d <= 14.0f && s >= 0) {
+                        bestVeh  = hv;
+                        bestSeat = s;
+                        bestDist = d;
+                    }
+                }
+            }
+        }
+
+        // 2. Otherwise pick closest vehicle in pool with an open passenger seat
+        if (bestVeh == 0) {
+            std::vector<iv::Vehicle> vehs;
+            iv::GetAllVehicleHandles(vehs);
+            for (iv::Vehicle v : vehs) {
+                if (!iv::DoesVehicleExist(v) || iv::IsCarDead(v)) continue;
+                float vx = 0, vy = 0, vz = 0;
+                iv::GetCarCoordinates(v, &vx, &vy, &vz);
+                float d = Math::Dist3D(lx, ly, lz, vx, vy, vz);
+                if (d < bestDist) {
+                    int s = FindFreePassengerSeat(v);
+                    if (s >= 0) {
+                        bestVeh  = v;
+                        bestSeat = s;
+                        bestDist = d;
+                    }
+                }
+            }
+        }
+
+        if (bestVeh == 0 || bestSeat < 0) {
+            Notify("No open passenger seat nearby.");
+            return;
+        }
+
+        iv::LockCarDoors(bestVeh, 1);
+        float speed = 0.0f;
+        iv::GetCarSpeed(bestVeh, &speed);
+        bool doubleTap = (lastPassEnterVeh_ == bestVeh && (nowMs - lastPassEnterMs_) < 2500u);
+        lastPassEnterVeh_ = bestVeh;
+        lastPassEnterMs_  = nowMs;
+
+        if (doubleTap || speed > 3.5f) {
+            iv::WarpCharIntoCarAsPassenger(me, bestVeh, static_cast<uint32_t>(bestSeat));
+            Notify("Seated in passenger seat.");
+        } else {
+            iv::ClearCharTasks(me);
+            iv::TaskEnterCarAsPassenger(me, bestVeh, 10000u, static_cast<uint32_t>(bestSeat));
+            Notify("Entering passenger seat... (tap G again to snap in)");
+        }
+    }
+
+    // F11 Teleport to Teammate (Partner -> Host, or Host -> Partner)
     void TeleportToHost(NetClient& net, WorldSync& world, uint32_t nowMs) {
         if (!net.IsConnected()) {
             Notify("Not connected to a server.");
             return;
         }
+        const RemotePlayer* target = nullptr;
         if (net.IsHost()) {
-            Notify("You are already the Mission Host.");
-            return;
-        }
-        const RemotePlayer* host = world.GetHostRemotePlayer();
-        if (!host || !host->hasState) {
-            Notify("Mission Host position unavailable.");
-            return;
+            for (const auto& kv : world.GetRemotePlayers()) {
+                if (kv.second.hasState) { target = &kv.second; break; }
+            }
+            if (!target) {
+                Notify("No co-op teammate connected.");
+                return;
+            }
+        } else {
+            target = world.GetHostRemotePlayer();
+            if (!target || !target->hasState) {
+                Notify("Mission Host position unavailable.");
+                return;
+            }
         }
 
         int8_t freeSeat = -2;
         uint32_t vehNet = 0;
-        if ((host->state.flags & PF_IN_VEHICLE) != 0 && host->state.vehNetId != 0) {
-            vehNet = host->state.vehNetId;
-            iv::Vehicle v = world.GetLocalVehicleByNetId(vehNet, false);
+        if ((target->state.flags & PF_IN_VEHICLE) != 0 && target->state.vehNetId != 0) {
+            vehNet = target->state.vehNetId;
+            iv::Vehicle v = world.GetLocalVehicleByNetId(vehNet, net.IsHost());
             if (iv::DoesVehicleExist(v)) {
                 int s = FindFreePassengerSeat(v);
                 if (s >= 0) freeSeat = static_cast<int8_t>(s);
             }
         }
-        world.BeginFadeRegroup(host->state.posX, host->state.posY, host->state.posZ, vehNet, freeSeat, nowMs);
-        Notify("Regrouping with Mission Host...");
+        world.BeginFadeRegroup(target->state.posX, target->state.posY, target->state.posZ, vehNet, freeSeat, nowMs);
+        Notify(net.IsHost() ? "Warping to teammate..." : "Regrouping with Mission Host...");
+    }
+
+    // Heal + Full Armor (All Players when Host, Self when Partner)
+    void HealAndArmor(NetClient& net) {
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (iv::DoesCharExist(me) && !iv::IsCharDead(me)) {
+            iv::SetCharHealth(me, 200);
+            uint32_t arm = 0;
+            iv::GetCharArmour(me, &arm);
+            if (arm < 100u) iv::AddArmourToChar(me, 100u - arm);
+        }
+        if (net.IsConnected() && net.IsHost()) {
+            CoopCmdPayload cmd{};
+            cmd.kind = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
+            std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:HEAL");
+            net.SendReliable(MsgType::CoopCmd, cmd);
+            Notify("Healed & armored all co-op players.");
+        } else {
+            Notify("Health & armor restored.");
+        }
+    }
+
+    // Repair & Flip Current Vehicle
+    void RepairAndFlipVehicle() {
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me) || !iv::IsCharInAnyCar(me)) {
+            Notify("Get inside a vehicle to repair it.");
+            return;
+        }
+        iv::Vehicle v = 0;
+        iv::StoreCarCharIsInNoSave(me, &v);
+        if (!iv::DoesVehicleExist(v)) return;
+        iv::FixCar(v);
+        iv::SetCarOnGroundProperly(v);
+        iv::LockCarDoors(v, 1);
+        Notify("Vehicle repaired, uprighted & unlocked.");
+    }
+
+    // Warp to active mission objective blip
+    void WarpToMissionObjective(WorldSync& world, uint32_t nowMs) {
+        if (!world.HasWorldState()) {
+            Notify("No active mission objective synced.");
+            return;
+        }
+        const auto& ws = world.GetLastWorldState();
+        if (ws.blipCount == 0) {
+            Notify("No active mission blip right now.");
+            return;
+        }
+        const SyncedBlipData* best = &ws.blips[0];
+        for (uint8_t i = 0; i < std::min<uint8_t>(ws.blipCount, MAX_SYNCED_BLIPS); ++i) {
+            if (ws.blips[i].isMission) { best = &ws.blips[i]; break; }
+        }
+        world.BeginFadeRegroup(best->x, best->y, best->z + 1.0f, 0, -2, nowMs);
+        Notify("Warping to mission objective...");
+    }
+
+    // Pull nearest vehicle right in front of local player, repaired & unlocked
+    void PullNearestMissionVehicle() {
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me)) return;
+        float lx = 0, ly = 0, lz = 0, hd = 0;
+        iv::GetCharCoordinates(me, &lx, &ly, &lz);
+        iv::GetCharHeading(me, &hd);
+
+        std::vector<iv::Vehicle> vehs;
+        iv::GetAllVehicleHandles(vehs);
+        iv::Vehicle best = 0;
+        float bestDist = 140.0f;
+        for (iv::Vehicle v : vehs) {
+            if (!iv::DoesVehicleExist(v) || iv::IsCarDead(v)) continue;
+            float vx = 0, vy = 0, vz = 0;
+            iv::GetCarCoordinates(v, &vx, &vy, &vz);
+            float d = Math::Dist3D(lx, ly, lz, vx, vy, vz);
+            if (d < bestDist) { bestDist = d; best = v; }
+        }
+        if (best == 0) {
+            Notify("No nearby vehicle found.");
+            return;
+        }
+        float rad = hd * 0.0174532925f;
+        float tx = lx - std::sin(rad) * 4.5f;
+        float ty = ly + std::cos(rad) * 4.5f;
+        iv::SetCarCoordinates(best, tx, ty, lz + 0.5f);
+        iv::SetCarHeading(best, hd);
+        iv::FixCar(best);
+        iv::SetCarOnGroundProperly(best);
+        iv::LockCarDoors(best, 1);
+        Notify("Pulled nearest vehicle to you.");
+    }
+
+    // Shift+F10 Kill Self (Retry / Skip Mission)
+    void KillSelfForRetry() {
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (iv::DoesCharExist(me) && !iv::IsCharDead(me)) {
+            iv::SetCharHealth(me, 0);
+            Notify("Triggered Mission Retry (Kill Self).");
+        }
     }
 
     // Summon All Players to local player's position
@@ -218,12 +415,14 @@ public:
             case CoopCmdKind::WingmanReady: {
                 if (net.IsHost()) return;
                 if (cmd.targetPlayerId != 0 && cmd.targetPlayerId != net.GetLocalPlayerId()) return;
-                pendingSeat_.active  = true;
-                pendingSeat_.netId   = cmd.netId;
-                pendingSeat_.x       = cmd.x;
-                pendingSeat_.y       = cmd.y;
-                pendingSeat_.z       = cmd.z;
-                pendingSeat_.startMs = nowMs;
+                pendingSeat_.active       = true;
+                pendingSeat_.netId        = cmd.netId;
+                pendingSeat_.x            = cmd.x;
+                pendingSeat_.y            = cmd.y;
+                pendingSeat_.z            = cmd.z;
+                pendingSeat_.startMs      = nowMs;
+                pendingSeat_.lastColReqMs = 0;
+                pendingSeat_.warpedNear   = false;
                 break;
             }
             case CoopCmdKind::SummonAll: {
@@ -261,6 +460,10 @@ public:
             case CoopCmdKind::NotifyToast: {
                 char msg[65] = {};
                 std::memcpy(msg, cmd.text, 64);
+                if (std::strncmp(msg, "@SYS:", 5) == 0) {
+                    world.OnSysSyncCmd(msg + 5, cmd, net.IsHost());
+                    break;
+                }
                 if (msg[0] != '\0') Notify(msg);
                 break;
             }
@@ -295,10 +498,12 @@ private:
     };
 
     struct PendingWingmanSeat {
-        bool     active  = false;
-        uint32_t netId   = 0;
+        bool     active          = false;
+        uint32_t netId           = 0;
         float    x = 0, y = 0, z = 0;
-        uint32_t startMs = 0;
+        uint32_t startMs         = 0;
+        uint32_t lastColReqMs    = 0;
+        bool     warpedNear      = false;
     };
 
     int FindFreePassengerSeat(iv::Vehicle veh) const {
@@ -420,8 +625,23 @@ private:
 
         iv::Vehicle v = world.GetLocalVehicleByNetId(pendingSeat_.netId, false);
         if (!iv::DoesVehicleExist(v)) {
-            // Request collision near Wingman spawn while vehicle streams in
-            iv::RequestCollisionAtPosn(pendingSeat_.x, pendingSeat_.y, pendingSeat_.z);
+            float lx = 0, ly = 0, lz = 0;
+            iv::GetCharCoordinates(me, &lx, &ly, &lz);
+            float d = Math::Dist3D(lx, ly, lz, pendingSeat_.x, pendingSeat_.y, pendingSeat_.z);
+            if (d > 80.0f && !pendingSeat_.warpedNear) {
+                pendingSeat_.warpedNear = true;
+                iv::RequestCollisionAtPosn(pendingSeat_.x, pendingSeat_.y, pendingSeat_.z);
+                if (iv::IsCharInAnyCar(me)) {
+                    iv::WarpCharFromCarToCoord(me, pendingSeat_.x + 2.5f, pendingSeat_.y, pendingSeat_.z + 0.5f);
+                } else {
+                    iv::SetCharCoordinates(me, pendingSeat_.x + 2.5f, pendingSeat_.y, pendingSeat_.z + 0.5f);
+                }
+                pendingSeat_.lastColReqMs = nowMs;
+            } else if (pendingSeat_.lastColReqMs == 0 || (nowMs - pendingSeat_.lastColReqMs >= 1000)) {
+                // Throttle RequestCollisionAtPosn to 1 Hz (calling it every frame tanks FPS to ~14!)
+                pendingSeat_.lastColReqMs = nowMs;
+                iv::RequestCollisionAtPosn(pendingSeat_.x, pendingSeat_.y, pendingSeat_.z);
+            }
             return;
         }
 
@@ -471,6 +691,8 @@ private:
     std::vector<PendingWingmanSpawn> pendingWingmanSpawns_;
     PendingWingmanSeat               pendingSeat_{};
     uint32_t                         lastFullVehHintMs_ = 0;
+    iv::Vehicle                      lastPassEnterVeh_  = 0;
+    uint32_t                         lastPassEnterMs_   = 0;
 };
 
 } // namespace gciv

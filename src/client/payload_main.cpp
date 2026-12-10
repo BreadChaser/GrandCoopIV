@@ -55,9 +55,10 @@ public:
             cfg_.username = ClientConfig::SanitizeUsername(hostApi_.username);
         }
 
-        // Vectored crash guard: registered once here, unregistered in Shutdown
-        // so hot-reloading never leaves a dangling VEH pointer behind.
+        // Vectored crash guard + native-table script environment sync: registered here,
+        // restored FIRST in Shutdown / DllMain(DETACH) so hot-reload never leaves dangling pointers.
         TickCrashGuard::Instance().Register();
+        ScriptEnvSync::Instance().Install();
 
         auto toastCb = [this](const std::string& msg) {
             hud_.PushToast(msg);
@@ -72,6 +73,9 @@ public:
         });
 
         initialized_ = true;
+
+        keepaliveStop_.store(false);
+        keepaliveThread_ = CreateThread(nullptr, 0, &GrandCoopIVPayload::KeepaliveThreadProc, this, 0, nullptr);
 
         if (hostApi_.autoConnectNow != 0) {
             uint8_t ep = static_cast<uint8_t>(IVHooks::Instance().GetCurrentEpisodeMemory());
@@ -92,6 +96,11 @@ public:
         // GuardedTick resets `armed` on both the normal path and after a caught
         // fault (the VEH longjmps back into it), so inTick_ is always cleared.
         TickCrashGuard::Instance().GuardedTick([this]() { TickBody(); });
+        TickCrashGuard::FaultReport fr{};
+        if (TickCrashGuard::Instance().ConsumeFaultReport(fr) && net_.IsConnected()) {
+            telem::EmitEvent(net_, 0.0f, 0.0f, 0.0f, "CRASH c=%lX ph=%s n=%X",
+                             static_cast<unsigned long>(fr.code), fr.phase, fr.lastNative);
+        }
         inTick_.store(false);
     }
 
@@ -102,7 +111,8 @@ public:
             : Math::Clamp(static_cast<float>(nowMs - lastTickMs_) * 0.001f, 0.001f, 0.1f);
         lastTickMs_ = nowMs;
 
-        // Always skip world/native work during loading screens or pause menu
+        // Always skip world/native work during loading screens, but KEEP networking & sync alive
+        // while the Pause Menu / Map is open so neither player freezes or disconnects!
         if (IVHooks::Instance().IsLoadscreenShown()) {
             return;
         }
@@ -113,11 +123,9 @@ public:
             return;
         }
 
-        if (iv::IsPauseMenuActive()) {
-            return;
-        }
+        const bool pauseMenuOpen = iv::IsPauseMenuActive();
 
-        // Poll UDP network packets
+        // Poll UDP network packets (even while paused!)
         IVHooks::Instance().SetTickPhase("net.Poll");
         net_.Poll(nowMs, [this, nowMs](const PacketHeader& hdr, const uint8_t* data, size_t len) {
             HandlePacket(hdr, data, len, nowMs);
@@ -133,15 +141,17 @@ public:
         }
         wasConnected_ = isConn;
 
-        // Tick subsystems
+        // Tick subsystems (skip HUD menu hotkeys/drawing while GTA pause menu is open)
         IVHooks::Instance().SetTickPhase("studio.Tick");
         studio_.Tick(nowMs, isConn, net_.IsHost());
         IVHooks::Instance().SetTickPhase("world.Tick");
         world_.Tick(nowMs, dt, net_, studio_, cfg_);
         IVHooks::Instance().SetTickPhase("ride.Tick");
         ride_.Tick(nowMs, net_, world_);
-        IVHooks::Instance().SetTickPhase("hud.Tick");
-        hud_.Tick(nowMs, cfg_, net_, world_, ride_, studio_);
+        if (!pauseMenuOpen) {
+            IVHooks::Instance().SetTickPhase("hud.Tick");
+            hud_.Tick(nowMs, cfg_, net_, world_, ride_, studio_);
+        }
         IVHooks::Instance().SetTickPhase("idle");
     }
 
@@ -150,8 +160,16 @@ public:
         shuttingDown_.store(true);
         GCIV_LOG("Payload: Shutting down cleanly for unload/hot-reload...");
 
-        // Remove the vectored handler BEFORE any teardown so a fault during
-        // shutdown can never longjmp into state we are about to free.
+        // Stop keepalive thread BEFORE closing socket or unloading DLL
+        keepaliveStop_.store(true);
+        if (keepaliveThread_) {
+            WaitForSingleObject(keepaliveThread_, 2000);
+            CloseHandle(keepaliveThread_);
+            keepaliveThread_ = nullptr;
+        }
+
+        // Restore hooked native-table slots and vectored handler FIRST before any teardown/unload.
+        ScriptEnvSync::Instance().Uninstall();
         TickCrashGuard::Instance().Unregister();
 
         // Send Disconnect packet & close UDP socket cleanly
@@ -219,6 +237,9 @@ private:
                 PlayerJoinPayload p{};
                 std::memcpy(&p, data, sizeof(p));
                 world_.OnPlayerJoin(p, localId);
+                if (net_.IsHost() && p.playerId != localId) {
+                    ScriptEnvSync::Instance().ReplayToPartners(net_, p.playerId);
+                }
                 break;
             }
             case MsgType::PlayerLeave: {
@@ -297,7 +318,7 @@ private:
                 if (len < sizeof(CutsceneEventPayload)) break;
                 CutsceneEventPayload ce{};
                 std::memcpy(&ce, data, sizeof(ce));
-                world_.OnCutsceneEvent(ce, isHost, cfg_, nowMs);
+                world_.OnCutsceneEvent(ce, isHost, cfg_, studio_, nowMs);
                 break;
             }
             case MsgType::CharProfileData: {
@@ -341,9 +362,20 @@ private:
         }
     }
 
+    static DWORD WINAPI KeepaliveThreadProc(LPVOID param) {
+        auto* self = static_cast<GrandCoopIVPayload*>(param);
+        while (self && !self->keepaliveStop_.load() && !self->shuttingDown_.load()) {
+            self->net_.SendKeepaliveFromThread(GetTickCount());
+            Sleep(250);
+        }
+        return 0;
+    }
+
     LoaderHostApi     hostApi_{};
     bool              initialized_        = false;
     std::atomic<bool> shuttingDown_{ false };
+    std::atomic<bool> keepaliveStop_{ false };
+    HANDLE            keepaliveThread_    = nullptr;
     std::atomic<bool> inTick_{ false };
     bool              wasConnected_       = false;
     bool              hotReloadTriggered_ = false;
@@ -390,6 +422,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
     } else if (ulReason == DLL_PROCESS_DETACH) {
         // Safety net: if the DLL is unmapped without GCIV_Shutdown, never
         // leave a dangling vectored handler pointer behind.
+        gciv::ScriptEnvSync::Instance().UninstallSilent();
         gciv::TickCrashGuard::Instance().UnregisterSilent();
     }
     return TRUE;

@@ -408,5 +408,70 @@ private:
     uint32_t cooldownUntilMs_   = 0;
 };
 
+// ---------------------------------------------------------------------------
+// VehicleDamageMask: packs 4 main burst tyres (FL, FR, RL, RR -> bits 0..3)
+// and 4 main broken/damaged doors (FL, FR, RL, RR -> bits 4..7) into the
+// existing 1-byte SyncedVehicleData::reserved slot (zero protocol change).
+// ---------------------------------------------------------------------------
+struct VehicleDamageMask {
+    static constexpr uint32_t kWheelIndices[4] = { 0u, 1u, 4u, 5u };
+
+    static uint8_t Pack(uint8_t tyreBits4, uint8_t doorBits4) {
+        return static_cast<uint8_t>((tyreBits4 & 0x0Fu) | ((doorBits4 & 0x0Fu) << 4));
+    }
+
+    static uint8_t TyreBits(uint8_t packed) {
+        return static_cast<uint8_t>(packed & 0x0Fu);
+    }
+
+    static uint8_t DoorBits(uint8_t packed) {
+        return static_cast<uint8_t>((packed >> 4) & 0x0Fu);
+    }
+
+    static bool IsTyreBurst(uint8_t packed, int idx) {
+        if (idx < 0 || idx >= 4) return false;
+        return ((packed >> idx) & 1u) != 0;
+    }
+
+    static bool IsDoorBroken(uint8_t packed, int idx) {
+        if (idx < 0 || idx >= 4) return false;
+        return ((packed >> (idx + 4)) & 1u) != 0;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// ScriptObjectSyncPolicy: decides whether a Host script-created object is a
+// real world/mission prop worth replicating to Partners (rejects origin/junk
+// coords and excessively distant ambient objects).
+// ---------------------------------------------------------------------------
+struct ScriptObjectSyncPolicy {
+    static constexpr float kMaxSyncDistMeters = 260.0f;
+    static constexpr float kMoveThresholdMeters = 0.35f;
+
+    static bool ShouldReplicateObject(uint32_t modelHash, float objX, float objY, float objZ,
+                                      float hostX, float hostY, float hostZ,
+                                      bool inMission) {
+        if (modelHash == 0u) return false;
+        // Reject origin-placed utility/HUD objects (e.g., phone handsets spawned at 0,0,0)
+        if (std::fabs(objX) < 1.0f && std::fabs(objY) < 1.0f && std::fabs(objZ) < 1.0f) {
+            return false;
+        }
+        float dx = objX - hostX;
+        float dy = objY - hostY;
+        float dz = objZ - hostZ;
+        float distSq = dx * dx + dy * dy + dz * dz;
+        float maxDist = inMission ? kMaxSyncDistMeters : 85.0f;
+        return distSq <= (maxDist * maxDist);
+    }
+
+    static bool HasMovedEnough(float oldX, float oldY, float oldZ,
+                               float newX, float newY, float newZ) {
+        float dx = newX - oldX;
+        float dy = newY - oldY;
+        float dz = newZ - oldZ;
+        return (dx * dx + dy * dy + dz * dz) >= (kMoveThresholdMeters * kMoveThresholdMeters);
+    }
+};
+
 } // namespace policy
 } // namespace gciv

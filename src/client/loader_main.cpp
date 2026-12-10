@@ -203,13 +203,10 @@ private:
             return;
         }
 
-        if (iv::IsPauseMenuActive()) {
-            inTick_.store(false);
-            return;
-        }
+        const bool pauseMenuOpen = iv::IsPauseMenuActive();
 
         // First live frame in Liberty City
-        if (!firstWorldTickDone_) {
+        if (!firstWorldTickDone_ && !pauseMenuOpen) {
             firstWorldTickDone_ = true;
             PushToast("Grand Coop IV ready - Press F9 to Connect / Update");
             if (cfg_.autoConnect) {
@@ -217,13 +214,13 @@ private:
             }
         }
 
-        // 1. Tick active payload (never while unloading/hot-swapping)
+        // 1. Tick active payload (keep running during pause menu so co-op never freezes!)
         if (pOnTick_) {
             pOnTick_();
         }
 
         // 2. Process deferred requests raised during pOnTick_()
-        if (pendingOpenMenu_) {
+        if (pendingOpenMenu_ && !pauseMenuOpen) {
             pendingOpenMenu_ = false;
             OpenMenu();
         }
@@ -241,9 +238,11 @@ private:
         IVHooks::Instance().SetTickPhase("loader.Update");
         TickUpdater(nowMs);
 
-        // 4. Handle F9 hotkey & render built-in Connect/Auto-Updater UI
-        IVHooks::Instance().SetTickPhase("loader.UI");
-        TickUI(nowMs);
+        // 4. Handle F9 hotkey & render built-in Connect/Auto-Updater UI (skip while GTA pause menu is open)
+        if (!pauseMenuOpen) {
+            IVHooks::Instance().SetTickPhase("loader.UI");
+            TickUI(nowMs);
+        }
 
         IVHooks::Instance().SetTickPhase("idle");
         inTick_.store(false);

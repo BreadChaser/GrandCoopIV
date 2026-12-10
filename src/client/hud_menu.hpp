@@ -19,10 +19,14 @@
 namespace gciv {
 
 enum class ActiveMenu : uint8_t {
-    None       = 0,
-    Connect    = 1, // F9
-    CoopMain   = 2, // F7
-    CharStudio = 3, // F6 (Partners Only)
+    None         = 0,
+    Connect      = 1, // F9
+    CoopMain     = 2, // F7 Main
+    CharStudio   = 3, // F6 (Partners Only)
+    BugReport    = 4, // F10 Live Bug Report text input
+    CoopSquad    = 5, // F7 -> Squad & Mission Tools
+    CoopRecovery = 6, // F7 -> Recovery & Tools
+    CoopSettings = 7, // F7 -> Co-op Settings
 };
 
 class HudMenu {
@@ -49,11 +53,13 @@ public:
             activeMenu_   = ActiveMenu::None;
             editingField_ = -1;
             ReleaseControlsIfNeeded();
+            ReleaseMenuCursorIfNeeded();
         }
     }
 
     void Shutdown() {
         CloseMenu();
+        ReleaseMenuCursorIfNeeded();
     }
 
     void Tick(uint32_t nowMs, ClientConfig& cfg, NetClient& net,
@@ -62,17 +68,52 @@ public:
         const EpisodeTheme& theme =
             GetEpisodeTheme(IVHooks::Instance().GetCurrentEpisodeMemory());
 
-        // Story cutscene: hide every co-op HUD element (pill, menus, toasts)
-        // and keep polling keys so nothing fires as "just pressed" when the
-        // cutscene ends.
-        if (world.IsCutsceneActive()) {
-            PollAllKeys();
-            if (activeMenu_ != ActiveMenu::None) CloseMenu();
+        // Enforce cutscene skip lock:
+        //  - Block skip whenever F10 Bug Report modal is open (so Backspace/Space/Enter never skips)
+        //  - Block skip for Partners unless Host already skipped (so only Host controls cutscene skips)
+        const bool inCutscene = world.IsCutsceneActive();
+        const bool blockSkip =
+            (activeMenu_ == ActiveMenu::BugReport) ||
+            (inCutscene && net.IsConnected() && !net.IsHost() && !world.IsPartnerWaitingToSkipCutscene());
+        ScriptEnvSync::Instance().SetCutsceneSkipBlocked(blockSkip);
+
+        // Story cutscene: hide co-op HUD elements (pill, F7/F9/F6 menus, toasts),
+        // EXCEPT keep F10 Bug Report fully usable so Tony & Partner can report cutscene issues live!
+        if (inCutscene) {
+            ReleaseMenuCursorIfNeeded();
+            if (activeMenu_ != ActiveMenu::None && activeMenu_ != ActiveMenu::BugReport) {
+                activeMenu_     = ActiveMenu::None;
+                editingField_   = -1;
+                controlsLocked_ = false;
+            }
+            if (activeMenu_ == ActiveMenu::BugReport) {
+                RenderBugReportBox(nowMs, focused, cfg, net, world, theme);
+            } else {
+                if (world.IsPartnerWaitingToSkipCutscene()) {
+                    DrawRectTL(0.30f, 0.89f, 0.40f, 0.036f, 12, 14, 18, 200);
+                    DrawRectTL(0.30f, 0.89f, 0.40f, 0.003f, theme.accent.r, theme.accent.g, theme.accent.b, 240);
+                    DrawTextLeft(0.315f, 0.897f, 0.23f, 0.32f, 245, 245, 250, 245,
+                                 "Host skipped cutscene - press Backspace to skip");
+                } else if (world.IsPartnerWaitingForHostCutscene()) {
+                    DrawRectTL(0.30f, 0.89f, 0.40f, 0.036f, 12, 14, 18, 215);
+                    DrawRectTL(0.30f, 0.89f, 0.40f, 0.003f, theme.accent.r, theme.accent.g, theme.accent.b, 240);
+                    DrawTextLeft(0.325f, 0.897f, 0.23f, 0.32f, 245, 245, 250, 245,
+                                 "Waiting for Host to finish cutscene...");
+                }
+                bool f10Just = focused && WasKeyJustPressed(VK_F10);
+                PollAllKeys();
+                if (f10Just) {
+                    OpenBugReportInput();
+                    ScriptEnvSync::Instance().SetCutsceneSkipBlocked(true);
+                    RenderBugReportBox(nowMs, focused, cfg, net, world, theme);
+                }
+            }
             return;
         }
 
         // 1. Global hotkeys (only when game window is focused and not typing in a text field)
-        if (focused && editingField_ < 0) {
+        if (focused && editingField_ < 0 && activeMenu_ != ActiveMenu::BugReport) {
+            bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
             if (WasKeyJustPressed(VK_F9)) {
 #ifdef GCIV_PAYLOAD_DLL
                 // Loader owns the F9 Connect / Auto-Updater UI; close any payload menu cleanly
@@ -81,7 +122,12 @@ public:
                 ToggleMenu(ActiveMenu::Connect);
 #endif
             } else if (WasKeyJustPressed(VK_F7)) {
-                ToggleMenu(ActiveMenu::CoopMain);
+                if (activeMenu_ == ActiveMenu::CoopMain || activeMenu_ == ActiveMenu::CoopSquad ||
+                    activeMenu_ == ActiveMenu::CoopRecovery || activeMenu_ == ActiveMenu::CoopSettings) {
+                    CloseMenu();
+                } else {
+                    OpenMenu(ActiveMenu::CoopMain);
+                }
             } else if (WasKeyJustPressed(VK_F6)) {
                 if (activeMenu_ == ActiveMenu::CharStudio) {
                     CloseMenu();
@@ -90,10 +136,22 @@ public:
                 }
             } else if (WasKeyJustPressed(VK_F8)) {
                 ride.TriggerRideAlong(net, world, nowMs);
+            } else if (WasKeyJustPressed(VK_F10)) {
+                if (shiftDown) {
+                    ride.KillSelfForRetry();
+                } else {
+                    OpenBugReportInput();
+                }
             } else if (WasKeyJustPressed(VK_F11)) {
                 ride.TeleportToHost(net, world, nowMs);
             } else if (WasKeyJustPressed(VK_F12)) {
                 ride.UnfreezePlayer();
+            } else if (activeMenu_ == ActiveMenu::None && WasKeyJustPressed('G')) {
+                // RageCoopV-style G key: enter nearest free passenger seat on foot
+                iv::Ped me = iv::GetLocalPlayerPed();
+                if (iv::DoesCharExist(me) && !iv::IsCharInAnyCar(me)) {
+                    ride.EnterNearestPassengerSeat(net, world, nowMs);
+                }
             }
         }
 
@@ -102,11 +160,19 @@ public:
             CloseMenu();
         }
 
-        // 2. Manage game control lock cleanly while a menu is open
-        if (activeMenu_ != ActiveMenu::None) {
+        // 2. Manage game control lock & menu cursor cleanly:
+        //    - BugReport / inline text edit: lock player controls so typing doesn't drive/walk.
+        //    - F7 / F6 / F9 browsing: keep driving & walking active, show mouse + lock cursor inside window!
+        const bool typingModal = (activeMenu_ == ActiveMenu::BugReport) || (editingField_ >= 0);
+        if (typingModal) {
             LockControls();
+            ReleaseMenuCursorIfNeeded();
+        } else if (activeMenu_ != ActiveMenu::None) {
+            ReleaseControlsIfNeeded();
+            EngageMenuCursor(focused);
         } else {
             ReleaseControlsIfNeeded();
+            ReleaseMenuCursorIfNeeded();
         }
 
         // 3. Draw Partner Top HUD Pill
@@ -122,11 +188,27 @@ public:
 #endif
         if (activeMenu_ == ActiveMenu::CoopMain) {
             RenderCoopMainMenu(nowMs, focused, cfg, net, world, ride, studio, theme);
+        } else if (activeMenu_ == ActiveMenu::CoopSquad) {
+            RenderCoopSquadMenu(nowMs, focused, net, world, ride, theme);
+        } else if (activeMenu_ == ActiveMenu::CoopRecovery) {
+            RenderCoopRecoveryMenu(nowMs, focused, net, world, ride, theme);
+        } else if (activeMenu_ == ActiveMenu::CoopSettings) {
+            RenderCoopSettingsMenu(focused, cfg, theme);
         } else if (activeMenu_ == ActiveMenu::CharStudio) {
             RenderCharStudioMenu(nowMs, focused, net, studio, theme);
+        } else if (activeMenu_ == ActiveMenu::BugReport) {
+            RenderBugReportBox(nowMs, focused, cfg, net, world, theme);
         }
 
-        // 5. Draw Toast Notification Queue
+        // 5. Draw visible HUD cursor over open browsing menus (visible even when D3D9/Proton hides OS cursor)
+        if (!typingModal && activeMenu_ != ActiveMenu::None && focused) {
+            float mx = -1.0f, my = -1.0f;
+            if (GetNormalizedMouse(mx, my)) {
+                DrawMenuCursor(mx, my, theme);
+            }
+        }
+
+        // 6. Draw Toast Notification Queue
         DrawToasts(nowMs, theme);
     }
 
@@ -142,6 +224,7 @@ private:
         std::string value;
         bool        accent   = false;
         bool        disabled = false;
+        std::string desc     = "";
     };
 
     bool IsGameWindowFocused() const {
@@ -205,6 +288,48 @@ private:
             iv::SetCameraControlsDisabledWithPlayerControls(false);
             controlsLocked_ = false;
         }
+    }
+
+    void EngageMenuCursor(bool focused) {
+        if (!focused) {
+            ReleaseMenuCursorIfNeeded();
+            return;
+        }
+        HWND fg = GetForegroundWindow();
+        if (fg) {
+            RECT rc{};
+            if (GetClientRect(fg, &rc)) {
+                POINT tl{ rc.left, rc.top };
+                POINT br{ rc.right, rc.bottom };
+                if (ClientToScreen(fg, &tl) && ClientToScreen(fg, &br)) {
+                    RECT clip{ tl.x, tl.y, br.x, br.y };
+                    ClipCursor(&clip);
+                    cursorClipped_ = true;
+                }
+            }
+        }
+        if (!cursorShown_) {
+            ShowCursor(TRUE);
+            cursorShown_ = true;
+        }
+    }
+
+    void ReleaseMenuCursorIfNeeded() {
+        if (cursorClipped_) {
+            ClipCursor(nullptr);
+            cursorClipped_ = false;
+        }
+        if (cursorShown_) {
+            ShowCursor(FALSE);
+            cursorShown_ = false;
+        }
+    }
+
+    void DrawMenuCursor(float mx, float my, const EpisodeTheme& theme) {
+        // Crisp 2-layer arrow/pointer marker at (mx, my)
+        DrawRectTL(mx - 0.0015f, my - 0.0025f, 0.0095f, 0.0145f, 8, 10, 14, 210);
+        DrawRectTL(mx, my, 0.0065f, 0.0095f, theme.accent.r, theme.accent.g, theme.accent.b, 255);
+        DrawRectTL(mx, my, 0.0025f, 0.0040f, 255, 255, 255, 255);
     }
 
     // --- Drawing Primitives (Top-Left Rects + Clean Native Text) ---
@@ -318,6 +443,9 @@ private:
         DrawRectTL(panelX, panelY + 0.004f, panelW, headerH - 0.004f, theme.headerBg.r, theme.headerBg.g, theme.headerBg.b, theme.headerBg.a);
 
         DrawTextLeft(panelX + 0.012f, panelY + 0.010f, 0.28f, 0.42f, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a, title);
+        char ctr[24] = {};
+        std::snprintf(ctr, sizeof(ctr), "%d / %d", selectedIdx_ + 1, count);
+        DrawTextRight(panelX + panelW - 0.012f, panelY + 0.036f, 0.17f, 0.26f, theme.accent.r, theme.accent.g, theme.accent.b, 235, ctr);
         DrawTextLeft(panelX + 0.012f, panelY + 0.036f, 0.17f, 0.26f, theme.textMuted.r, theme.textMuted.g, theme.textMuted.b, theme.textMuted.a, subtitle.c_str());
 
         // Rows
@@ -356,6 +484,17 @@ private:
         // Footer bar
         DrawRectTL(panelX, ry, panelW, footerH, theme.footerBg.r, theme.footerBg.g, theme.footerBg.b, theme.footerBg.a);
         DrawTextLeft(panelX + 0.012f, ry + 0.006f, 0.16f, 0.24f, theme.textMuted.r, theme.textMuted.g, theme.textMuted.b, theme.textMuted.a, footerHint);
+
+        // GTA V LemonUI-style description info box directly below panel
+        if (selectedIdx_ >= 0 && selectedIdx_ < count && !rows[selectedIdx_].desc.empty()) {
+            float dy = ry + footerH + 0.005f;
+            float dh = 0.030f;
+            DrawRectTL(panelX, dy, panelW, dh, theme.panelBg.r, theme.panelBg.g, theme.panelBg.b, 220);
+            DrawRectTL(panelX, dy, panelW, 0.002f, theme.accent.r, theme.accent.g, theme.accent.b, 200);
+            DrawTextLeft(panelX + 0.012f, dy + 0.007f, 0.165f, 0.25f,
+                         theme.textPrimary.r, theme.textPrimary.g, theme.textPrimary.b, 235,
+                         rows[selectedIdx_].desc.c_str());
+        }
 
         return action;
     }
@@ -442,7 +581,7 @@ private:
     }
 #endif // !GCIV_PAYLOAD_DLL
 
-    // --- F7 Grand Coop IV Main Menu ---
+    // --- F7 Grand Coop IV Main Menu (mirrors Grand Coop V structure) ---
     void RenderCoopMainMenu(uint32_t nowMs, bool focused, ClientConfig& cfg, NetClient& net,
                             WorldSync& world, PartnerRide& ride, CharStudio& studio,
                             const EpisodeTheme& theme) {
@@ -451,84 +590,87 @@ private:
 
         char sub[96] = {};
         if (conn) {
-            std::snprintf(sub, sizeof(sub), "%s | Players: %u | Veh: %u | Ping: %ums",
+            std::snprintf(sub, sizeof(sub), "%s | %u Players | %ums",
                           isHost ? "MISSION HOST" : "CO-OP PARTNER",
                           static_cast<unsigned>(world.GetRemotePlayers().size() + 1),
-                          static_cast<unsigned>(world.GetSyncedVehicleCount(isHost)),
                           static_cast<unsigned>(net.GetPingMs()));
         } else {
             std::snprintf(sub, sizeof(sub), "Offline - Press F9 to Connect");
         }
 
         std::vector<MenuRow> rows = {
-            { "Co-op Ride / Wingman",   "[F8]",                                    true,  !conn || isHost },
-            { "Partner Character Studio", isHost ? "Partners Only" : "[F6]",       false, conn && isHost },
-            { isHost ? "Pass Mission Host Role" : "Claim Mission Host Role",
-              conn ? "[ENTER]" : "Offline",                                        false, !conn },
-            { "Teleport to Host",       "[F11]",                                   false, !conn || isHost },
-            { "Summon All Players",     conn ? "[ENTER]" : "Offline",              false, !conn },
-            { "Clear Wanted Level (All Players)", conn ? "[ENTER]" : "Offline",    false, !conn },
-            { "Swap Driver / Passenger","",                                        false, false },
-            { "Unfreeze Player",        "[F12]",                                   false, false },
-            { "Clean World (Partners)", cfg.cleanWorld ? "ON" : "OFF",             false, false },
-            { "Cutscene Sync",          cfg.cutsceneSync ? "ON" : "OFF",           false, false },
-            { "Partner Top HUD",        cfg.partnerHud ? "ON" : "OFF",             false, false },
-            { "Auto-Follow Host",       cfg.autoFollowHost ? "ON" : "OFF",         false, false },
-            { "Connection Menu",        "[F9]",                                    false, false },
+            { "Co-op Ride / Wingman",   "F8",  true,  !conn || isHost,
+              "Hops into Host's free seat or spawns a synced Wingman ride." },
+            { "Enter Passenger Seat",   "G",   false, false,
+              "Walks into nearest open passenger seat without stealing driver." },
+            { isHost ? "Teleport To Partner" : "Teleport To Host", "F11", false, !conn,
+              "Warps directly to your teammate (or into their vehicle)." },
+            { "Character Studio",       isHost ? "Partners Only" : "F6", false, conn && isHost,
+              "Customize your own MP character & outfits (Partners only)." },
+            { isHost ? "Pass Host To Next Player" : "Claim Host Role (Use My Save)",
+              conn ? "" : "Offline",    false, !conn,
+              "Switch Mission Host live without reconnecting." },
+            { "Swap Driver / Passenger Seats", "", false, false,
+              "Moves driver into passenger seat so teammate can drive." },
+            { "Unfreeze Player / Car / Camera", "F12", false, false,
+              "Fixes stuck controls, locked doors, or black screens." },
+            { "Squad & Mission Tools",  ">>>", true,  false,
+              "Summon players, warp to objective, pull nearest vehicle." },
+            { "Recovery & Tools",       ">>>", true,  false,
+              "Heal, clear wanted, repair car, bug report, retry mission." },
+            { "Co-op Settings",         ">>>", true,  false,
+              "Clean world, cutscene/dialogue sync, HUD, auto-follow." },
+            { "Connection Menu",        "F9",  false, false,
+              "Server IP, port, username & live auto-updater." },
         };
 
         int act = DrawPanelAndNavigate(focused, "GRAND COOP IV", sub, rows,
-                                       "UP/DOWN: Select | LEFT/RIGHT/ENTER: Toggle | F7: Close",
+                                       "UP/DOWN: Select | ENTER: Open/Run | F7/ESC: Close",
                                        0.04f, 0.12f, 0.34f, theme);
         if (act == 2) { CloseMenu(); return; }
 
-        if (act == 10 || act == -1 || act == 1) {
-            bool toggle = (act == -1 || act == 1);
+        if (act == 10 || act == 1) {
+            bool rightOnly = (act == 1);
             switch (selectedIdx_) {
                 case 0:
-                    if (!toggle) { CloseMenu(); ride.TriggerRideAlong(net, world, nowMs); }
+                    if (!rightOnly) { CloseMenu(); ride.TriggerRideAlong(net, world, nowMs); }
                     break;
                 case 1:
-                    if (!toggle && studio.CanOpenStudio(conn, isHost)) {
+                    if (!rightOnly) { CloseMenu(); ride.EnterNearestPassengerSeat(net, world, nowMs); }
+                    break;
+                case 2:
+                    if (!rightOnly) { CloseMenu(); ride.TeleportToHost(net, world, nowMs); }
+                    break;
+                case 3:
+                    if (!rightOnly && studio.CanOpenStudio(conn, isHost)) {
                         OpenMenu(ActiveMenu::CharStudio);
                     }
                     break;
-                case 2:
-                    if (!toggle && conn) {
+                case 4:
+                    if (!rightOnly && conn) {
                         HostSwapReqPayload req{};
-                        req.mode = isHost ? 1 : 0; // 1=PASS, 0=CLAIM
+                        req.mode = isHost ? 1 : 0;
                         net.SendReliable(MsgType::HostSwapReq, req);
                         PushToast(isHost ? "Passing Mission Host role..." : "Claiming Mission Host role...");
                     }
                     break;
-                case 3:
-                    if (!toggle) { CloseMenu(); ride.TeleportToHost(net, world, nowMs); }
-                    break;
-                case 4:
-                    if (!toggle) { CloseMenu(); ride.SummonAllPlayers(net, world); }
-                    break;
                 case 5:
-                    if (!toggle && conn) {
-                        world.ClearWantedAll(net, nowMs);
-                        PushToast("Cleared wanted level for all players");
-                    }
+                    if (!rightOnly) { CloseMenu(); ride.SwapDriverPassengerSeats(net, world); }
                     break;
                 case 6:
-                    if (!toggle) { CloseMenu(); ride.SwapDriverPassengerSeats(net, world); }
+                    if (!rightOnly) { CloseMenu(); ride.UnfreezePlayer(); }
                     break;
                 case 7:
-                    if (!toggle) { CloseMenu(); ride.UnfreezePlayer(); }
+                    OpenMenu(ActiveMenu::CoopSquad);
                     break;
                 case 8:
-                    cfg.cleanWorld = !cfg.cleanWorld; cfg.Save(); break;
+                    OpenMenu(ActiveMenu::CoopRecovery);
+                    break;
                 case 9:
-                    cfg.cutsceneSync = !cfg.cutsceneSync; cfg.Save(); break;
+                    OpenMenu(ActiveMenu::CoopSettings);
+                    break;
                 case 10:
-                    cfg.partnerHud = !cfg.partnerHud; cfg.Save(); break;
-                case 11:
-                    cfg.autoFollowHost = !cfg.autoFollowHost; cfg.Save(); break;
-                case 12:
-                    if (!toggle) {
+                    if (!rightOnly) {
 #ifdef GCIV_PAYLOAD_DLL
                         CloseMenu();
                         if (openConnectMenuFn_) openConnectMenuFn_();
@@ -537,6 +679,108 @@ private:
 #endif
                     }
                     break;
+                default: break;
+            }
+        }
+        (void)cfg;
+    }
+
+    // --- F7 -> Squad & Mission Tools Submenu ---
+    void RenderCoopSquadMenu(uint32_t nowMs, bool focused, NetClient& net,
+                             WorldSync& world, PartnerRide& ride, const EpisodeTheme& theme) {
+        const bool conn = net.IsConnected();
+        std::vector<MenuRow> rows = {
+            { "Summon All Players To Me", conn ? "" : "Offline", false, !conn,
+              "Pulls all connected teammates straight to your location." },
+            { "Warp To Mission Objective", "", false, false,
+              "Teleports you to the active mission objective blip." },
+            { "Pull Nearest Vehicle",     "", false, false,
+              "Brings the closest vehicle in front of you, repaired & unlocked." },
+            { "<<< Back to Main Menu",    "ESC", true, false, "" },
+        };
+
+        int act = DrawPanelAndNavigate(focused, "SQUAD & MISSION TOOLS", "Grand Coop IV", rows,
+                                       "ENTER: Run | BACKSPACE/ESC: Back",
+                                       0.04f, 0.12f, 0.34f, theme);
+        if (act == 2 || act == -1) { OpenMenu(ActiveMenu::CoopMain); return; }
+        if (act == 10) {
+            switch (selectedIdx_) {
+                case 0: CloseMenu(); ride.SummonAllPlayers(net, world); break;
+                case 1: CloseMenu(); ride.WarpToMissionObjective(world, nowMs); break;
+                case 2: CloseMenu(); ride.PullNearestMissionVehicle(); break;
+                case 3: OpenMenu(ActiveMenu::CoopMain); break;
+                default: break;
+            }
+        }
+    }
+
+    // --- F7 -> Recovery & Tools Submenu ---
+    void RenderCoopRecoveryMenu(uint32_t nowMs, bool focused, NetClient& net,
+                                WorldSync& world, PartnerRide& ride, const EpisodeTheme& theme) {
+        const bool conn   = net.IsConnected();
+        const bool isHost = net.IsHost();
+        std::vector<MenuRow> rows = {
+            { isHost ? "Heal + Full Armor (All Players)" : "Heal + Full Armor (Self)", "", false, false,
+              "Restores 100% health and full armor." },
+            { isHost ? "Clear Wanted Level (All Players)" : "Clear Wanted Level (Self)", "", false, !conn,
+              "Removes police stars for everyone in the session." },
+            { "Repair & Flip Current Vehicle", "", false, false,
+              "Fixes engine/body damage, uprights car, and unlocks doors." },
+            { "Send Bug Report",          "F10", false, false,
+              "Type what went wrong and send live sync telemetry." },
+            { "Kill Self (Retry Mission)","Shift+F10", false, false,
+              "Triggers Mission Failed so you can quickly retry a stuck stage." },
+            { "<<< Back to Main Menu",    "ESC", true, false, "" },
+        };
+
+        int act = DrawPanelAndNavigate(focused, "RECOVERY & TOOLS", "Grand Coop IV", rows,
+                                       "ENTER: Run | BACKSPACE/ESC: Back",
+                                       0.04f, 0.12f, 0.34f, theme);
+        if (act == 2 || act == -1) { OpenMenu(ActiveMenu::CoopMain); return; }
+        if (act == 10) {
+            switch (selectedIdx_) {
+                case 0: CloseMenu(); ride.HealAndArmor(net); break;
+                case 1:
+                    if (conn) {
+                        CloseMenu();
+                        world.ClearWantedAll(net, nowMs);
+                        PushToast("Cleared wanted level for all players");
+                    }
+                    break;
+                case 2: CloseMenu(); ride.RepairAndFlipVehicle(); break;
+                case 3: OpenBugReportInput(); break;
+                case 4: CloseMenu(); ride.KillSelfForRetry(); break;
+                case 5: OpenMenu(ActiveMenu::CoopMain); break;
+                default: break;
+            }
+        }
+    }
+
+    // --- F7 -> Co-op Settings Submenu ---
+    void RenderCoopSettingsMenu(bool focused, ClientConfig& cfg, const EpisodeTheme& theme) {
+        std::vector<MenuRow> rows = {
+            { "Clean World (Partners)",   cfg.cleanWorld ? "ON" : "OFF",     false, false,
+              "Suppresses duplicate local traffic/peds on Partner near Host." },
+            { "Dialogue & Cutscene Sync", cfg.cutsceneSync ? "ON" : "OFF",   false, false,
+              "Replays Host story cutscenes & scripted dialogue on Partner." },
+            { "Co-op Top HUD Pill",       cfg.partnerHud ? "ON" : "OFF",     false, false,
+              "Shows compact co-op status & Host health bar at top of screen." },
+            { "Auto-Follow Host",         cfg.autoFollowHost ? "ON" : "OFF", false, false,
+              "Auto-regroups Partner when Host warps far away." },
+            { "<<< Back to Main Menu",    "ESC", true, false, "" },
+        };
+
+        int act = DrawPanelAndNavigate(focused, "CO-OP SETTINGS", "Grand Coop IV", rows,
+                                       "LEFT/RIGHT/ENTER: Toggle | BACKSPACE/ESC: Back",
+                                       0.04f, 0.12f, 0.34f, theme);
+        if (act == 2) { OpenMenu(ActiveMenu::CoopMain); return; }
+        if (act == 10 || act == -1 || act == 1) {
+            switch (selectedIdx_) {
+                case 0: cfg.cleanWorld     = !cfg.cleanWorld;     cfg.Save(); break;
+                case 1: cfg.cutsceneSync   = !cfg.cutsceneSync;   cfg.Save(); break;
+                case 2: cfg.partnerHud     = !cfg.partnerHud;     cfg.Save(); break;
+                case 3: cfg.autoFollowHost = !cfg.autoFollowHost; cfg.Save(); break;
+                case 4: if (act == 10 || act == -1) OpenMenu(ActiveMenu::CoopMain); break;
                 default: break;
             }
         }
@@ -685,7 +929,7 @@ private:
         std::snprintf(mid, sizeof(mid), "%s  |  %ums", hint.c_str(), static_cast<unsigned>(net.GetPingMs()));
         DrawTextLeft(barX + barW + 0.012f, pillY + 0.007f, 0.17f, 0.27f, theme.textPrimary.r, theme.textPrimary.g, theme.textPrimary.b, theme.textPrimary.a, mid);
 
-        DrawTextRight(pillX + pillW - 0.010f, pillY + 0.007f, 0.17f, 0.27f, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a, "[F8] Ride");
+        DrawTextRight(pillX + pillW - 0.010f, pillY + 0.007f, 0.17f, 0.27f, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a, "[G] Seat | [F8] Ride");
     }
 
     // --- Toast Notification Stack ---
@@ -784,15 +1028,101 @@ private:
     }
 #endif // !GCIV_PAYLOAD_DLL
 
+    void OpenBugReportInput() {
+        activeMenu_   = ActiveMenu::BugReport;
+        editingField_ = -1;
+        bugNoteBuf_.clear();
+        PollAllKeys();
+    }
+
+    void RenderBugReportBox(uint32_t nowMs, bool focused, ClientConfig& cfg,
+                            NetClient& net, WorldSync& world, const EpisodeTheme& theme) {
+        if (focused) {
+            if (WasKeyJustPressed(VK_ESCAPE) || WasKeyJustPressed(VK_F10)) {
+                CloseMenu();
+                return;
+            }
+            if (WasKeyJustPressed(VK_RETURN)) {
+                std::string note = bugNoteBuf_;
+                CloseMenu();
+                world.DumpBugReport(net, cfg, nowMs, note);
+                return;
+            }
+            if (WasKeyJustPressed(VK_BACK)) {
+                if (!bugNoteBuf_.empty()) bugNoteBuf_.pop_back();
+            } else {
+                bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                constexpr size_t kMaxNote = 160;
+                for (int c = 'A'; c <= 'Z'; ++c) {
+                    if (WasKeyJustPressed(c) && bugNoteBuf_.size() < kMaxNote) {
+                        bugNoteBuf_.push_back(static_cast<char>(shift ? c : (c + 32)));
+                    }
+                }
+                static constexpr char kShiftDigits[10] = { ')', '!', '@', '#', '$', '%', '^', '&', '*', '(' };
+                for (int d = 0; d <= 9; ++d) {
+                    if (WasKeyJustPressed('0' + d) && bugNoteBuf_.size() < kMaxNote) {
+                        bugNoteBuf_.push_back(shift ? kShiftDigits[d] : static_cast<char>('0' + d));
+                    } else if (WasKeyJustPressed(VK_NUMPAD0 + d) && bugNoteBuf_.size() < kMaxNote) {
+                        bugNoteBuf_.push_back(static_cast<char>('0' + d));
+                    }
+                }
+                if (WasKeyJustPressed(VK_SPACE) && bugNoteBuf_.size() < kMaxNote) bugNoteBuf_.push_back(' ');
+                if ((WasKeyJustPressed(VK_OEM_PERIOD) || WasKeyJustPressed(VK_DECIMAL)) && bugNoteBuf_.size() < kMaxNote)
+                    bugNoteBuf_.push_back(shift ? '>' : '.');
+                if (WasKeyJustPressed(VK_OEM_COMMA) && bugNoteBuf_.size() < kMaxNote)
+                    bugNoteBuf_.push_back(shift ? '<' : ',');
+                if (WasKeyJustPressed(VK_OEM_MINUS) && bugNoteBuf_.size() < kMaxNote)
+                    bugNoteBuf_.push_back(shift ? '_' : '-');
+                if (WasKeyJustPressed(VK_OEM_2) && bugNoteBuf_.size() < kMaxNote)
+                    bugNoteBuf_.push_back(shift ? '?' : '/');
+                if (WasKeyJustPressed(VK_OEM_1) && bugNoteBuf_.size() < kMaxNote)
+                    bugNoteBuf_.push_back(shift ? ':' : ';');
+                if (WasKeyJustPressed(VK_OEM_7) && bugNoteBuf_.size() < kMaxNote)
+                    bugNoteBuf_.push_back(shift ? '"' : '\'');
+            }
+        }
+
+        const float boxW = 0.56f;
+        const float boxX = 0.5f - boxW * 0.5f;
+        const float boxY = 0.34f;
+        const float boxH = 0.145f;
+        DrawRectTL(boxX, boxY, boxW, boxH, theme.panelBg.r, theme.panelBg.g, theme.panelBg.b, 245);
+        DrawRectTL(boxX, boxY, boxW, 0.004f, theme.accent.r, theme.accent.g, theme.accent.b, 255);
+        DrawRectTL(boxX, boxY + 0.004f, boxW, 0.036f, theme.headerBg.r, theme.headerBg.g, theme.headerBg.b, 250);
+        DrawTextLeft(boxX + 0.012f, boxY + 0.010f, 0.24f, 0.36f,
+                     theme.accent.r, theme.accent.g, theme.accent.b, 255, "GRAND COOP IV - BUG REPORT [F10]");
+
+        // Input box
+        DrawRectTL(boxX + 0.012f, boxY + 0.048f, boxW - 0.024f, 0.058f, 16, 20, 28, 250);
+        std::string disp = bugNoteBuf_.empty() ? "Type what went wrong..." : (bugNoteBuf_ + "_");
+        uint8_t tr = bugNoteBuf_.empty() ? theme.textMuted.r : theme.textPrimary.r;
+        uint8_t tg = bugNoteBuf_.empty() ? theme.textMuted.g : theme.textPrimary.g;
+        uint8_t tb = bugNoteBuf_.empty() ? theme.textMuted.b : theme.textPrimary.b;
+        std::string line1 = disp.substr(0, 74);
+        std::string line2 = (disp.size() > 74) ? disp.substr(74, 74) : "";
+        DrawTextLeft(boxX + 0.018f, boxY + 0.054f, 0.20f, 0.30f, tr, tg, tb, 255, line1.c_str());
+        if (!line2.empty()) {
+            DrawTextLeft(boxX + 0.018f, boxY + 0.078f, 0.20f, 0.30f, tr, tg, tb, 255, line2.c_str());
+        }
+
+        DrawRectTL(boxX, boxY + boxH - 0.028f, boxW, 0.028f, theme.footerBg.r, theme.footerBg.g, theme.footerBg.b, 250);
+        DrawTextLeft(boxX + 0.012f, boxY + boxH - 0.023f, 0.17f, 0.25f,
+                     theme.textMuted.r, theme.textMuted.g, theme.textMuted.b, 255,
+                     "ENTER: Send report + live snapshot  |  ESC / F10: Cancel");
+    }
+
     ActiveMenu            activeMenu_     = ActiveMenu::None;
     int                   selectedIdx_    = 0;
     bool                  controlsLocked_ = false;
+    bool                  cursorClipped_  = false;
+    bool                  cursorShown_    = false;
     bool                  prevKeyDown_[256]{};
     float                 lastMouseX_     = -1.0f;
     float                 lastMouseY_     = -1.0f;
 
     int                   editingField_   = -1;
     std::string           editBuf_;
+    std::string           bugNoteBuf_;
 
     int                   selectedPreset_ = 0;
     int                   selectedComp_   = 0;
