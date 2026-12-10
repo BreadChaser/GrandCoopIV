@@ -25,6 +25,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <string>
@@ -150,6 +151,12 @@ public:
 
     void sendDisconnect() {
         sendUnreliable(gciv::MsgType::Disconnect, nullptr, 0);
+    }
+
+    // Raw datagram pass-through used only by the --fuzz suite to inject
+    // deliberately malformed traffic that the normal builders would reject.
+    void sendRawBytes(const uint8_t* data, size_t len) {
+        sendRaw(data, len);
     }
 
     void sendPing() {
@@ -1428,12 +1435,197 @@ int runInteractive(const std::string& ip, uint16_t port, const std::string& user
     return 0;
 }
 
+// --- Fuzz suite: blast 150 malformed datagrams at a server, then prove it is
+// still alive by completing a fresh Connect (Hello/Welcome) + Ping/Pong.
+int runFuzzSuite(uint16_t port) {
+    std::printf("=== Grand Coop IV Malformed-Packet Fuzz Suite (127.0.0.1:%u) ===\n",
+                static_cast<unsigned>(port));
+
+    UdpPeer fuzz("FuzzHost", false);
+    if (!fuzz.open("127.0.0.1", port)) {
+        std::fprintf(stderr, "Failed to open fuzz socket.\n");
+        return 1;
+    }
+
+    fuzz.sendHello();
+    if (!waitFor({&fuzz}, [&]() { return fuzz.isWelcomed(); }, 2500)) {
+        std::fprintf(stderr, "Fuzz host never received Welcome.\n");
+        fuzz.closeSock();
+        return 1;
+    }
+
+    uint32_t rng = 0x9E3779B9u;
+    auto nextRand = [&]() {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return rng;
+    };
+
+    std::vector<uint8_t> pkt;
+    auto beginHeader = [&](uint32_t magic, uint16_t version, uint8_t type, uint32_t seq,
+                           size_t payloadBytes) {
+        pkt.assign(sizeof(gciv::PacketHeader) + payloadBytes, 0);
+        gciv::PacketHeader hdr{};
+        hdr.magic     = magic;
+        hdr.version   = version;
+        hdr.type      = type;
+        hdr.flags     = 0;
+        hdr.seq       = seq;
+        hdr.senderId  = fuzz.playerId();
+        std::memcpy(pkt.data(), &hdr, sizeof(hdr));
+        return pkt.data() + sizeof(gciv::PacketHeader);
+    };
+
+    const uint32_t seqBase = 100000;
+    for (uint32_t i = 0; i < 150; ++i) {
+        const uint32_t cat = i % 13u;
+        switch (cat) {
+            case 0: // Empty datagram
+                fuzz.sendRawBytes(nullptr, 0);
+                break;
+            case 1: { // Truncated header
+                uint8_t shortBuf[8] = { 0x56, 0x49, 0x43, 0x47, 0x01, 0x00, 0x15, 0x00 };
+                fuzz.sendRawBytes(shortBuf, sizeof(shortBuf));
+                break;
+            }
+            case 2: // Bad magic
+                beginHeader(0xDEADBEEFu, gciv::PROTO_VERSION, 22, seqBase + i, 8);
+                fuzz.sendRawBytes(pkt.data(), pkt.size());
+                break;
+            case 3: // Bad version
+                beginHeader(gciv::PROTO_MAGIC, 0xFFFFu, 22, seqBase + i, 8);
+                fuzz.sendRawBytes(pkt.data(), pkt.size());
+                break;
+            case 4: // Unknown MsgType
+                beginHeader(gciv::PROTO_MAGIC, gciv::PROTO_VERSION, 200, seqBase + i, 16);
+                fuzz.sendRawBytes(pkt.data(), pkt.size());
+                break;
+            case 5: { // Oversized VehicleBatch count
+                uint8_t* p = beginHeader(gciv::PROTO_MAGIC, gciv::PROTO_VERSION, 22,
+                                         seqBase + i, sizeof(gciv::VehicleBatchPayload));
+                gciv::VehicleBatchPayload vb{};
+                vb.count = 0xFF;
+                std::memcpy(p, &vb, sizeof(vb));
+                fuzz.sendRawBytes(pkt.data(), pkt.size());
+                break;
+            }
+            case 6: { // Oversized PedBatch count
+                uint8_t* p = beginHeader(gciv::PROTO_MAGIC, gciv::PROTO_VERSION, 23,
+                                         seqBase + i, sizeof(gciv::PedBatchPayload));
+                gciv::PedBatchPayload pb{};
+                pb.count = 0xFF;
+                std::memcpy(p, &pb, sizeof(pb));
+                fuzz.sendRawBytes(pkt.data(), pkt.size());
+                break;
+            }
+            case 7: { // Oversized WorldState blip count
+                uint8_t* p = beginHeader(gciv::PROTO_MAGIC, gciv::PROTO_VERSION, 21,
+                                         seqBase + i, sizeof(gciv::WorldStatePayload));
+                gciv::WorldStatePayload ws{};
+                ws.blipCount = 0xFF;
+                std::memcpy(p, &ws, sizeof(ws));
+                fuzz.sendRawBytes(pkt.data(), pkt.size());
+                break;
+            }
+            case 8: { // CutsceneEvent with non-printable name
+                uint8_t* p = beginHeader(gciv::PROTO_MAGIC, gciv::PROTO_VERSION, 33,
+                                         seqBase + i, sizeof(gciv::CutsceneEventPayload));
+                gciv::CutsceneEventPayload ce{};
+                ce.active = 1;
+                std::memset(ce.cutsceneName, 0x01, sizeof(ce.cutsceneName));
+                std::memcpy(p, &ce, sizeof(ce));
+                fuzz.sendRawBytes(pkt.data(), pkt.size());
+                break;
+            }
+            case 9: { // PlayerState with NaN coordinates
+                uint8_t* p = beginHeader(gciv::PROTO_MAGIC, gciv::PROTO_VERSION, 20,
+                                         seqBase + i, sizeof(gciv::PlayerStatePayload));
+                gciv::PlayerStatePayload ps{};
+                ps.playerId = fuzz.playerId();
+                const float nan = std::numeric_limits<float>::quiet_NaN();
+                ps.posX = nan; ps.posY = nan; ps.posZ = nan;
+                std::memcpy(p, &ps, sizeof(ps));
+                fuzz.sendRawBytes(pkt.data(), pkt.size());
+                break;
+            }
+            case 10: { // Random garbage above a valid header
+                uint8_t* p = beginHeader(gciv::PROTO_MAGIC, gciv::PROTO_VERSION, 50,
+                                         seqBase + i, 64);
+                for (size_t b = 0; b < 64; ++b) p[b] = static_cast<uint8_t>(nextRand());
+                fuzz.sendRawBytes(pkt.data(), pkt.size());
+                break;
+            }
+            case 11: { // payloadSize sentinel 0xFFFF
+                uint8_t* p = beginHeader(gciv::PROTO_MAGIC, gciv::PROTO_VERSION, 22,
+                                         seqBase + i, 8);
+                p[0] = 0xFF; p[1] = 0xFF; p[2] = 0xFF; p[3] = 0xFF;
+                p[4] = 0xFF; p[5] = 0xFF; p[6] = 0xFF; p[7] = 0xFF;
+                fuzz.sendRawBytes(pkt.data(), pkt.size());
+                break;
+            }
+            default: { // CoopCmd with an unterminated text buffer
+                uint8_t* p = beginHeader(gciv::PROTO_MAGIC, gciv::PROTO_VERSION, 32,
+                                         seqBase + i, sizeof(gciv::CoopCmdPayload));
+                gciv::CoopCmdPayload cmd{};
+                cmd.kind = static_cast<uint8_t>(gciv::CoopCmdKind::NotifyToast);
+                std::memset(cmd.text, 'A', sizeof(cmd.text));
+                std::memcpy(p, &cmd, sizeof(cmd));
+                fuzz.sendRawBytes(pkt.data(), pkt.size());
+                break;
+            }
+        }
+    }
+    fuzz.poll();
+    fuzz.tick(nowMs());
+
+    int passed = 0;
+    const int total = 2;
+    auto report = [&](int num, const char* name, bool ok) {
+        if (ok) { ++passed; std::printf("[PASS] %d/%d %s\n", num, total, name); }
+        else     { std::printf("[FAIL] %d/%d %s\n", num, total, name); }
+        std::fflush(stdout);
+    };
+
+    // Server survived the blast: a fresh client can still Connect (Welcome).
+    UdpPeer probe("FuzzProbe", false);
+    bool probeUp = probe.open("127.0.0.1", port);
+    bool welcomed = false;
+    if (probeUp) {
+        probe.sendHello();
+        welcomed = waitFor({&probe}, [&]() { return probe.isWelcomed(); }, 3000);
+    }
+    report(1, "Server responsive after fuzz blast (Hello -> Welcome)", welcomed);
+
+    // And it still relays a valid Ping -> Pong.
+    bool pong = false;
+    if (welcomed) {
+        probe.clearInbox();
+        probe.sendPing();
+        pong = waitFor({&probe}, [&]() {
+            return hasPacket<gciv::PingPayload>(
+                probe, gciv::MsgType::Pong,
+                [](const gciv::PacketHeader&, const gciv::PingPayload&) { return true; });
+        }, 2000);
+    }
+    report(2, "Valid Ping -> Pong after fuzz blast", pong);
+
+    probe.sendDisconnect();
+    probe.closeSock();
+    fuzz.sendDisconnect();
+    fuzz.closeSock();
+
+    std::printf("=== Fuzz Result: %d/%d PASS ===\n", passed, total);
+    return (passed == total) ? 0 : 1;
+}
+
 void printUsage(const char* argv0) {
     std::fprintf(stderr,
                  "Usage:\n"
                  "  %s --auto-suite <port> [payloadFilePath | --payload-file <path>]\n"
+                 "  %s --fuzz <port>\n"
                  "  %s --interactive <ip> <port> <username>\n",
-                 argv0, argv0);
+                 argv0, argv0, argv0);
 }
 
 } // namespace
@@ -1456,6 +1648,15 @@ int main(int argc, char** argv) {
             }
         }
         return runAutoSuite(static_cast<uint16_t>(port), payloadFile);
+    }
+
+    if (argc >= 3 && std::string(argv[1]) == "--fuzz") {
+        long port = std::strtol(argv[2], nullptr, 10);
+        if (port < 1 || port > 65535) {
+            std::fprintf(stderr, "Invalid port: %s\n", argv[2]);
+            return 1;
+        }
+        return runFuzzSuite(static_cast<uint16_t>(port));
     }
 
     if (argc >= 5 && std::string(argv[1]) == "--interactive") {

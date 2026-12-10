@@ -23,8 +23,12 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `iv_natives.hpp` — typed native wrappers (`iv::` namespace) and model hashes.
   - `crash_guard.hpp` — Windows VEH + atomic tick-thread `jmp_buf` crash guard (no `emutls`).
   - `ui_theme.hpp` — per-episode UI color tokens (`EpisodeTheme`, `GetEpisodeTheme`).
-  - `world_sync.hpp` / `world_sync_ext.hpp` — remote players, synced vehicles/peds,
-    blips, wanted sync, explosions/radio, floating nametags.
+  - `world_sync.hpp` / `world_sync_ext.hpp` — synced vehicles/peds,
+    wanted sync, explosions/radio, open-door sync, vehicle/ped batch relay.
+  - `remote_player_sync.hpp` — remote player spawning, pose interpolation,
+    smooth car enter/exit, jump/climb animations, collision relax & floating nametags.
+  - `world_env_helpers.hpp` — shared math helpers, mission blip diffing, smooth fade
+    regroup controller, and clean-world ambient pruning.
   - `combat_coop_helper.hpp` — `CombatCoopHelper`: Host +0.8x mission enemy
     reinforcement scaling and Partner death-guard auto-revive, wired into
     `WorldSync` through small hooks (zero circular include).
@@ -58,7 +62,7 @@ nice -n 19 bash ./build.sh
 Builds Linux server, Windows server, both test binaries, the ASI and the payload DLL
 with `g++` / `i686-w64-mingw32-g++` (`-std=c++17 -Wall -Wextra`), runs
 `dist/tests/test_sync_policies` (exit code gates the build), then packages
-`dist/GrandCoopIV-v1_0_5.zip`. Pass `GCIV_DEV_TELEMETRY=1` for playtest deep telemetry.
+`dist/GrandCoopIV-v1_0_6.zip`. Pass `GCIV_DEV_TELEMETRY=1` for playtest deep telemetry.
 Zero warnings is a hard requirement on every target.
 
 ## Hot-reload architecture
