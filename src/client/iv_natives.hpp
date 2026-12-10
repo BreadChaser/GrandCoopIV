@@ -471,6 +471,15 @@ inline void SetEngineHealth(Vehicle veh, float health) {
 inline void ExplodeCar(Vehicle veh, bool unknownTrue = true, bool unknownFalse = false) {
     Call<void>(0x505518A2u, veh, unknownTrue, unknownFalse);
 }
+inline bool IsCarOnFire(Vehicle veh) {
+    return Call<bool>(0x189A2BB1u, veh);
+}
+inline uint32_t StartCarFire(Vehicle veh) {
+    return Call<uint32_t>(0x3D703ED7u, veh);
+}
+inline void ExtinguishCarFire(Vehicle veh) {
+    Call<void>(0x63A40F58u, veh);
+}
 inline void FixCar(Vehicle veh) {
     Call<void>(0x3D562F78u, veh);
 }

@@ -193,7 +193,7 @@ public:
             if (!iv::IsExplosionInSphere(type, px, py, pz, 35.0f)) continue;
             float ex = px, ey = py, ez = pz;
             LocateExplosionInSphere(type, px, py, pz, 35.0f, ex, ey, ez);
-            if (guard_.IsDuplicate(ex, ey, ez, nowMs)) break;
+            if (guard_.IsDuplicate(ex, ey, ez, nowMs, 5.5f, 2600u)) break;
             guard_.Record(ex, ey, ez, nowMs);
 
             CoopCmdPayload cmd{};
@@ -208,10 +208,14 @@ public:
         }
     }
 
+    void SuppressAt(float x, float y, float z, uint32_t nowMs) {
+        guard_.Record(x, y, z, nowMs);
+    }
+
     void ApplyRemoteExplosion(uint32_t senderId, float x, float y, float z,
                               uint8_t explosionType, uint32_t nowMs) {
         (void)senderId;
-        if (guard_.IsDuplicate(x, y, z, nowMs)) return;
+        if (guard_.IsDuplicate(x, y, z, nowMs, 5.5f, 2600u)) return;
         guard_.Record(x, y, z, nowMs);
         iv::AddExplosion(x, y, z, static_cast<int32_t>(explosionType), 1.0f,
                          true, false, 1.0f);

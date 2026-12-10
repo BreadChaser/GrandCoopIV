@@ -46,7 +46,7 @@ nice -n 19 bash ./build.sh
 Builds Linux server, Windows server, both test binaries, the ASI and the payload DLL
 with `g++` / `i686-w64-mingw32-g++` (`-std=c++17 -Wall -Wextra`), runs
 `dist/tests/test_sync_policies` (exit code gates the build), then packages
-`dist/GrandCoopIV-v1_0_2.zip`. Pass `GCIV_DEV_TELEMETRY=1` for playtest deep telemetry.
+`dist/GrandCoopIV-v1_0_3.zip`. Pass `GCIV_DEV_TELEMETRY=1` for playtest deep telemetry.
 Zero warnings is a hard requirement on every target.
 
 ## Hot-reload architecture
