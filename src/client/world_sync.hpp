@@ -115,6 +115,7 @@ struct RemotePlayer {
     uint32_t           lastTaskMs = 0;
     ext::PlayerPoseRing poses;
     bool               lastCollisionRelaxed = false;
+    bool               lastJumping = false;
 };
 
 struct SyncedVehicleEntry {
@@ -167,6 +168,7 @@ public:
         hostVehHandleToNet_.clear();
         hostVehNetToHandle_.clear();
         hostVehOwners_.clear();
+        hostVehKinPrev_.clear();
         hostWingmanNets_.clear();
         hostPedHandleToNet_.clear();
         hostPedNetToHandle_.clear();
@@ -1147,6 +1149,7 @@ private:
                 rp.appliedProfileVer = 0;
                 rp.lastWeapon        = 0;
                 rp.lastCollisionRelaxed = false;
+                rp.lastJumping       = false;
 
                 iv::Blip b = 0;
                 iv::AddBlipForChar(ped, &b);
@@ -1222,6 +1225,13 @@ private:
                 float speed = std::sqrt(rp.state.velX * rp.state.velX + rp.state.velY * rp.state.velY);
                 bool combatStance = (rp.state.flags & (PF_SHOOTING | PF_AIMING | PF_MELEE)) != 0;
                 bool inAir = (rp.state.flags & PF_JUMPING) != 0;
+
+                // Rising-edge jump trigger: replay the remote ped's takeoff once so its
+                // animation matches the Host without spamming TaskJump every frame.
+                if (inAir && !rp.lastJumping && !combatStance) {
+                    iv::TaskJump(rp.ped, false);
+                }
+                rp.lastJumping = inAir;
 
                 if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
                                                cz - target.posZ, rp.poses.teleportSnapDist)) {
@@ -1505,6 +1515,7 @@ private:
                 hostVehNetToHandle_.erase(it->second);
                 hostVehOwners_.erase(it->second);
                 hostWingmanNets_.erase(it->second);
+                hostVehKinPrev_.erase(it->first);
                 it = hostVehHandleToNet_.erase(it);
             } else {
                 ++it;
@@ -1586,7 +1597,7 @@ private:
                 }
 
                 SyncedVehicleData& dst = batch.vehicles[outCount++];
-                PackVehicleData(c.veh, netId, owner, c.isMission, c.isWingman, isNight, dst);
+                PackVehicleData(c.veh, netId, owner, c.isMission, c.isWingman, isNight, nowMs, dst);
             }
 
             batch.count = outCount;
@@ -1605,7 +1616,8 @@ private:
     }
 
     void PackVehicleData(iv::Vehicle v, uint32_t netId, uint32_t ownerId,
-                         bool isMission, bool isWingman, bool isNight, SyncedVehicleData& dst) {
+                         bool isMission, bool isWingman, bool isNight, uint32_t nowMs,
+                         SyncedVehicleData& dst) {
         std::memset(&dst, 0, sizeof(dst));
         dst.netId         = netId;
         dst.ownerPlayerId = ownerId;
@@ -1617,6 +1629,23 @@ private:
         dst.velX = vel.x;
         dst.velY = vel.y;
         dst.velZ = vel.z;
+
+        // Cosmetic steering/brake cues derived from motion history (zero wire change).
+        float curHeading = 0.0f;
+        iv::GetCarHeading(v, &curHeading);
+        float speedMps = std::sqrt(vel.x * vel.x + vel.y * vel.y);
+        HostVehKinPrev& prev = hostVehKinPrev_[v];
+        float dtSec = (prev.lastMs != 0)
+                        ? static_cast<float>(static_cast<int32_t>(nowMs - prev.lastMs)) * 0.001f
+                        : 0.0f;
+        float yawRate = 0.0f;
+        if (dtSec > 0.01f) {
+            float dh = curHeading - prev.lastHeading;
+            while (dh > 180.0f) dh -= 360.0f;
+            while (dh < -180.0f) dh += 360.0f;
+            yawRate = dh / dtSec;
+        }
+        dst.steerAngle = policy::VehicleVisualPolicy::EstimateSteerBias(yawRate, speedMps);
 
         iv::GetVehicleQuaternion(v, &dst.qx, &dst.qy, &dst.qz, &dst.qw);
         Math::QuatNormalize(dst.qx, dst.qy, dst.qz, dst.qw);
@@ -1663,7 +1692,14 @@ private:
         if (isWingman) flags |= VF_WINGMAN_CAR;
         if (iv::IsCarDead(v)) flags |= VF_DEAD;
         if (iv::IsCarOnFire(v)) flags |= VF_ON_FIRE;
+        if (policy::VehicleVisualPolicy::ShouldShowBrakeLights(prev.lastSpeed, speedMps, dtSec, hasDriver)) {
+            flags |= VF_BRAKELIGHTS;
+        }
         dst.flags = flags;
+
+        prev.lastHeading = curHeading;
+        prev.lastSpeed   = speedMps;
+        prev.lastMs      = nowMs;
     }
 
     void SendHostPedBatch(uint32_t nowMs, iv::Ped localPed, NetClient& net) {
@@ -2214,6 +2250,9 @@ private:
                 Math::QuatSlerp(cqx, cqy, cqz, cqw, tqx, tqy, tqz, tqw, aRot, nqx, nqy, nqz, nqw);
                 iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
                 iv::SetCarForwardSpeed(e.handle, Math::Clamp(horizSpeed, 0.0f, 55.0f));
+                if (horizSpeed > 0.5f) {
+                    iv::SetVehicleSteerBias(e.handle, Math::Clamp(e.data.steerAngle, -0.55f, 0.55f));
+                }
             }
 
             // Steady lights, engine, siren, colors (only update on change / gentle refresh so zero flicker)
@@ -2338,7 +2377,7 @@ private:
         batch.timestampMs    = nowMs;
         batch.count          = 1;
         batch.isFullSnapshot = 0;
-        PackVehicleData(v, netId, net.GetLocalPlayerId(), false, true, isNight, batch.vehicles[0]);
+        PackVehicleData(v, netId, net.GetLocalPlayerId(), false, true, isNight, nowMs, batch.vehicles[0]);
         net.SendUnreliable(MsgType::VehicleBatch, batch);
     }
 
@@ -2818,6 +2857,12 @@ private:
         lastSyncedBlipCount_ = 0;
     }
 
+    struct HostVehKinPrev {
+        float    lastHeading = 0.0f;
+        float    lastSpeed   = 0.0f;
+        uint32_t lastMs      = 0;
+    };
+
     struct FadeRegroupState {
         bool     active        = false;
         int      stage         = 0;
@@ -2841,6 +2886,7 @@ private:
     std::unordered_map<iv::Vehicle, uint32_t> hostVehHandleToNet_;
     std::unordered_map<uint32_t, iv::Vehicle> hostVehNetToHandle_;
     std::unordered_map<uint32_t, uint32_t>    hostVehOwners_;
+    std::unordered_map<iv::Vehicle, HostVehKinPrev> hostVehKinPrev_;
     std::unordered_set<uint32_t>              hostWingmanNets_;
     std::unordered_map<iv::Ped, uint32_t>     hostPedHandleToNet_;
     std::unordered_map<uint32_t, iv::Ped>     hostPedNetToHandle_;

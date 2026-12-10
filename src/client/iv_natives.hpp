@@ -15,6 +15,7 @@ using Player  = int32_t;
 using Blip    = int32_t;
 using Camera  = int32_t;
 using Object  = int32_t;
+using Pickup  = int32_t;
 
 // Jenkins One-at-a-Time hash (matches GTA IV GET_HASH_KEY for ASCII model/weapon names)
 inline uint32_t Joaat(const char* str) {
@@ -293,6 +294,15 @@ inline void WarpCharIntoCarAsPassenger(Ped ped, Vehicle veh, uint32_t seatIdx) {
 }
 inline void TaskEnterCarAsPassenger(Ped ped, Vehicle veh, uint32_t timeMs, uint32_t seatIdx) {
     Call<void>(0x0A2C70AFu, ped, veh, timeMs, seatIdx);
+}
+inline void TaskEnterCarAsDriver(Ped ped, Vehicle veh, uint32_t timeMs) {
+    Call<void>(0x5BF03315u, ped, veh, timeMs);
+}
+inline void TaskClimb(Ped ped, bool useRightHand = true) {
+    Call<void>(0x4678769Cu, ped, useRightHand ? 1u : 0u);
+}
+inline void TaskJump(Ped ped, bool flag = false) {
+    Call<void>(0x5E97106Eu, ped, flag ? 1u : 0u);
 }
 inline void WarpCharFromCarToCoord(Ped ped, float x, float y, float z) {
     Call<void>(0x6A77506Au, ped, x, y, z);
@@ -762,8 +772,26 @@ inline void SetObjectCoordinates(Object obj, float x, float y, float z) {
 inline void SetObjectHeading(Object obj, float heading) {
     Call<void>(0x4F5D027Cu, obj, heading);
 }
+inline void GetObjectHeading(Object obj, float* outHeading) {
+    Call<void>(0x791D1778u, obj, outHeading);
+}
 inline void MarkObjectAsNoLongerNeeded(Object* pObj) {
     Call<void>(0x493B655Bu, pObj);
+}
+
+// --- Mission pickups ---
+inline void CreatePickup(uint32_t modelHash, uint32_t pickupType, float x, float y, float z,
+                         Pickup* outPickup, bool unk = false) {
+    Call<void>(0x7E2868D4u, modelHash, pickupType, x, y, z, outPickup, unk ? 1u : 0u);
+}
+inline void RemovePickup(Pickup pickup) {
+    Call<void>(0x2119007Fu, pickup);
+}
+inline bool HasPickupBeenCollected(Pickup pickup) {
+    return Call<bool>(0x2F2226E5u, pickup);
+}
+inline void GetPickupCoordinates(Pickup pickup, float* x, float* y, float* z) {
+    Call<void>(0x0F636C38u, pickup, x, y, z);
 }
 inline void NewScriptedConversation() {
     Call<void>(0x6C213305u);

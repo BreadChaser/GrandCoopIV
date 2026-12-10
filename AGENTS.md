@@ -27,7 +27,9 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     blips, cutscene & wanted sync, explosions/radio, enemy scaling, floating nametags.
   - `script_env_sync.hpp` — reload-safe persistent native-table trampolines (IPLs,
     cutscene rooms, GXT/subtitles/mission titles, dialogue/phone audio, cash, doors,
-    story building swaps, fires, scripted mission objects) + cutscene-skip lock patch.
+    story building swaps, fires) + cutscene-skip lock patch.
+  - `script_obj_pickup_sync.hpp` — scripted mission object (pos + heading) & mission pickup
+    (`CREATE_PICKUP`/`REMOVE_PICKUP`) replication owned by `ScriptEnvSync`.
   - `deep_telemetry.hpp` — compact F10 bug report & optional dev telemetry (`GCIV_DEV_TELEMETRY=1`).
   - `partner_ride.hpp` — Ride Along / Wingman, `G` passenger entry, teleport, summon, seat swap.
   - `char_studio.hpp` — partner character profile editor & sync.

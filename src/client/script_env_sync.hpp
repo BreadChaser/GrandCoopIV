@@ -4,6 +4,7 @@
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
+#include "script_obj_pickup_sync.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
 
@@ -57,6 +58,8 @@ public:
         ClearPrints,
         ObjCreate,
         ObjDelete,
+        PickupCreate,
+        PickupRemove,
     };
 
     struct QueuedEvent {
@@ -100,6 +103,8 @@ public:
         InstallOne(22, 0x4DE152A0u, &HookCreateObject);
         InstallOne(23, 0x75C51A26u, &HookCreateObjectNoOffset);
         InstallOne(24, 0x62FE6290u, &HookDeleteObject);
+        InstallOne(25, 0x7E2868D4u, &HookCreatePickup);
+        InstallOne(26, 0x2119007Fu, &HookRemovePickup);
 
         LocateCutsceneSkipPatchSite();
 
@@ -166,10 +171,7 @@ public:
         activeHostGxts_.clear();
         activeHostDoors_.clear();
         activeHostSwaps_.clear();
-        activeHostObjects_.clear();
-        hostObjHandleToId_.clear();
-        nextHostObjId_   = 1;
-        lastObjPollMs_   = 0;
+        objPickup_.Reset();
         lastRelayedCash_ = -1;
         lastCashPollMs_  = 0;
         lastFirePollMs_  = 0;
@@ -181,17 +183,6 @@ public:
         lastBigMs_ = 0;
         hasExtraRoom_ = false;
         partnerHasExtraRoom_ = false;
-        // Clean up any synced mission objects spawned on Partner
-        for (auto& kv : partnerObjects_) {
-            if (kv.second.streamingModel != 0) {
-                iv::MarkModelAsNoLongerNeeded(kv.second.streamingModel);
-            }
-            if (iv::DoesObjectExist(kv.second.handle)) {
-                iv::Object copy = kv.second.handle;
-                iv::DeleteObject(&copy);
-            }
-        }
-        partnerObjects_.clear();
         // Clean up any IPLs we loaded on Partner so we leave the world clean on disconnect
         pendingPartnerIplRemovals_.clear();
         for (const auto& name : partnerLoadedIpls_) {
@@ -419,49 +410,21 @@ public:
                     break;
                 }
                 case EvKind::ObjCreate: {
-                    iv::Object h = static_cast<iv::Object>(ev.b);
-                    if (h == 0 || ev.a == 0 || !iv::DoesObjectExist(h)) break;
-                    // Skip phone handset models that attach to Host ped hands
-                    if (ev.a == iv::Joaat("cj_mobile_handset_1") || ev.a == iv::Joaat("cj_mobile_handset_2")) break;
-                    if (!policy::ScriptObjectSyncPolicy::ShouldReplicateObject(
-                            ev.a, ev.x, ev.y, ev.z, lx, ly, lz, iv::GetMissionFlag())) {
-                        break;
-                    }
-                    if (hostObjHandleToId_.count(h)) break;
-                    if (activeHostObjects_.size() >= 40u) {
-                        auto oldest = activeHostObjects_.begin();
-                        hostObjHandleToId_.erase(oldest->second.handle);
-                        char dbuf[32];
-                        std::snprintf(dbuf, sizeof(dbuf), "OBJ-:%u", oldest->first);
-                        SendSysCmd(net, 0, dbuf, lx, ly, lz, 0, oldest->first);
-                        activeHostObjects_.erase(oldest);
-                    }
-                    uint32_t oid = nextHostObjId_++;
-                    HostObjRecord rec{};
-                    rec.handle   = h;
-                    rec.model    = ev.a;
-                    rec.x        = ev.x;
-                    rec.y        = ev.y;
-                    rec.z        = ev.z;
-                    rec.noOffset = (ev.f > 0.5f);
-                    activeHostObjects_[oid] = rec;
-                    hostObjHandleToId_[h]   = oid;
-                    char buf[52];
-                    std::snprintf(buf, sizeof(buf), "OBJ+:%u:%X:%u", oid, rec.model, rec.noOffset ? 1u : 0u);
-                    SendSysCmd(net, 0, buf, rec.x, rec.y, rec.z, 0, oid);
+                    objPickup_.OnHostObjCreate(net, ev.a, ev.b, ev.x, ev.y, ev.z,
+                                               ev.f > 0.5f, lx, ly, lz);
                     break;
                 }
                 case EvKind::ObjDelete: {
-                    iv::Object h = static_cast<iv::Object>(ev.b);
-                    auto hit = hostObjHandleToId_.find(h);
-                    if (hit != hostObjHandleToId_.end()) {
-                        uint32_t oid = hit->second;
-                        hostObjHandleToId_.erase(hit);
-                        activeHostObjects_.erase(oid);
-                        char buf[32];
-                        std::snprintf(buf, sizeof(buf), "OBJ-:%u", oid);
-                        SendSysCmd(net, 0, buf, lx, ly, lz, 0, oid);
-                    }
+                    objPickup_.OnHostObjDelete(net, ev.b, lx, ly, lz);
+                    break;
+                }
+                case EvKind::PickupCreate: {
+                    objPickup_.OnHostPickupCreate(net, ev.a, ev.b, ev.x, ev.y, ev.z,
+                                                  static_cast<uint32_t>(ev.f), lx, ly, lz);
+                    break;
+                }
+                case EvKind::PickupRemove: {
+                    objPickup_.OnHostPickupRemove(net, ev.b, lx, ly, lz);
                     break;
                 }
                 default:
@@ -469,32 +432,9 @@ public:
             }
         }
 
-        // Poll tracked Host mission objects every 650ms for movement or deletion
-        if (net.IsConnected() && !activeHostObjects_.empty() &&
-            (lastObjPollMs_ == 0 || (nowMs - lastObjPollMs_) >= 650u)) {
-            lastObjPollMs_ = nowMs;
-            for (auto it = activeHostObjects_.begin(); it != activeHostObjects_.end(); ) {
-                HostObjRecord& rec = it->second;
-                if (!iv::DoesObjectExist(rec.handle)) {
-                    uint32_t oid = it->first;
-                    hostObjHandleToId_.erase(rec.handle);
-                    it = activeHostObjects_.erase(it);
-                    char buf[32];
-                    std::snprintf(buf, sizeof(buf), "OBJ-:%u", oid);
-                    SendSysCmd(net, 0, buf, lx, ly, lz, 0, oid);
-                    continue;
-                }
-                float nx = 0, ny = 0, nz = 0;
-                iv::GetObjectCoordinates(rec.handle, &nx, &ny, &nz);
-                if (policy::ScriptObjectSyncPolicy::HasMovedEnough(rec.x, rec.y, rec.z, nx, ny, nz)) {
-                    rec.x = nx; rec.y = ny; rec.z = nz;
-                    char buf[32];
-                    std::snprintf(buf, sizeof(buf), "OBJM:%u", it->first);
-                    SendSysCmd(net, 0, buf, nx, ny, nz, 0, it->first);
-                }
-                ++it;
-            }
-        }
+        // Poll tracked Host mission objects/pickups every 650ms for movement/deletion/collection
+        objPickup_.PollHostObjects(nowMs, net, lx, ly, lz);
+        objPickup_.PollHostPickups(nowMs, net, lx, ly, lz);
 
         // Poll Host cash every 2s and sync changes to all Partners cleanly
         if (net.IsConnected() && (lastCashPollMs_ == 0 || (nowMs - lastCashPollMs_) >= 2000u)) {
@@ -568,13 +508,7 @@ public:
             std::snprintf(buf, sizeof(buf), "BS:%X:%X:%d", rec.fromModel, rec.toModel, rInt);
             SendSysCmd(net, targetPlayerId, buf, rec.x, rec.y, rec.z, 0, rec.fromModel);
         }
-        for (const auto& kv : activeHostObjects_) {
-            const auto& rec = kv.second;
-            if (!iv::DoesObjectExist(rec.handle)) continue;
-            char buf[52];
-            std::snprintf(buf, sizeof(buf), "OBJ+:%u:%X:%u", kv.first, rec.model, rec.noOffset ? 1u : 0u);
-            SendSysCmd(net, targetPlayerId, buf, rec.x, rec.y, rec.z, 0, kv.first);
-        }
+        objPickup_.ReplayToPartners(net, targetPlayerId);
         // Probe Host's Roman Cab Depot & Hove Beach Apartment intact state so a Partner on a
         // later SP save (post-"Roman's Sorrow") sees the exact same intact/burnt buildings as Host!
         {
@@ -612,6 +546,7 @@ public:
     // Apply relayed @SYS:* command on Partner
     void ApplyOnPartner(const char* cmdStr, const CoopCmdPayload& cmd, bool partnerInCutscene) {
         if (!cmdStr || !cmdStr[0]) return;
+        if (objPickup_.ApplyPartner(cmdStr, cmd)) return;
         if (std::strncmp(cmdStr, "IPL+:", 5) == 0) {
             const char* name = cmdStr + 5;
             if (name[0] != '\0') {
@@ -814,97 +749,19 @@ public:
             return;
         }
         if (std::strncmp(cmdStr, "OBJ+:", 5) == 0) {
-            unsigned oid = 0, model = 0, noOff = 0;
-            if (std::sscanf(cmdStr + 5, "%u:%X:%u", &oid, &model, &noOff) >= 2 && oid != 0 && model != 0) {
-                if (partnerObjects_.size() >= 44u && !partnerObjects_.count(oid)) {
-                    auto oldest = partnerObjects_.begin();
-                    if (oldest->second.streamingModel != 0) iv::MarkModelAsNoLongerNeeded(oldest->second.streamingModel);
-                    if (iv::DoesObjectExist(oldest->second.handle)) {
-                        iv::Object copy = oldest->second.handle;
-                        iv::DeleteObject(&copy);
-                    }
-                    partnerObjects_.erase(oldest);
-                }
-                auto& po = partnerObjects_[oid];
-                po.model    = model;
-                po.x        = cmd.x;
-                po.y        = cmd.y;
-                po.z        = cmd.z;
-                po.noOffset = (noOff != 0);
-                po.failed   = false;
-            }
             return;
         }
         if (std::strncmp(cmdStr, "OBJM:", 5) == 0) {
-            unsigned oid = 0;
-            if (std::sscanf(cmdStr + 5, "%u", &oid) == 1) {
-                auto it = partnerObjects_.find(oid);
-                if (it != partnerObjects_.end()) {
-                    it->second.x = cmd.x;
-                    it->second.y = cmd.y;
-                    it->second.z = cmd.z;
-                    if (iv::DoesObjectExist(it->second.handle)) {
-                        iv::SetObjectCoordinates(it->second.handle, cmd.x, cmd.y, cmd.z);
-                    }
-                }
-            }
             return;
         }
         if (std::strncmp(cmdStr, "OBJ-:", 5) == 0) {
-            unsigned oid = 0;
-            if (std::sscanf(cmdStr + 5, "%u", &oid) == 1) {
-                auto it = partnerObjects_.find(oid);
-                if (it != partnerObjects_.end()) {
-                    if (it->second.streamingModel != 0) {
-                        iv::MarkModelAsNoLongerNeeded(it->second.streamingModel);
-                    }
-                    if (iv::DoesObjectExist(it->second.handle)) {
-                        iv::Object copy = it->second.handle;
-                        iv::DeleteObject(&copy);
-                    }
-                    partnerObjects_.erase(it);
-                }
-            }
             return;
         }
     }
 
-    // Non-blocking Partner mission object model streaming & spawning
+    // Non-blocking Partner mission object/pickup model streaming & spawning
     void TickPartner(uint32_t nowMs, float lx, float ly, float lz, bool partnerInCutscene) {
-        if (partnerInCutscene || partnerObjects_.empty()) return;
-        for (auto& kv : partnerObjects_) {
-            PartnerObjRecord& po = kv.second;
-            if (po.failed || iv::DoesObjectExist(po.handle)) continue;
-            float dx = po.x - lx, dy = po.y - ly, dz = po.z - lz;
-            if ((dx * dx + dy * dy + dz * dz) > (210.0f * 210.0f)) continue;
-            if (!iv::IsModelInCdimage(po.model)) {
-                po.failed = true;
-                continue;
-            }
-            if (po.streamingModel == 0) {
-                po.streamingModel = po.model;
-                po.streamStartMs  = nowMs;
-                iv::RequestModel(po.model);
-            }
-            if (!iv::HasModelLoaded(po.model)) {
-                if (nowMs - po.streamStartMs >= 8000u) {
-                    iv::MarkModelAsNoLongerNeeded(po.streamingModel);
-                    po.streamingModel = 0;
-                    po.failed = true;
-                }
-                continue;
-            }
-            iv::Object h = 0;
-            if (po.noOffset) iv::CreateObjectNoOffset(po.model, po.x, po.y, po.z, &h, true);
-            else             iv::CreateObject(po.model, po.x, po.y, po.z, &h, true);
-            iv::MarkModelAsNoLongerNeeded(po.streamingModel);
-            po.streamingModel = 0;
-            if (iv::DoesObjectExist(h)) {
-                po.handle = h;
-            } else {
-                po.failed = true;
-            }
-        }
+        objPickup_.TickPartner(nowMs, lx, ly, lz, partnerInCutscene);
     }
 
     void FlushDeferredPartnerIplRemovals() {
@@ -927,25 +784,8 @@ public:
     }
 
 private:
-    static constexpr int kNumHooks = 25;
+    static constexpr int kNumHooks = 27;
     static constexpr uint32_t kQueueCap = 128;
-
-    struct HostObjRecord {
-        iv::Object handle   = 0;
-        uint32_t   model    = 0;
-        float      x = 0.0f, y = 0.0f, z = 0.0f;
-        bool       noOffset = false;
-    };
-
-    struct PartnerObjRecord {
-        uint32_t   model          = 0;
-        float      x = 0.0f, y = 0.0f, z = 0.0f;
-        bool       noOffset       = false;
-        iv::Object handle         = 0;
-        uint32_t   streamingModel = 0;
-        uint32_t   streamStartMs  = 0;
-        bool       failed         = false;
-    };
 
     struct DoorRecord {
         uint32_t modelHash = 0;
@@ -1455,6 +1295,53 @@ private:
         }
     }
 
+    static void __cdecl HookCreatePickup(NativeContext* ctx) {
+        auto& self = Instance();
+        bool cap = (self.captureEnabled_.load(std::memory_order_relaxed) &&
+                    ctx && ctx->m_pArgs && ctx->m_nArgCount >= 6);
+        uint32_t model = 0, ptype = 0;
+        float px = 0.0f, py = 0.0f, pz = 0.0f;
+        const int32_t* outPtr = nullptr;
+        if (cap) {
+            const uint32_t* u = reinterpret_cast<const uint32_t*>(ctx->m_pArgs);
+            const float*    f = reinterpret_cast<const float*>(ctx->m_pArgs);
+            model  = u[0];
+            ptype  = u[1];
+            px = f[2]; py = f[3]; pz = f[4];
+            outPtr = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(u[5]));
+        }
+        if (self.slots_[25].orig) self.slots_[25].orig(ctx);
+        if (cap && outPtr && reinterpret_cast<uintptr_t>(outPtr) >= 0x10000u) {
+            int32_t h = *outPtr;
+            if (h != 0) {
+                QueuedEvent ev{};
+                ev.kind = EvKind::PickupCreate;
+                ev.a = model;
+                ev.b = static_cast<uint32_t>(h);
+                ev.x = px; ev.y = py; ev.z = pz;
+                ev.f = static_cast<float>(ptype);
+                self.PushEvent(ev);
+            }
+        }
+    }
+
+    static void __cdecl HookRemovePickup(NativeContext* ctx) {
+        auto& self = Instance();
+        int32_t h = 0;
+        if (self.captureEnabled_.load(std::memory_order_relaxed) &&
+            ctx && ctx->m_pArgs && ctx->m_nArgCount >= 1) {
+            const uint32_t* u = reinterpret_cast<const uint32_t*>(ctx->m_pArgs);
+            h = static_cast<int32_t>(u[0]); // pickup handle passed BY VALUE
+        }
+        if (self.slots_[26].orig) self.slots_[26].orig(ctx);
+        if (h != 0) {
+            QueuedEvent ev{};
+            ev.kind = EvKind::PickupRemove;
+            ev.b = static_cast<uint32_t>(h);
+            self.PushEvent(ev);
+        }
+    }
+
     bool              installed_ = false;
     uint8_t*          skipPatchAddr_ = nullptr;
     bool              skipBlocked_ = false;
@@ -1469,11 +1356,7 @@ private:
     std::map<uint32_t, std::string> activeHostGxts_;
     std::map<uint64_t, DoorRecord> activeHostDoors_;
     std::map<uint64_t, SwapRecord> activeHostSwaps_;
-    std::map<uint32_t, HostObjRecord> activeHostObjects_;
-    std::map<iv::Object, uint32_t>    hostObjHandleToId_;
-    std::map<uint32_t, PartnerObjRecord> partnerObjects_;
-    uint32_t nextHostObjId_     = 1;
-    uint32_t lastObjPollMs_     = 0;
+    ScriptObjPickupSync objPickup_;
     int32_t  lastRelayedCash_   = -1;
     uint32_t lastCashPollMs_    = 0;
     uint32_t lastFirePollMs_    = 0;

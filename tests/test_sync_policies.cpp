@@ -486,6 +486,46 @@ void TestScriptObjectSyncPolicy() {
           "objSync.smallJitterIgnored");
     Check(ScriptObjectSyncPolicy::HasMovedEnough(10.f, 10.f, 10.f, 10.5f, 10.0f, 10.0f),
           "objSync.realMoveDetected");
+
+    // Heading change uses the shortest 360-degree arc.
+    Check(!ScriptObjectSyncPolicy::HasHeadingChangedEnough(359.f, 1.f),
+          "objSync.headingWrap359to1Small");
+    Check(!ScriptObjectSyncPolicy::HasHeadingChangedEnough(1.f, 359.f),
+          "objSync.headingWrap1to359Small");
+    Check(ScriptObjectSyncPolicy::HasHeadingChangedEnough(0.f, 5.f),
+          "objSync.headingFiveDegrees");
+    Check(ScriptObjectSyncPolicy::HasHeadingChangedEnough(0.f, 355.f),
+          "objSync.headingWrap0to355");
+    Check(!ScriptObjectSyncPolicy::HasHeadingChangedEnough(10.f, 13.9f),
+          "objSync.headingBelowThreshold");
+    Check(ScriptObjectSyncPolicy::HasHeadingChangedEnough(10.f, 14.f),
+          "objSync.headingAtThreshold");
+}
+
+void TestVehicleVisualPolicy() {
+    using gciv::policy::VehicleVisualPolicy;
+
+    CheckNear(VehicleVisualPolicy::EstimateSteerBias(90.0f, 0.5f), 0.0f,
+              "vehVisual.steerStopped");
+    CheckNear(VehicleVisualPolicy::EstimateSteerBias(45.0f, 10.0f), 0.5f,
+              "vehVisual.steerLeft");
+    CheckNear(VehicleVisualPolicy::EstimateSteerBias(-45.0f, 10.0f), -0.5f,
+              "vehVisual.steerRight");
+    CheckNear(VehicleVisualPolicy::EstimateSteerBias(900.0f, 10.0f), 0.55f,
+              "vehVisual.steerClampHigh");
+    CheckNear(VehicleVisualPolicy::EstimateSteerBias(-900.0f, 10.0f), -0.55f,
+              "vehVisual.steerClampLow");
+
+    Check(VehicleVisualPolicy::ShouldShowBrakeLights(0.0f, 0.2f, 0.016f, true),
+          "vehVisual.brakeIdleDriver");
+    Check(!VehicleVisualPolicy::ShouldShowBrakeLights(0.0f, 0.0f, 0.016f, false),
+          "vehVisual.brakeEmptyParked");
+    Check(!VehicleVisualPolicy::ShouldShowBrakeLights(5.0f, 6.0f, 0.016f, true),
+          "vehVisual.brakeAccelerating");
+    Check(VehicleVisualPolicy::ShouldShowBrakeLights(20.0f, 10.0f, 0.5f, true),
+          "vehVisual.brakeHardBraking");
+    Check(!VehicleVisualPolicy::ShouldShowBrakeLights(20.0f, 10.0f, 0.0f, false),
+          "vehVisual.brakeZeroDt");
 }
 
 void TestCutsceneNamePolicy() {
@@ -526,6 +566,7 @@ int main() {
     TestCrashThrottleWraparound();
     TestVehicleDamageMask();
     TestScriptObjectSyncPolicy();
+    TestVehicleVisualPolicy();
     TestCutsceneNamePolicy();
 
     std::printf("test_sync_policies: %d checks, %d failures\n", g_checks, g_failures);

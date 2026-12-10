@@ -471,6 +471,38 @@ struct ScriptObjectSyncPolicy {
         float dz = newZ - oldZ;
         return (dx * dx + dy * dy + dz * dz) >= (kMoveThresholdMeters * kMoveThresholdMeters);
     }
+
+    // True when the shortest 360-degree arc between two headings is at least
+    // `threshDeg` degrees. Wrap-safe across the 359 -> 0 boundary.
+    static bool HasHeadingChangedEnough(float oldDeg, float newDeg, float threshDeg = 4.0f) {
+        float d = std::fmod(newDeg - oldDeg, 360.0f);
+        if (d < 0.0f) d += 360.0f;  // now in [0, 360)
+        if (d > 180.0f) d = 360.0f - d;
+        return d >= threshDeg;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// VehicleVisualPolicy: derives purely cosmetic remote-vehicle cues (steering
+// wheel angle and brake-light intent) from already-synced motion, so the wire
+// format needs no change.
+// ---------------------------------------------------------------------------
+struct VehicleVisualPolicy {
+    static float EstimateSteerBias(float yawRateDegPerSec, float speedMps) {
+        if (speedMps < 0.8f) return 0.0f;
+        float bias = yawRateDegPerSec / 90.0f;
+        return std::max(-0.55f, std::min(0.55f, bias));
+    }
+
+    static bool ShouldShowBrakeLights(float prevSpeedMps, float curSpeedMps,
+                                      float dtSec, bool hasDriver) {
+        if (hasDriver && curSpeedMps < 0.35f) return true;
+        if (dtSec > 0.01f && curSpeedMps > 1.2f &&
+            ((prevSpeedMps - curSpeedMps) / dtSec) >= 3.5f) {
+            return true;
+        }
+        return false;
+    }
 };
 
 // ---------------------------------------------------------------------------
