@@ -51,8 +51,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `world_telemetry.hpp` — `WorldTelemetry` snapshot builders for `SendSyncTelemetry`
     and `SendDeepTelemetry` (`GCIV_DEV_TELEMETRY=1`), templated over the world-sync
     containers so there is no circular include.
-  - `cutscene_sync.hpp` — `CutsceneSyncController`: Host cutscene detection/relay, staged
-    Partner scene streaming and the 8-stage playback state machine. Wired into `WorldSync` through small
+  - `cutscene_sync.hpp` — `CutsceneSyncController`: Host cutscene detection, preload and
+    start relay, and the Partner playback state machine. Wired into `WorldSync` through small
     callbacks (vehicle-net-id allocator, fade-regroup starter, notifier, Host probe) so it
     has no circular header dependency.
   - `scripted_camera_sync.hpp` — relays the host's active mission camera and owns the partner's temporary view.
@@ -60,7 +60,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     cutscene rooms, GXT/subtitles/mission titles, cash, doors, story building swaps,
     fires) + cutscene-skip lock patch.
   - `conversation_sync.hpp` — direct `g_ScriptedConversation` (`exeBase+0xE84A60`) Host
-    capture and order-independent `CNV2` Partner reassembly for phone calls & world dialogue.
+    capture, order-independent `CNV2` Partner reassembly, and Host-paced world dialogue.
   - `script_native_hook.hpp` — persistent native-table trampolines shared by scripted sync hooks.
   - `bowling_prop_sync.hpp` / `bowling_score_sync.hpp` — host bowling prop poses and scorecard
     results, mirrored by partners using `src/shared/bowling_policy.hpp`.

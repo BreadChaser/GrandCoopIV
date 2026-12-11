@@ -65,7 +65,10 @@ public:
     bool IsPartnerPlaybackActive() const { return partnerCutsceneStage_ == 4; }
 
     bool IsCutsceneActive() const {
-        return AnyActive() || IsNativeCutsceneActive();
+        if (AnyActive()) return true;
+        // Native scripts can set the cutscene name before starting playback.
+        return policy::CutsceneStagePolicy::IsNativePlayback(iv::HasCutsceneLoaded(),
+                                                            iv::HasCutsceneFinished());
     }
 
     bool IsPartnerWaitingToSkipCutscene() const {
@@ -296,7 +299,7 @@ public:
     // --- Partner: advance the 8-stage playback state machine ---
     void TickPartner(uint32_t nowMs, iv::Ped localPed, NetClient& net, CharStudio& studio) {
         if (!partnerInCutscene_) {
-            if (!IsNativeCutsceneActive() && iv::IsScreenFadedIn()) BeginPendingRegroup(nowMs);
+            if (!IsNativeCutsceneBusy() && iv::IsScreenFadedIn()) BeginPendingRegroup(nowMs);
             return;
         }
 
@@ -568,7 +571,7 @@ private:
 
     void RestorePlayerControl(uint32_t nowMs, iv::Player pid, CharStudio& studio) {
         if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0 ||
-            IsNativeCutsceneActive()) return;
+            IsNativeCutsceneBusy()) return;
         ReleaseStoryModel();
         if (queuedCutscenePending_) {
             queuedCutscenePending_ = false;
@@ -589,7 +592,7 @@ private:
 
     void FinishPartnerCutscene(uint32_t nowMs, NetClient& net, CharStudio& studio) {
         if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0 ||
-            IsNativeCutsceneActive()) return;
+            IsNativeCutsceneBusy()) return;
         partnerInCutscene_ = false;
         partnerCutsceneStage_ = 0;
         partnerCutsceneName_.clear();
@@ -628,13 +631,13 @@ private:
         pendingRegroupAfterCutscene_ = {};
     }
 
-    static bool IsNativeCutsceneActive() {
+    static bool IsNativeCutsceneBusy() {
         if (iv::HasCutsceneLoaded() && !iv::HasCutsceneFinished()) return true;
         return !IVHooks::Instance().GetCurrentCutsceneName().empty();
     }
 
     bool WaitForLocalPlayback() {
-        if (!IsNativeCutsceneActive()) return false;
+        if (!IsNativeCutsceneBusy()) return false;
         if (!partnerObservedLocalPlayback_ &&
             IVHooks::Instance().GetCurrentCutsceneName() == partnerCutsceneName_) {
             partnerObservedLocalPlayback_ = true;

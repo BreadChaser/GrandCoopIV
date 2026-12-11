@@ -10,6 +10,10 @@ namespace gciv::policy {
 // wrap-safe Host-flag fallback unlock).
 // ---------------------------------------------------------------------------
 struct CutsceneStagePolicy {
+    static bool IsNativePlayback(bool loaded, bool finished) {
+        return loaded && !finished;
+    }
+
     static bool PreloadExpired(bool startConfirmed, uint32_t preloadMs, uint32_t nowMs) {
         return !startConfirmed && nowMs - preloadMs >= 7000u;
     }

@@ -771,6 +771,12 @@ void TestRemoteAnimPolicy() {
 
 void TestCutsceneStagePolicy() {
     using gciv::policy::CutsceneStagePolicy;
+    Check(!CutsceneStagePolicy::IsNativePlayback(false, false),
+          "native cutscene loading leaves gameplay available");
+    Check(!CutsceneStagePolicy::IsNativePlayback(true, true),
+          "a prepared but unstarted native cutscene leaves gameplay controls available");
+    Check(CutsceneStagePolicy::IsNativePlayback(true, false),
+          "a playing native cutscene hides gameplay controls");
     Check(!CutsceneStagePolicy::PreloadExpired(false, 100u, 7099u),
           "cutscene preload can wait for the authoritative start");
     Check(CutsceneStagePolicy::PreloadExpired(false, 100u, 7100u),
