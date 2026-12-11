@@ -23,8 +23,15 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `iv_natives.hpp` — typed native wrappers (`iv::` namespace) and model hashes.
   - `crash_guard.hpp` — Windows VEH + atomic tick-thread `jmp_buf` crash guard (no `emutls`).
   - `ui_theme.hpp` — per-episode UI color tokens (`EpisodeTheme`, `GetEpisodeTheme`).
-  - `world_sync.hpp` / `world_sync_ext.hpp` — synced vehicles/peds,
-    wanted sync, explosions/radio, open-door sync, vehicle/ped batch relay.
+  - `world_sync.hpp` / `world_sync_ext.hpp` — world-sync orchestration (roles, world
+    state, blips, telemetry) and its pose-ring/explosion/radio helpers.
+  - `vehicle_sync_helper.hpp` — `VehicleSyncHelper`: Host vehicle scanning/batching,
+    open-door & window polling, Partner synced-vehicle spawning/interpolation,
+    damage/tyre/door/fire apply and Partner-driven upstream sync. Wired into
+    `WorldSync` through small hooks (zero circular include).
+  - `ped_sync_helper.hpp` — `PedSyncHelper` + `SyncedPedEntry`: Host ped scanning /
+    batch packing and Partner synced-ped spawning, interpolation, damage relay and
+    cleanup. Wired into `WorldSync` through small hooks (zero circular include).
   - `remote_player_sync.hpp` — remote player spawning, pose interpolation,
     smooth car enter/exit, jump/climb animations, collision relax & floating nametags.
   - `world_env_helpers.hpp` — shared math helpers, mission blip diffing, smooth fade
@@ -77,7 +84,7 @@ old payload and loads the new one — the ASI and its CGameProcess hook stay unt
 ## Safety invariants
 
 - **Never spawn the `"player"` model (0x6F0783F5) as an NPC ped** — it hijacks the
-  local protagonist. `world_sync.hpp` rejects/remaps it before `CreateChar`.
+  local protagonist. `ped_sync_helper.hpp` rejects/remaps it before `CreateChar`.
 - **Unregister the VEH (`TickCrashGuard`) before payload unload/hot-reload** —
   `Shutdown()` does it first; `DllMain(DLL_PROCESS_DETACH)` is the safety net.
   A dangling vectored-handler pointer after unmapping = instant CTD.
@@ -89,7 +96,7 @@ old payload and loads the new one — the ASI and its CGameProcess hook stay unt
   compiled by Linux g++ for the tests and by MinGW for the game.
 - **Never edit `src/shared/protocol.hpp` field sizes/order** without a matching
   server + payload + test_peer update; the wire format must stay compatible.
-- `loader_main.cpp` stays under ~1,450 lines and `world_sync.hpp` under ~2,000;
+- `loader_main.cpp` stays under ~1,450 lines and `world_sync.hpp` under ~1,500;
   new logic goes in small modular headers.
 - The guard only ever intercepts faults on the thread currently inside
   `GuardedTick(...)`; unrelated game threads must pass through untouched.

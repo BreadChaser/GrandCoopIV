@@ -764,6 +764,24 @@ void TestCutsceneNameExhaustiveBytes() {
     }
 }
 
+void TestShouldRemotePedDuck() {
+    using gciv::PF_AIMING;
+    using gciv::PF_DUCKING;
+    using gciv::PF_IN_COVER;
+    using gciv::PF_IN_VEHICLE;
+    using gciv::PF_MELEE;
+    using gciv::policy::ShouldRemotePedDuck;
+
+    Check(!ShouldRemotePedDuck(0u), "duck.none");
+    Check(ShouldRemotePedDuck(PF_DUCKING), "duck.duckingOnly");
+    Check(ShouldRemotePedDuck(PF_IN_COVER), "duck.coverOnly");
+    Check(ShouldRemotePedDuck(PF_DUCKING | PF_IN_COVER), "duck.both");
+    Check(!ShouldRemotePedDuck(PF_AIMING | PF_MELEE | PF_IN_VEHICLE), "duck.unrelatedFlags");
+    // Cover combined with combat flags still ducks; unrelated high bits never leak in.
+    Check(ShouldRemotePedDuck(PF_IN_COVER | (1u << 20)), "duck.coverWithHighBit");
+    Check(!ShouldRemotePedDuck(1u << 11), "duck.bit11AloneDoesNotDuck");
+}
+
 void TestProtocolWireSizes() {
     using namespace gciv;
     Check(sizeof(PacketHeader) == 16, "wire.header.size");
@@ -805,6 +823,7 @@ int main() {
     TestCutsceneNamePolicy();
     TestWireSanitizer();
     TestCutsceneNameExhaustiveBytes();
+    TestShouldRemotePedDuck();
     TestProtocolWireSizes();
 
     std::printf("test_sync_policies: %d checks, %d failures\n", g_checks, g_failures);
