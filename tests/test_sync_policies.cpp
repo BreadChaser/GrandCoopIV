@@ -60,6 +60,9 @@ void TestPedCombatPolicy() {
     constexpr uint16_t fighting = gciv::NPF_MISSION_PED | gciv::NPF_IN_COMBAT | gciv::NPF_SHOOTING;
     Check(PedCombatPolicy::ShouldRetaliate(fighting, 100, 2000, true, 14.0f),
           "an active mission gunman can fire back at the partner");
+    Check(PedCombatPolicy::ShouldRetaliate(gciv::NPF_MISSION_PED | gciv::NPF_SHOOTING,
+                                           100, 2000, true, 14.0f),
+          "a scripted gun task can retaliate even without a combat flag");
     Check(!PedCombatPolicy::ShouldRetaliate(gciv::NPF_MISSION_PED, 100, 2000, true, 14.0f),
           "idle mission actors keep following their scripted actions");
     Check(!PedCombatPolicy::ShouldRetaliate(fighting, 100, 3100, true, 14.0f),

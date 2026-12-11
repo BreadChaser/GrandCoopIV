@@ -33,6 +33,7 @@ struct SyncedPedEntry {
     uint32_t      netId = 0;
     SyncedPedData data{};
     uint32_t      lastRecvMs = 0;
+    policy::LatestSequence stateSequence;
     iv::Ped       handle = 0;
     uint32_t      streamingModel = 0;
     uint32_t      streamStartMs = 0;
@@ -48,6 +49,7 @@ struct SyncedPedEntry {
     uint32_t      hitReactUntilMs = 0;
     uint32_t      lethalHitMs = 0;
     uint32_t      lastLocalHitMs = 0;
+    bool          shootingAtPartner = false;
     bool          lastKnownDead = false;
     uint32_t      spawnMs = 0;
     bool          physicsWoken = false;
@@ -81,7 +83,10 @@ public:
     void OnPedBatch(const PedBatchPayload& batch, uint32_t source, uint32_t sequence,
                     uint32_t nowMs, bool partnerInCutscene) {
         if (outfitSource_ != source) {
-            for (auto& pair : partnerPeds_) pair.second.outfit = {};
+            for (auto& pair : partnerPeds_) {
+                pair.second.outfit = {};
+                pair.second.stateSequence = {};
+            }
             outfitSource_ = source;
         }
         lastAnyPedBatchRecvMs_ = nowMs;
@@ -92,6 +97,7 @@ public:
             if (pd.netId == 0) continue;
             if (partnerInCutscene && partnerPeds_.find(pd.netId) == partnerPeds_.end()) continue;
             auto& entry = partnerPeds_[pd.netId];
+            if (!entry.stateSequence.Accept(sequence)) continue;
             entry.netId      = pd.netId;
             entry.data       = pd;
             entry.lastRecvMs = nowMs;
@@ -622,6 +628,7 @@ public:
             e.lastKnownDead = false;
             e.lastLocalHitMs = 0;
             e.lethalHitMs = 0;
+            e.shootingAtPartner = false;
             e.hitReactUntilMs = 0;
             iv::SetCharHealth(p, e.lastKnownHealth);
             iv::SetCharShootRate(p, 100u);
@@ -921,21 +928,34 @@ public:
                     }
                     ASP::SanitizeAimPoint(cx, cy, cz, target.heading, ax, ay, az);
                     int32_t aimSt = 7;
-                    if (e.lastAimMode == ASP::Mode::Shoot) iv::GetScriptTaskStatus(e.handle, 0x24u, &aimSt);
+                    if (e.lastAimMode == ASP::Mode::Shoot) {
+                        iv::GetScriptTaskStatus(e.handle, e.shootingAtPartner ? 0x39u : 0x24u, &aimSt);
+                    }
                     else if (e.lastAimMode == ASP::Mode::Aim) iv::GetScriptTaskStatus(e.handle, 0x23u, &aimSt);
                     const bool aimDone    = (aimSt != 0 && aimSt != 1);
-                    const bool aimShifted = ASP::AimDirectionShifted(cx, cy, cz, e.lastAimX, e.lastAimY, e.lastAimZ, ax, ay, az);
+                    const bool aimShifted = retaliating != e.shootingAtPartner ||
+                        (!retaliating && ASP::AimDirectionShifted(
+                            cx, cy, cz, e.lastAimX, e.lastAimY, e.lastAimZ, ax, ay, az));
                     const auto aimAct     = ASP::Decide(e.lastAimMode, wantAimMode, aimDone, e.lastTaskMs, nowMs, aimShifted);
                     if (aimAct == ASP::Action::IssueShoot) {
                         e.lastTaskMs     = (nowMs != 0u) ? nowMs : 1u;
                         e.lastMoveTaskMs = 0;
                         e.lastAimMode    = ASP::Mode::Shoot;
                         e.lastAimX = ax; e.lastAimY = ay; e.lastAimZ = az;
-                        iv::TaskShootAtCoord(e.handle, ax, ay, az, ASP::kShootDurationMs, ASP::kShootModeFullAuto);
+                        if (retaliating) {
+#if defined(GCIV_DEV_TELEMETRY)
+                            if (!e.shootingAtPartner) GCIV_LOG("Combat: mission ped %u targets partner", e.netId);
+#endif
+                            iv::TaskShootAtChar(e.handle, localPed, ASP::kShootDurationMs, ASP::kShootModeFullAuto);
+                        } else {
+                            iv::TaskShootAtCoord(e.handle, ax, ay, az, ASP::kShootDurationMs, ASP::kShootModeFullAuto);
+                        }
+                        e.shootingAtPartner = retaliating;
                     } else if (aimAct == ASP::Action::IssueAim) {
                         e.lastTaskMs     = (nowMs != 0u) ? nowMs : 1u;
                         e.lastMoveTaskMs = 0;
                         e.lastAimMode    = ASP::Mode::Aim;
+                        e.shootingAtPartner = false;
                         e.lastAimX = ax; e.lastAimY = ay; e.lastAimZ = az;
                         iv::TaskAimGunAtCoord(e.handle, ax, ay, az, ASP::kAimDurationMs);
                     }

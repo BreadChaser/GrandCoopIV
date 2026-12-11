@@ -389,6 +389,10 @@ inline bool IsPedRagdoll(Ped ped) {
 inline void TaskShootAtCoord(Ped ped, float x, float y, float z, uint32_t durationMs, uint32_t shootMode = 5u) {
     Call<void>(0x705231A9u, ped, x, y, z, durationMs, shootMode);
 }
+// CE 1.2.0.59 registers the target-ped gun task as script task 0x39.
+inline void TaskShootAtChar(Ped ped, Ped target, uint32_t durationMs, uint32_t shootMode) {
+    Call<void>(0x08022967u, ped, target, durationMs, shootMode);
+}
 // Verified against GTAIV.exe 1.2.0.59 (CTaskComplexGangDriveby 0x00C5C9A0):
 // fireRate MUST be >= 1 (0x00C5FCE5 divides 100.0f / (float)fireRate).
 inline void TaskDriveBy(Ped ped, Ped targetPed, Vehicle targetVeh,

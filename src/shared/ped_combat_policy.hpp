@@ -39,7 +39,7 @@ struct PedCombatPolicy {
 
     static bool ShouldRetaliate(uint16_t flags, uint32_t lastHitMs, uint32_t nowMs,
                                 bool targetAlive, float distance) {
-        constexpr uint16_t required = NPF_MISSION_PED | NPF_IN_COMBAT | NPF_SHOOTING;
+        constexpr uint16_t required = NPF_MISSION_PED | NPF_SHOOTING;
         return targetAlive && (flags & required) == required && distance < 32.0f &&
                IsRecent(lastHitMs, nowMs, kRetaliationMs);
     }
