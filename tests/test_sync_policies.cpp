@@ -1295,6 +1295,28 @@ static void TestConversationAssembly() {
     Check(b.IsStale(7100u), "cnv.stale_at_5000ms");
 
     // 4. Replay the current line and remaining lines when observation resumes.
+    ConversationAssembly paced{};
+    Check(paced.OnHeader(11u, false, true, false, 1u, 3u, 200u, true), "cnv paced header");
+    paced.OnSpeaker(11u, 0u, "HOST", 210u);
+    for (uint32_t line = 0; line < 3; ++line) paced.OnLine(11u, line, 0u, 9, 0, "LINE", nullptr, 220u);
+    Check(paced.IsComplete() && paced.FirstPlaybackLine() == 0u, "cnv first line starts promptly");
+    paced.started = true;
+    Check(!paced.HoldNextLine(-1) && paced.HoldNextLine(0), "cnv lets the first line play then waits");
+    Check(paced.OnCue(11u, 1u, 12010u) && !paced.HoldNextLine(0) && paced.HoldNextLine(1),
+          "cnv next host cue advances one line without restarting native playback");
+    Check(!paced.OnCue(11u, 1u, 12011u) && !paced.OnCue(11u, 0u, 12012u),
+          "cnv rejects repeated and reordered old cues");
+    Check(paced.OnCue(11u, 2u, 13000u) && !paced.HoldNextLine(1) && !paced.HoldNextLine(2),
+          "cnv releases the final line and lets playback end");
+    paced.Reset();
+    Check(paced.OnCue(12u, 1u, 13001u) && paced.OnHeader(12u, false, true, false, 1u, 3u, 13002u, true) &&
+              paced.FirstPlaybackLine() == 1, "cnv buffers host cue before header");
+    paced.firstPlayedLine = 1;
+    paced.started = true;
+    Check(paced.HoldNextLine(0) && !paced.HoldNextLine(1), "cnv holds relative to the resumption line");
+    Check(paced.OnHeader(13u, true, true, false, 1u, 3u, 13003u, true) && !paced.hostPaced,
+          "cnv phone calls keep native conversation timing");
+
     Check(ConversationAssembly::FirstLineToRelay(-1, 4u) == 0u, "cnv.before_first_line");
     Check(ConversationAssembly::FirstLineToRelay(0, 4u) == 0u, "cnv.play_from_start");
     Check(ConversationAssembly::FirstLineToRelay(2, 4u) == 2u, "cnv.resume_current_line");

@@ -87,6 +87,9 @@ struct ConversationAssembly {
     uint8_t  expectedSpeakers = 0;
     uint8_t  expectedLines    = 0;
     bool     started          = false;
+    bool     hostPaced        = false;
+    uint8_t  cuedLine         = 0;
+    uint8_t  firstPlayedLine  = 0;
 
     char     speakers[kMaxSpeakers][64]{};
     bool     speakerSeen[kMaxSpeakers]{};
@@ -117,6 +120,9 @@ struct ConversationAssembly {
         expectedSpeakers = 0;
         expectedLines = 0;
         started = false;
+        hostPaced = false;
+        cuedLine = 0;
+        firstPlayedLine = 0;
         for (uint32_t s = 0; s < kMaxSpeakers; ++s) {
             speakers[s][0] = '\0';
             speakerSeen[s] = false;
@@ -140,7 +146,7 @@ struct ConversationAssembly {
     }
 
     bool OnHeader(uint32_t id, bool phone, bool sub, bool brief,
-                  uint32_t numSpk, uint32_t numLines, uint32_t nowMs) {
+                  uint32_t numSpk, uint32_t numLines, uint32_t nowMs, bool paced = false) {
         if (numSpk > kMaxSpeakers || numLines == 0u || numLines > kMaxLines) return false;
         if (!AcceptConvId(id, nowMs)) return false;
         hasHeader        = true;
@@ -149,6 +155,8 @@ struct ConversationAssembly {
         addToBrief       = brief;
         expectedSpeakers = static_cast<uint8_t>(numSpk);
         expectedLines    = static_cast<uint8_t>(numLines);
+        hostPaced        = paced && !phone && numLines > 1u;
+        if (cuedLine >= expectedLines) cuedLine = 0;
         return true;
     }
 
@@ -190,6 +198,22 @@ struct ConversationAssembly {
         CopyStr(lines[lineIdx].subKey, sizeof(lines[lineIdx].subKey), subKey);
         needSubKey[lineIdx] = false;
         return true;
+    }
+
+    bool OnCue(uint32_t id, uint32_t index, uint32_t nowMs) {
+        if (index >= kMaxLines || (id != convId && !AcceptConvId(id, nowMs))) return false;
+        if (id == 0u || (hasHeader && (!hostPaced || index >= expectedLines)) || index <= cuedLine) return false;
+        cuedLine = static_cast<uint8_t>(index);
+        receivedMs = nowMs;
+        return true;
+    }
+
+    uint32_t FirstPlaybackLine() const { return hostPaced ? cuedLine : 0u; }
+
+    bool HoldNextLine(int16_t localLine) const {
+        if (!hostPaced || !started || localLine < 0) return false;
+        const uint32_t playing = firstPlayedLine + static_cast<uint32_t>(localLine);
+        return playing >= cuedLine && playing + 1u < expectedLines;
     }
 
     bool IsComplete() const {

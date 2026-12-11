@@ -186,7 +186,16 @@ public:
         }
 
         if (hostConvWasActive_ && fp == lastHostConvFp_) {
-            if (curLine > maxObservedHostLine_) maxObservedHostLine_ = curLine;
+            if (curLine > maxObservedHostLine_) {
+                maxObservedHostLine_ = curLine;
+                if (hostPaced_ && curLine >= 0 && static_cast<uint32_t>(curLine) < numLines &&
+                    static_cast<uint32_t>(curLine) > hostFirstRelayedLine_) {
+                    char cue[24]{};
+                    std::snprintf(cue, sizeof(cue), "CNV2:Q:%u",
+                                  static_cast<uint32_t>(curLine) - hostFirstRelayedLine_);
+                    SendSysCmd(net, cue, lx, ly, lz, 0, lastHostConvId_);
+                }
+            }
             return;
         }
 
@@ -196,6 +205,8 @@ public:
         const uint32_t firstLine = policy::ConversationAssembly::FirstLineToRelay(curLine, numLines);
         if (firstLine == numLines) return;
         const uint32_t relayLines = numLines - firstLine;
+        hostFirstRelayedLine_ = firstLine;
+        hostPaced_ = !isPhone && relayLines > 1u;
 
         // Flush active Host GXTs immediately BEFORE sending CNV2 packets so Partner
         // receives GXT:<slot>:<name> (e.g. Rp8AUD) with zero 400ms poll lag!
@@ -207,9 +218,9 @@ public:
         // 1. Header packet
         {
             char buf[48];
-            std::snprintf(buf, sizeof(buf), "CNV2:H:%u:%u:%u:%u:%u",
+            std::snprintf(buf, sizeof(buf), "CNV2:H:%u:%u:%u:%u:%u:%u",
                           isPhone ? 1u : 0u, displaySub ? 1u : 0u, addToBrief ? 1u : 0u,
-                          numSpeakers, relayLines);
+                          numSpeakers, relayLines, hostPaced_ ? 1u : 0u);
             SendSysCmd(net, buf, lx, ly, lz, 0, convId);
         }
         // 2. Speaker packets (strictly 0..8)
@@ -303,9 +314,17 @@ public:
             return;
         }
         if (std::strncmp(cmdStr, "CNV2:H:", 7) == 0) {
-            unsigned phone = 0, sub = 1, brief = 0, nSpk = 0, nLines = 0;
-            if (std::sscanf(cmdStr + 7, "%u:%u:%u:%u:%u", &phone, &sub, &brief, &nSpk, &nLines) == 5) {
-                partnerAsm_.OnHeader(convId, phone != 0, sub != 0, brief != 0, nSpk, nLines, nowMs);
+            unsigned phone = 0, sub = 1, brief = 0, nSpk = 0, nLines = 0, paced = 0;
+            if (std::sscanf(cmdStr + 7, "%u:%u:%u:%u:%u:%u",
+                            &phone, &sub, &brief, &nSpk, &nLines, &paced) >= 5) {
+                partnerAsm_.OnHeader(convId, phone != 0, sub != 0, brief != 0, nSpk, nLines, nowMs, paced == 1);
+            }
+            return;
+        }
+        if (std::strncmp(cmdStr, "CNV2:Q:", 7) == 0) {
+            unsigned index = 0;
+            if (std::sscanf(cmdStr + 7, "%u", &index) == 1) {
+                partnerAsm_.OnCue(convId, index, nowMs);
             }
             return;
         }
@@ -346,7 +365,8 @@ public:
 
     void TickPartner(uint32_t nowMs, float lx, float ly, float lz,
                      bool partnerInCutscene, NetClient* net) {
-        ObserveOwnedPlayback();
+        const bool ownsPlayback = ObserveOwnedPlayback();
+        PaceOwnedPlayback(ownsPlayback);
         // Prune loaded or timed-out pending GXT entries
         for (auto it = partnerPendingGxts_.begin(); it != partnerPendingGxts_.end();) {
             const bool loaded = iv::HasThisAdditionalTextLoaded(it->name.c_str(), it->slot);
@@ -369,10 +389,9 @@ public:
             return;
         }
         if (partnerInCutscene) return;
-        if (!partnerAsm_.IsComplete()) return;
-
-        // Wait briefly (up to 1200ms) for any just-requested GXT table so subtitles are ready
-        if (!partnerPendingGxts_.empty()) return;
+        if (!partnerAsm_.IsComplete() || !partnerPendingGxts_.empty()) return;
+        const uint32_t firstLine = partnerAsm_.FirstPlaybackLine();
+        const uint32_t endLine = partnerAsm_.expectedLines;
 
         // Clear any stuck m_bActive before starting (Start() at 0x009A8B33 fails if m_bActive != 0!)
         iv::AbortScriptedConversation(false);
@@ -385,7 +404,7 @@ public:
                 ++addedSpk;
             }
         }
-        for (uint32_t i = 0; i < partnerAsm_.expectedLines; ++i) {
+        for (uint32_t i = firstLine; i < endLine; ++i) {
             const auto& ln = partnerAsm_.lines[i];
             const char* sub = (ln.subKey[0] != '\0') ? ln.subKey : ln.audioRef;
             iv::AddLineToConversation(ln.spk, ln.audioRef, sub, ln.listener, ln.flag);
@@ -405,13 +424,14 @@ public:
         const bool activeNow = (signature != 0u);
         playbackOwner_.Record(partnerAsm_.convId, signature, lineNow);
 
+        partnerAsm_.firstPlayedLine = static_cast<uint8_t>(firstLine);
         partnerAsm_.started = true;
         lastStartedConvMs_  = (nowMs != 0u) ? nowMs : 1u;
 
-        GCIV_LOG("ConversationSync: Partner started conv#%u (phone=%d sub=%d spk=%u lines=%u active=%d l0='%s')",
+        GCIV_LOG("ConversationSync: Partner started conv#%u (phone=%d sub=%d spk=%u lines=%u active=%d l0='%s' from=%u)",
                  partnerAsm_.convId, partnerAsm_.isPhone ? 1 : 0, partnerAsm_.displaySub ? 1 : 0,
-                 addedSpk, static_cast<unsigned>(partnerAsm_.expectedLines),
-                 activeNow ? 1 : 0, partnerAsm_.lines[0].audioRef);
+                 addedSpk, endLine - firstLine, activeNow ? 1 : 0,
+                 partnerAsm_.lines[firstLine].audioRef, firstLine);
         if (net && net->IsConnected()) {
             telem::EmitEvent(*net, lx, ly, lz, "P_CNV2 %u p=%d s=%u l=%u act=%d",
                              partnerAsm_.convId, partnerAsm_.isPhone ? 1 : 0,
@@ -458,6 +478,8 @@ private:
 
     void ResetPartnerPlayback() {
         StopOwnedPlayback();
+        nativeHoldDeadline_ = 0;
+        nativeOriginalDeadline_ = 0;
         partnerAsm_.Reset();
         abortedConvId_ = 0;
         lastStartedConvMs_ = 0;
@@ -476,6 +498,43 @@ private:
         playbackOwner_ = {};
         iv::AbortScriptedConversation(false);
         GCIV_LOG("ConversationSync: Partner aborted synced conv#%u", id);
+    }
+
+    void PaceOwnedPlayback(bool ownsPlayback) {
+        if (!ownsPlayback) {
+            nativeHoldDeadline_ = 0;
+            return;
+        }
+        const uintptr_t exe = IVHooks::Instance().GetExeBase();
+        if (partnerAsm_.convId != playbackOwner_.Id() || !partnerAsm_.hostPaced || exe == 0u) return;
+        // In CE 1.2.0.59 this comparison gates advancement after the
+        // current sound ends. Keep the queued clip and engine preloading
+        // intact. A short rolling deadline also expires if ticks stop.
+        constexpr uint8_t kDeadlineCompare[] = {0x39, 0xB3, 0xD8, 0x2B, 0x00, 0x00, 0x72, 0x08};
+        const auto* code = reinterpret_cast<const uint8_t*>(exe + 0x5A772Eu);
+        if (std::memcmp(code, kDeadlineCompare, sizeof(kDeadlineCompare)) != 0) return;
+        auto* base = reinterpret_cast<uint8_t*>(exe + kConvStructRva);
+        int16_t nativeLine = -1;
+        uint32_t deadline = 0;
+        std::memcpy(&nativeLine, base + 0x2BD0u, sizeof(nativeLine));
+        std::memcpy(&deadline, base + 0x2BD8u, sizeof(deadline));
+
+        if (!partnerAsm_.HoldNextLine(nativeLine)) {
+            if (nativeHoldDeadline_ != 0 && deadline == nativeHoldDeadline_) {
+                std::memcpy(base + 0x2BD8u, &nativeOriginalDeadline_, sizeof(deadline));
+            }
+            nativeHoldDeadline_ = 0;
+            return;
+        }
+        uint32_t gameTime = 0;
+        iv::Call<void>(0x022B2DA9u, &gameTime);
+        const uint32_t holdUntil = gameTime + 250u;
+        if (nativeHoldDeadline_ == 0 || deadline != nativeHoldDeadline_) {
+            nativeOriginalDeadline_ = deadline;
+        }
+        if (policy::TimeDiffMs(holdUntil, nativeOriginalDeadline_) <= 0) return;
+        nativeHoldDeadline_ = holdUntil;
+        std::memcpy(base + 0x2BD8u, &nativeHoldDeadline_, sizeof(deadline));
     }
 
     static uint64_t NativePlaybackSignature(int16_t& line) {
@@ -563,12 +622,16 @@ private:
     uint32_t lastHostConvId_      = 0;
     uint32_t lastHostConvLines_   = 0;
     int16_t  maxObservedHostLine_ = -1;
+    uint32_t hostFirstRelayedLine_ = 0;
+    bool     hostPaced_ = false;
 
     policy::ConversationAssembly partnerAsm_{};
     policy::ConversationSource  source_{};
     policy::ConversationPlaybackOwner playbackOwner_{};
     std::deque<EarlyFragment>   earlyFragments_;
     std::vector<PendingGxt>      partnerPendingGxts_;
+    uint32_t                     nativeHoldDeadline_ = 0;
+    uint32_t                     nativeOriginalDeadline_ = 0;
     uint32_t                     abortedConvId_ = 0;
     uint32_t                     lastStartedConvMs_ = 0;
 };
