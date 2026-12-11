@@ -7,6 +7,7 @@
 // action is injected via small callbacks in Hooks.
 
 #include "../shared/mission_ped_outfit.hpp"
+#include "../shared/ped_combat_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
 #include "deep_telemetry.hpp"
@@ -45,6 +46,8 @@ struct SyncedPedEntry {
     float         lastWalkGoalZ = 0.0f;
     uint32_t      hitReactUntilMs = 0;
     uint32_t      lethalHitMs = 0;
+    uint32_t      lastLocalHitMs = 0;
+    bool          lastKnownDead = false;
     uint32_t      spawnMs = 0;
     bool          physicsWoken = false;
     uint32_t      lastVertSnapMs = 0;
@@ -615,6 +618,10 @@ public:
             e.lastKillTryMs   = 0;
             e.killRetries     = 0;
             e.lastKnownHealth = (e.data.health > 0) ? static_cast<uint32_t>(e.data.health) : 200u;
+            e.lastKnownDead = false;
+            e.lastLocalHitMs = 0;
+            e.lethalHitMs = 0;
+            e.hitReactUntilMs = 0;
             iv::SetCharHealth(p, e.lastKnownHealth);
             iv::SetCharShootRate(p, 100u);
             iv::SetCharAccuracy(p, 15u); // authentic muzzle flash/suppression without laser-shredding Partner
@@ -660,45 +667,18 @@ public:
                 e.physicsWoken = true;
             }
 
-            // Detect Partner damage dealt to this synced ped -> relay to Host!
-            // Run even if the lethal shot killed the ped on this exact frame so
-            // one-shot headshots still relay EntityDamage and arm lethal-blow grace.
-            if ((e.data.flags & NPF_DEAD) == 0 &&
-                !policy::CollisionAndDamageGuard::IsWithinLethalBlowGrace(e.lethalHitMs, nowMs)) {
-                uint32_t curHp = 0;
-                iv::GetCharHealth(e.handle, &curHp);
-                bool hitByLocal = iv::HasCharBeenDamagedByChar(e.handle, localPed, false);
-                if (hitByLocal) {
-                    iv::ClearCharLastDamageEntity(e.handle);
-                    int delta = static_cast<int>(e.lastKnownHealth) - static_cast<int>(curHp);
-                    bool deadNow = (curHp == 0 || iv::IsCharDead(e.handle));
-                    if (deadNow && delta < 200) delta = 200;
-                    else if (delta < 18) delta = 25;
-                    EntityDamagePayload dmg{};
-                    dmg.attackerPlayerId = net.GetLocalPlayerId();
-                    dmg.targetNetId      = e.netId;
-                    iv::GetCurrentCharWeapon(localPed, &dmg.weaponHash);
-                    dmg.damage           = static_cast<int16_t>(std::min(delta, 500));
-                    dmg.isVehicle        = 0;
-                    dmg.isHeadshot       = (deadNow || curHp <= 100 || delta >= 100) ? 1 : 0;
-                    net.SendReliable(MsgType::EntityDamage, dmg);
-                    if (deadNow) {
-                        e.lethalHitMs = (nowMs != 0) ? nowMs : 1u;
+            const bool hostDead = (e.data.flags & NPF_DEAD) != 0;
+            if (!hostDead) {
+                CapturePartnerHit(e, localPed, nowMs, net);
+                if (e.lastKnownDead) {
+                    if (!policy::CollisionAndDamageGuard::IsWithinLethalBlowGrace(e.lethalHitMs, nowMs)) {
+                        // The replica can die from local crossfire or a hit the
+                        // Host rejected. Recreate it from the surviving original.
+                        SafeDeletePed(e.handle);
                     }
-                    // Let Euphoria punch/shot hit-react & ragdoll animations play out naturally!
-                    e.hitReactUntilMs = nowMs + 1400u;
-                    e.lastMoveTaskMs  = nowMs + 1400u;
+                    ++it;
+                    continue;
                 }
-                e.lastKnownHealth = curHp;
-            }
-
-            // Lethal-blow grace: never snap/stand a freshly killed ped upright
-            // before the Host relays the authoritative NPF_DEAD state.
-            if (iv::IsCharDead(e.handle) &&
-                policy::CollisionAndDamageGuard::IsWithinLethalBlowGrace(e.lethalHitMs, nowMs)) {
-                e.lastKnownHealth = 0;
-                ++it;
-                continue;
             }
 
             // Apply authoritative dead / health state from Host
@@ -746,7 +726,7 @@ public:
                 uint32_t curHp = 200;
                 iv::GetCharHealth(e.handle, &curHp);
                 uint32_t hostHp = static_cast<uint32_t>(e.data.health);
-                if (curHp > hostHp + 10u) {
+                if (curHp != hostHp) {
                     iv::SetCharHealth(e.handle, hostHp);
                     e.lastKnownHealth = hostHp;
                 }
@@ -887,6 +867,9 @@ public:
                 float horizD = std::hypot(cx - target.posX, cy - target.posY);
                 const bool hasGun       = ASP::IsRangedFirearm(desiredWep);
                 const bool npcShooting  = hasGun && !ragdolling && !inHitReact && ((e.data.flags & NPF_SHOOTING) != 0);
+                const bool retaliating = npcShooting && policy::PedCombatPolicy::ShouldRetaliate(
+                    e.data.flags, e.lastLocalHitMs, nowMs, !iv::IsCharDead(localPed),
+                    Math::Dist3D(cx, cy, cz, lx, ly, lz));
                 const bool npcCombatAim = hasGun && !ragdolling && !inHitReact && ((e.data.flags & NPF_IN_COMBAT) != 0) &&
                                           (spd <= 0.65f && d < 2.4f);
                 const auto wantAimMode  = ASP::DesiredMode(false, npcCombatAim, npcShooting, desiredWep);
@@ -932,6 +915,9 @@ public:
                 } else if (gunActive) {
                     // Priority: keep CTaskComplexGun alive without walk/heading clobber!
                     float ax = e.data.aimX, ay = e.data.aimY, az = e.data.aimZ;
+                    if (retaliating) {
+                        ax = lx; ay = ly; az = lz + 0.25f;
+                    }
                     ASP::SanitizeAimPoint(cx, cy, cz, target.heading, ax, ay, az);
                     int32_t aimSt = 7;
                     if (e.lastAimMode == ASP::Mode::Shoot) iv::GetScriptTaskStatus(e.handle, 0x24u, &aimSt);
@@ -1011,6 +997,37 @@ public:
 
             ++it;
         }
+    }
+
+    static void CapturePartnerHit(SyncedPedEntry& e, iv::Ped localPed, uint32_t nowMs, NetClient& net) {
+        if (e.lastKnownDead) return;
+        uint32_t hp = 0;
+        iv::GetCharHealth(e.handle, &hp);
+        const bool dead = iv::IsCharDead(e.handle);
+        const bool localDamage = iv::HasCharBeenDamagedByChar(e.handle, localPed, false);
+        const auto hit = policy::PedCombatPolicy::CaptureHit(e.lastKnownHealth, hp, e.lastKnownDead,
+                                                             dead, localDamage);
+        e.lastKnownHealth = hp;
+        e.lastKnownDead = dead;
+        if (localDamage) iv::ClearCharLastDamageEntity(e.handle);
+        if (!hit.damage) return;
+
+        EntityDamagePayload dmg{};
+        dmg.attackerPlayerId = net.GetLocalPlayerId();
+        dmg.targetNetId = e.netId;
+        iv::GetCurrentCharWeapon(localPed, &dmg.weaponHash);
+        dmg.damage = static_cast<int16_t>(hit.damage);
+        dmg.isHeadshot = hit.lethal ? 1 : 0;
+        net.SendReliable(MsgType::EntityDamage, dmg);
+        const uint32_t stamp = nowMs != 0 ? nowMs : 1u;
+        e.lastLocalHitMs = stamp;
+        if (hit.lethal) e.lethalHitMs = stamp;
+        e.hitReactUntilMs = nowMs + policy::PedCombatPolicy::kHitHoldMs;
+        e.lastMoveTaskMs = e.hitReactUntilMs;
+#if defined(GCIV_DEV_TELEMETRY)
+        GCIV_LOG("Combat: local hit net=%u hp=%u damage=%u lethal=%d", e.netId, hp,
+                 hit.damage, hit.lethal ? 1 : 0);
+#endif
     }
 
     // Delete every spawned synced ped via SafeDeletePed so seated NPCs vacate cars

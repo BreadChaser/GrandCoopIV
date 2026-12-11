@@ -5,6 +5,7 @@
 #include "shared/cutscene_policy.hpp"
 #include "shared/mission_blip_policy.hpp"
 #include "shared/mission_ped_outfit.hpp"
+#include "shared/ped_combat_policy.hpp"
 #include "shared/sync_policies.hpp"
 #include "shared/protocol.hpp"
 #include "session_policy_cases.hpp"
@@ -25,6 +26,43 @@ void Check(bool cond, const char* name) {
         ++g_failures;
         std::printf("FAIL: %s\n", name);
     }
+}
+
+void TestPedCombatPolicy() {
+    using gciv::policy::PedCombatPolicy;
+    const auto grazed = PedCombatPolicy::CaptureHit(200, 193, false, false, true);
+    Check(grazed.damage == 7 && !grazed.lethal, "a graze relays the actual damage");
+    const auto hurt = PedCombatPolicy::CaptureHit(245, 112, false, false, true);
+    Check(hurt.damage == 133 && !hurt.lethal, "a heavy hit cannot turn into a lethal shot");
+    const auto lethal = PedCombatPolicy::CaptureHit(105, 100, false, true, true);
+    Check(lethal.damage == 5 && lethal.lethal, "a lethal hit from low health keeps its lethal marker");
+    Check(PedCombatPolicy::CaptureHit(200, 100, false, true, false).damage == 0,
+          "local crossfire cannot be credited to the partner");
+    Check(PedCombatPolicy::CaptureHit(100, 100, true, true, true).damage == 0,
+          "a corpse cannot repeat a lethal hit");
+    Check(PedCombatPolicy::CaptureHit(200, 200, false, false, true).damage == 0,
+          "a stale damage source cannot invent new damage");
+
+    gciv::EntityDamagePayload report{};
+    report.damage = 5;
+    Check(PedCombatPolicy::DamageOnHost(report, 800) == 5,
+          "the original ped loses the reported amount");
+    report.isHeadshot = 1;
+    Check(PedCombatPolicy::DamageOnHost(report, 800) >= 800,
+          "a lethal hit can finish an original with more health than the replica");
+    report.damage = 0;
+    Check(PedCombatPolicy::DamageOnHost(report, 200) == 0,
+          "a lethal flag alone cannot damage the original");
+
+    constexpr uint16_t fighting = gciv::NPF_MISSION_PED | gciv::NPF_IN_COMBAT | gciv::NPF_SHOOTING;
+    Check(PedCombatPolicy::ShouldRetaliate(fighting, 100, 2000, true, 14.0f),
+          "an active mission gunman can fire back at the partner");
+    Check(!PedCombatPolicy::ShouldRetaliate(gciv::NPF_MISSION_PED, 100, 2000, true, 14.0f),
+          "idle mission actors keep following their scripted actions");
+    Check(!PedCombatPolicy::ShouldRetaliate(fighting, 100, 3100, true, 14.0f),
+          "retaliation expires if the partner stops attacking");
+    Check(!PedCombatPolicy::ShouldRetaliate(fighting, 100, 2000, false, 14.0f),
+          "retaliation cannot target a downed partner");
 }
 
 void CheckNear(float a, float b, const char* name, float eps = 1e-4f) {
@@ -1725,6 +1763,7 @@ int main() {
     TestScriptObjectSyncPolicy();
     TestVehicleVisualPolicy();
     TestRemoteAnimPolicy();
+    TestPedCombatPolicy();
     TestLocalMissionStartPolicy();
     TestCutsceneStagePolicy();
     TestCutsceneRoomPolicy();

@@ -492,7 +492,6 @@ public:
             GCIV_LOG("WorldSync: Dropped BulletShot with invalid coords");
             return;
         }
-        iv::FireSingleBullet(bs.fromX, bs.fromY, bs.fromZ, bs.toX, bs.toY, bs.toZ, 1);
         auto it = remoteSync_.Players().find(bs.shooterPlayerId);
         if (it != remoteSync_.Players().end()) {
             RemotePlayer& rp = it->second;
@@ -531,9 +530,17 @@ public:
             if (it != pedSync_.HostPedNetToHandle().end() && iv::DoesCharExist(it->second)) {
                 iv::Ped p = it->second;
                 if (!iv::IsCharDead(p)) {
-                    uint32_t hitPts = static_cast<uint32_t>(std::max<int16_t>(dmg.damage, 1));
-                    if (dmg.isHeadshot) hitPts = std::max<uint32_t>(hitPts, 200u);
-                    iv::DamageChar(p, hitPts, false);
+                    uint32_t hp = 0;
+                    iv::GetCharHealth(p, &hp);
+                    const uint32_t hitPoints = policy::PedCombatPolicy::DamageOnHost(dmg, hp);
+                    iv::DamageChar(p, hitPoints, false);
+#if defined(GCIV_DEV_TELEMETRY)
+                    uint32_t after = 0;
+                    iv::GetCharHealth(p, &after);
+                    GCIV_LOG("Combat: partner %u hit original net=%u hp=%u->%u damage=%u lethal=%u",
+                             dmg.attackerPlayerId, dmg.targetNetId, hp, after, hitPoints,
+                             static_cast<unsigned>(dmg.isHeadshot));
+#endif
                 }
             }
         }

@@ -17,6 +17,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     portable sync rules (snapshot interpolation, dedupe, wanted/radio/crash/conversation/
     seat/aim/roster policies). Must stay compilable by plain Linux g++.
   - `mission_blip_policy.hpp` — mission objective fallback rules.
+  - `ped_combat_policy.hpp` — partner hit attribution, host damage, and NPC retaliation bounds.
 - `src/server/main.cpp` — standalone relay server (Linux + 32-bit Windows builds).
 - `src/client/` — game-side code, all headers are include-once-per-TU style:
   - `loader_main.cpp` — **GrandCoopIV.asi** (permanent loader): pattern-scans GTAIV.exe,
