@@ -403,7 +403,9 @@ public:
         if (partnerInCutscene) return;
         if (!partnerAsm_.IsComplete() || !partnerPendingGxts_.empty()) return;
         const uint32_t firstLine = partnerAsm_.FirstPlaybackLine();
-        const uint32_t endLine = partnerAsm_.PlaybackEndLine();
+        // Keep the remaining clips queued on recovery so the native player can preload
+        // the next clip while the cued one plays. The Host still gates advancement.
+        const uint32_t endLine = partnerAsm_.expectedLines;
 
         // Clear any stuck m_bActive before starting (Start() at 0x009A8B33 fails if m_bActive != 0!)
         iv::AbortScriptedConversation(false);

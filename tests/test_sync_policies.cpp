@@ -570,13 +570,12 @@ void TestInterruptedPacedDialogue() {
     Check(dialogue.HasResumeCue(22030) && dialogue.FirstPlaybackLine() == 5, "cnvResume.resumeFromFifthLine");
     Check(!dialogue.HasResumeCue(23200), "cnvResume.rejectStaleCue");
     dialogue.PrepareResume();
-    Check(dialogue.PlaybackEndLine() == 6, "cnvResume.playOneCuedLine");
     dialogue.MarkPlaybackStarted(5);
-    Check(!dialogue.HoldNextLine(0), "cnvResume.recoveryDoesNotHoldFinishedClip");
+    Check(dialogue.HoldNextLine(0), "cnvResume.holdPreloadedNextClip");
     Check(!dialogue.HasResumeCue(22040), "cnvResume.atMostOncePerCue");
     Check(dialogue.OnCue(9, 6, 24000) && dialogue.HasResumeCue(24010), "cnvResume.finalCue");
-    dialogue.PrepareResume();
-    dialogue.MarkPlaybackStarted(6);
+    Check(!dialogue.HoldNextLine(0), "cnvResume.releasePreloadedNextClipOnCue");
+    dialogue.ObservePlaybackLine(1);
     Check(!dialogue.HasResumeCue(24011), "cnvResume.completedDoesNotRestart");
     dialogue.Reset();
     Check(!dialogue.HasResumeCue(24012), "cnvResume.abortClearsResumeState");

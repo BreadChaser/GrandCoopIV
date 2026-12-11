@@ -90,7 +90,6 @@ struct ConversationAssembly {
     uint8_t  expectedLines    = 0;
     bool     started          = false;
     bool     hostPaced        = false;
-    bool     recovering       = false;
     uint8_t  cuedLine         = 0;
     uint8_t  firstPlayedLine  = 0;
     uint8_t  nextUnplayedLine = 0;
@@ -125,7 +124,6 @@ struct ConversationAssembly {
         expectedLines = 0;
         started = false;
         hostPaced = false;
-        recovering = false;
         cuedLine = 0;
         firstPlayedLine = 0;
         nextUnplayedLine = 0;
@@ -217,12 +215,7 @@ struct ConversationAssembly {
     uint32_t FirstPlaybackLine() const { return hostPaced ? cuedLine : 0u; }
 
     void PrepareResume() {
-        recovering = true;
         started = false;
-    }
-
-    uint32_t PlaybackEndLine() const {
-        return recovering ? FirstPlaybackLine() + 1u : expectedLines;
     }
 
     void MarkPlaybackStarted(uint32_t firstLine) {
@@ -246,7 +239,7 @@ struct ConversationAssembly {
     }
 
     bool HoldNextLine(int16_t localLine) const {
-        if (!hostPaced || !started || recovering || localLine < 0) return false;
+        if (!hostPaced || !started || localLine < 0) return false;
         const uint32_t playing = firstPlayedLine + static_cast<uint32_t>(localLine);
         return playing >= cuedLine && playing + 1u < expectedLines;
     }
