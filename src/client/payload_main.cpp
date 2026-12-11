@@ -346,10 +346,11 @@ private:
                 break;
             }
             case MsgType::PedBatch: {
-                if (len < sizeof(PedBatchPayload)) break;
+                if (isHost || len < sizeof(PedBatchPayload) || hdr.senderId != net_.GetHostPlayerId() ||
+                    policy::TimeDiffMs(hdr.seq, net_.GetHostSinceSequence()) <= 0) break;
                 PedBatchPayload pb{};
                 std::memcpy(&pb, data, sizeof(pb));
-                world_.OnPedBatch(pb, isHost, nowMs);
+                world_.OnPedBatch(pb, hdr.senderId, hdr.seq, nowMs);
                 break;
             }
             case MsgType::BulletShot: {

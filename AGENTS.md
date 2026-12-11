@@ -11,6 +11,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `loader_api.hpp` — `LoaderHostApi` C ABI bridge + payload entry-point typedefs.
   - `deferred_gameplay_packets.hpp` — reliable gameplay events held while the game is loading or recovering.
   - `scripted_camera_policy.hpp` — scripted-camera pose bounds and partner viewing limits.
+  - `mission_ped_outfit.hpp` — accumulates mission NPC clothing samples from PedBatch and reapplies them on respawn.
   - `cutscene_policy.hpp` — cutscene transitions, names, and room selection shared by client and server.
   - `sync_policies.hpp` / `conversation_policy.hpp` / `remote_roster_policy.hpp` — pure,
     portable sync rules (snapshot interpolation, dedupe, wanted/radio/crash/conversation/
@@ -36,7 +37,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `vehicle_sync_state.hpp` — tracked vehicle snapshots and occupied-car handoffs
     during role changes and payload reloads.
   - `ped_sync_helper.hpp` — `PedSyncHelper` + `SyncedPedEntry`: Host ped scanning /
-    batch packing and Partner synced-ped spawning, interpolation, damage relay and
+    batch packing and Partner synced-ped spawning, outfits, interpolation, damage relay and
     cleanup. Wired into `WorldSync` through small hooks (zero circular include).
   - `weapon_sync_helper.hpp` — `WeaponSyncHelper`, `SnapshotPedWeapons`,
     `RestorePedWeapons`: Host -> Partner 8-slot weapon acquisition/ammo sync over

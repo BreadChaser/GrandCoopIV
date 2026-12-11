@@ -6,6 +6,7 @@
 // No dependency on world_sync.hpp (no circular include): every cross-subsystem
 // action is injected via small callbacks in Hooks.
 
+#include "../shared/mission_ped_outfit.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
 #include "deep_telemetry.hpp"
@@ -55,6 +56,7 @@ struct SyncedPedEntry {
     float         lastAimY = 0.0f;
     float         lastAimZ = 0.0f;
     ext::PedPoseRing poses;
+    policy::MissionPedOutfit outfit;
 };
 
 class PedSyncHelper {
@@ -72,9 +74,12 @@ public:
     void Configure(Hooks hooks) { hooks_ = std::move(hooks); }
 
     // --- Incoming PedBatch (Partner side) ---
-    void OnPedBatch(const PedBatchPayload& batch, bool isHost, uint32_t nowMs,
-                    bool partnerInCutscene) {
-        if (isHost) return;
+    void OnPedBatch(const PedBatchPayload& batch, uint32_t source, uint32_t sequence,
+                    uint32_t nowMs, bool partnerInCutscene) {
+        if (outfitSource_ != source) {
+            for (auto& pair : partnerPeds_) pair.second.outfit = {};
+            outfitSource_ = source;
+        }
         lastAnyPedBatchRecvMs_ = nowMs;
         uint8_t cnt = std::min<uint8_t>(batch.count, MAX_PEDS_PER_BATCH);
         for (uint8_t i = 0; i < cnt; ++i) {
@@ -86,6 +91,7 @@ public:
             entry.netId      = pd.netId;
             entry.data       = pd;
             entry.lastRecvMs = nowMs;
+            if ((pd.flags & NPF_MISSION_PED) != 0) entry.outfit.Observe(pd.modelHash, sequence, pd.reserved);
             PushPedPose(entry, pd, nowMs);
         }
     }
@@ -259,6 +265,7 @@ public:
                 if (c.shooting)            f |= NPF_SHOOTING;
                 if (c.vehNet != 0)         f |= NPF_IN_VEHICLE;
                 dst.flags = f;
+                if (c.isMission) SampleOutfit(c.ped, outfitComponent_, dst.reserved);
             }
             batch.count = outCount;
             net.SendUnreliable(MsgType::PedBatch, batch);
@@ -269,6 +276,7 @@ public:
         if (cands.size() > MAX_PEDS_PER_BATCH) {
             SendPedBatch(MAX_PEDS_PER_BATCH, 8u, 0);
         }
+        outfitComponent_ = (outfitComponent_ + 1u) % policy::MissionPedOutfit::kComponentCount;
     }
 
     static void SafeDeletePed(iv::Ped& p) {
@@ -587,6 +595,7 @@ public:
             ++activeSpawnedPeds;
             ++totalPedPool;
             iv::SetCharDefaultComponentVariation(p);
+            e.outfit.OnSpawn();
             iv::SetCharAsMissionChar(p);
             iv::SetBlockingOfNonTemporaryEvents(p, true);
             iv::SetCharDropsWeaponsWhenDead(p, false);
@@ -641,6 +650,8 @@ public:
                 ++it;
                 continue;
             }
+
+            ApplyOutfit(e);
 
             // One-shot post-spawn physics wake once collision settles
             if (policy::PedVerticalSyncPolicy::ShouldWakeSpawnPhysics(e.spawnMs, e.physicsWoken, nowMs)) {
@@ -1019,6 +1030,8 @@ public:
         hostPedNetToHandle_.clear();
         hostVehSeatPedNet_.clear();
         hostPedLastShotMs_.clear();
+        outfitComponent_ = 0;
+        outfitSource_ = 0;
     }
 
     // --- Accessors used by WorldSync / telemetry ---
@@ -1031,6 +1044,31 @@ public:
     const std::unordered_map<uint32_t, iv::Ped>& HostPedNetToHandle() const { return hostPedNetToHandle_; }
 
 private:
+    static void SampleOutfit(iv::Ped ped, uint32_t component, uint8_t (&sample)[3]) {
+        const uint32_t drawable = iv::GetCharDrawableVariation(ped, component);
+        const uint32_t texture = iv::GetCharTextureVariation(ped, component);
+        if (drawable > UINT8_MAX || texture > UINT8_MAX) return;
+        sample[0] = static_cast<uint8_t>(component + 1u);
+        sample[1] = static_cast<uint8_t>(drawable);
+        sample[2] = static_cast<uint8_t>(texture);
+    }
+
+    static void ApplyOutfit(SyncedPedEntry& entry) {
+        if ((entry.data.flags & NPF_MISSION_PED) == 0) return;
+        for (uint32_t index = 0; index < policy::MissionPedOutfit::kComponentCount; ++index) {
+            const auto* part = entry.outfit.Pending(entry.data.modelHash, index);
+            if (!part) continue;
+            uint32_t model = 0;
+            iv::GetCharModel(entry.handle, &model);
+            if (model != entry.data.modelHash) return;
+            entry.outfit.MarkApplied(index);
+            if (part->drawable >= iv::GetNumberOfCharDrawableVariations(entry.handle, index)) continue;
+            const uint32_t textures = iv::GetNumberOfCharTextureVariations(entry.handle, index, part->drawable);
+            if (part->texture >= std::max(1u, textures)) continue;
+            iv::SetCharComponentVariation(entry.handle, index, part->drawable, part->texture);
+        }
+    }
+
     struct HostSeatNetSlot {
         uint32_t netId      = 0;
         uint32_t lastUsedMs = 0;
@@ -1108,6 +1146,8 @@ private:
     std::unordered_map<iv::Ped, uint32_t>         hostPedLastShotMs_;
     std::vector<iv::Ped>                         tmpPeds_;
     uint32_t                                     lastAnyPedBatchRecvMs_ = 0;
+    uint32_t                                     outfitComponent_ = 0;
+    uint32_t                                     outfitSource_ = 0;
 };
 
 } // namespace gciv

@@ -3,6 +3,7 @@
 
 #include "shared/bowling_policy.hpp"
 #include "shared/cutscene_policy.hpp"
+#include "shared/mission_ped_outfit.hpp"
 #include "shared/sync_policies.hpp"
 #include "shared/protocol.hpp"
 #include "session_policy_cases.hpp"
@@ -554,6 +555,42 @@ void TestWardrobeCodec() {
     Check(!WardrobeCodec::DecodeHex("SHORT", outD, outT), "wardrobe.rejectShort");
     Check(!WardrobeCodec::DecodeHex("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ", outD, outT), "wardrobe.rejectNonHex");
     Check(!WardrobeCodec::DecodeHex(nullptr, outD, outT), "wardrobe.rejectNull");
+}
+
+void TestMissionPedOutfit() {
+    gciv::policy::MissionPedOutfit outfit;
+    constexpr uint32_t merchant = 100, otherModel = 200;
+    const uint8_t legacy[3] = {0, 0, 0};
+    const uint8_t invalid[3] = {12, 2, 1};
+    const uint8_t trousers[3] = {3, 2, 1};
+    const uint8_t oldTrousers[3] = {3, 0, 0};
+    const uint8_t shirt[3] = {2, 4, 0};
+    outfit.Observe(merchant, 10, legacy);
+    outfit.Observe(merchant, 11, invalid);
+    Check(outfit.Pending(merchant, 2) == nullptr, "missionOutfit.legacyAndInvalidIgnored");
+
+    outfit.Observe(merchant, 20, trousers);
+    outfit.Observe(merchant, 19, shirt);
+    outfit.Observe(merchant, 18, oldTrousers);
+    const auto* pants = outfit.Pending(merchant, 2);
+    Check(pants && pants->drawable == 2 && pants->texture == 1, "missionOutfit.latestTrousers");
+    Check(outfit.Pending(merchant, 1) != nullptr, "missionOutfit.outOfOrderShirt");
+    Check(outfit.Pending(otherModel, 2) == nullptr, "missionOutfit.wrongModel");
+    outfit.MarkApplied(2);
+    outfit.Observe(merchant, 21, trousers);
+    Check(outfit.Pending(merchant, 2) == nullptr, "missionOutfit.unchangedSample");
+    outfit.OnSpawn();
+    Check(outfit.Pending(merchant, 2) != nullptr, "missionOutfit.reapplyOnRespawn");
+
+    outfit.Observe(otherModel, 22, trousers);
+    outfit.Observe(merchant, 21, shirt);
+    Check(outfit.Pending(otherModel, 1) == nullptr, "missionOutfit.modelChangeClearsOldShirt");
+    Check(outfit.Pending(merchant, 1) == nullptr, "missionOutfit.oldPacketCannotChangeModel");
+    outfit.Observe(merchant, 25, trousers);
+    outfit.Observe(merchant, 24, shirt);
+    Check(outfit.Pending(merchant, 1) == nullptr, "missionOutfit.rejectPacketFromEarlierModelLifetime");
+    outfit.Observe(merchant, 26, shirt);
+    Check(outfit.Pending(merchant, 1) != nullptr, "missionOutfit.acceptNewModelComponent");
 }
 
 void TestVehicleWheelDrivePolicy() {
@@ -1625,6 +1662,7 @@ int main() {
     gciv::tests::TestRemoteAvatarStreamingPolicy(Check);
     TestLocalGameplaySafetyPolicy();
     TestWardrobeCodec();
+    TestMissionPedOutfit();
     TestVehicleWheelDrivePolicy();
     TestBowlingSync();
     TestScriptObjectSyncPolicy();

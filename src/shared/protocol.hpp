@@ -260,7 +260,7 @@ struct SyncedPedData {
     float    aimX, aimY, aimZ;
     uint32_t vehNetId;
     int8_t   seatIndex;
-    uint8_t  reserved[3];
+    uint8_t  reserved[3]; // Mission outfit: component + 1 (0 = absent), drawable, texture
 };
 
 static constexpr int MAX_PEDS_PER_BATCH = 20;

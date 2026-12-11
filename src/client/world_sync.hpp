@@ -481,8 +481,8 @@ public:
         vehicleSync_.OnVehicleBatch(batch, senderId, localId, hostPlayerId_, isHost, nowMs, cutscene_.PartnerIn());
     }
 
-    void OnPedBatch(const PedBatchPayload& batch, bool isHost, uint32_t nowMs) {
-        pedSync_.OnPedBatch(batch, isHost, nowMs, cutscene_.PartnerIn());
+    void OnPedBatch(const PedBatchPayload& batch, uint32_t source, uint32_t sequence, uint32_t nowMs) {
+        pedSync_.OnPedBatch(batch, source, sequence, nowMs, cutscene_.PartnerIn());
     }
 
     void OnBulletShot(const BulletShotPayload& bs, uint32_t localId) {
