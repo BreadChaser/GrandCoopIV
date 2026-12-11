@@ -1155,7 +1155,7 @@ struct DriverSeatArbitrationPolicy {
                                           uint32_t nowMs,
                                           uint32_t maxAgeMs = kHostStateFreshMs) {
         if (vehNetId == 0u || !hasHostState || !hostInVehicle) return false;
-        if (hostVehNetId != vehNetId || hostSeatIndex >= 0) return false;
+        if (hostVehNetId != vehNetId || hostSeatIndex != -1) return false;
         int32_t age = TimeDiffMs(nowMs, hostLastStateMs);
         return age >= 0 && static_cast<uint32_t>(age) <= maxAgeMs;
     }

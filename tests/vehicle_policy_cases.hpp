@@ -45,6 +45,14 @@ inline void TestMissionSeatPolicy(void (*Check)(bool, const char*)) {
     Check(Seat::SeatBit(-2) == 0 && Seat::SeatBit(8) == 0, "no seat or an invalid seat cannot claim the driver");
     Check(Seat::IsActive(0xFFFFFF00u, 0x100u), "a seat reservation survives tick wrap");
     Check(!Seat::IsActive(1000, 1000 + Seat::kClaimMs), "an unfulfilled reservation expires");
+    Check(Seat::CanReserveForGroupMember(true, false, 2.0f, 0.0f),
+          "a story follower at the door can board without an explicit script task");
+    Check(!Seat::CanReserveForGroupMember(true, true, 2.0f, 0.0f),
+          "a follower already in a vehicle does not displace the partner");
+    Check(!Seat::CanReserveForGroupMember(true, false, 2.0f, 5.0f),
+          "a nearby follower cannot eject the partner from a moving ride");
+    Check(!Seat::CanReserveForGroupMember(false, false, 2.0f, 0.0f),
+          "ambient group members cannot claim a story seat");
     Check(Seat::HostOwnsDriver(false, true, 0), "a partner cannot take steering from an original NPC driver");
     Check(Seat::HostOwnsDriver(false, false, Seat::kDriverBit), "a scripted driver has priority before getting in");
     Check(!Seat::HostOwnsDriver(false, false, front), "a passenger claim leaves steering with the partner");
@@ -231,6 +239,8 @@ inline void TestDriverSeatArbitrationPolicy(void (*Check)(bool, const char*)) {
     Check(!DriverSeatArbitrationPolicy::ShouldPartnerSendVehicleUpdate(637u, false, false), "drv.send_not_drv");
     Check(DriverSeatArbitrationPolicy::ShouldPartnerSendVehicleUpdate(0u, true, true), "drv.send_unsynced_ok");
 
+    Check(!DriverSeatArbitrationPolicy::IsHostAuthoritativeDriver(10, true, true, 10, -2, 1000, 1100),
+          "an unknown seat cannot claim driver authority");
     Check(!DriverSeatArbitrationPolicy::ShouldHostAcceptPartnerVehicleUpdate(true, true), "drv.host_reject");
     Check(DriverSeatArbitrationPolicy::ShouldHostAcceptPartnerVehicleUpdate(true, false), "drv.host_accept_pass");
     Check(DriverSeatArbitrationPolicy::ShouldHostAcceptPartnerVehicleUpdate(false, false), "drv.host_accept_pcar");

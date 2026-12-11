@@ -33,6 +33,11 @@ struct MissionSeatPolicy {
         return requestedAt != 0 && nowMs - requestedAt < kClaimMs;
     }
 
+    static bool CanReserveForGroupMember(bool scriptOwned, bool riding,
+                                         float distanceToCar, float carSpeed) {
+        return scriptOwned && !riding && distanceToCar <= 3.8f && carSpeed <= 1.0f;
+    }
+
     static bool HostOwnsDriver(bool hostIsDriver, bool missionNpcIsDriver, uint16_t claims) {
         return hostIsDriver || missionNpcIsDriver || IsClaimed(claims, kDriver);
     }

@@ -375,7 +375,11 @@ public:
 
     void OnRoleUpdate(uint32_t newHostId, uint32_t localId, uint32_t seq, uint32_t nowMs) {
         const bool wasHost = localIsHost_;
-        if (newHostId != hostPlayerId_) cutscene_.OnHostChanged(seq);
+        if (newHostId != hostPlayerId_) {
+            cutscene_.OnHostChanged(seq);
+            MissionVehicleSeats::Instance().Clear();
+            MissionCombatObjectives::Instance().Reset();
+        }
         hostPlayerId_ = newHostId;
         if (localId != 0u) localIsHost_ = (newHostId == localId);
         remoteSync_.SetHostPlayerId(newHostId);
@@ -507,7 +511,7 @@ public:
     }
 
     void OnEntityDamage(const EntityDamagePayload& dmg, bool isHost) {
-        if (!isHost || dmg.targetNetId == 0 || dmg.damage <= 0) return;
+        if (!isHost || cutscene_.AnyActive() || dmg.targetNetId == 0 || dmg.damage <= 0) return;
 
         if (dmg.isVehicle) {
             auto it = vehicleSync_.HostVehNetToHandle().find(dmg.targetNetId);
@@ -1231,6 +1235,7 @@ private:
 
         // 1. Update Partner-owned vehicles smoothly on Host (e.g. Partner driving Wingman car)
         vehicleSync_.UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net, true);
+        MissionVehicleSeats::Instance().PollGroupBoarding(localPed, nowMs);
         MissionVehicleSeats::Instance().Flush(net, nowMs, [this](iv::Vehicle vehicle) {
             return vehicleSync_.AllocateHostVehNetId(vehicle);
         });

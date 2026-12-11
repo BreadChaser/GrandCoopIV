@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <functional>
+#include <vector>
 #include <unordered_map>
 
 namespace gciv {
@@ -47,6 +49,45 @@ public:
         authority_ = authority;
         if (!authority) claims_.clear();
         else receivedClaims_.clear();
+    }
+
+    void PollGroupBoarding(iv::Ped host, uint32_t nowMs) {
+        if (!authority_ || nowMs - lastGroupPollMs_ < 250u) return;
+        lastGroupPollMs_ = nowMs;
+        if (!iv::GetMissionFlag() || !iv::IsCharSittingInAnyCar(host)) return;
+
+        iv::Vehicle car = 0;
+        iv::StoreCarCharIsInNoSave(host, &car);
+        if (!iv::DoesVehicleExist(car) || PassengerCount(car) == 0) return;
+        const auto front = Occupant(car, 0);
+        if (!front || !isRemotePed_ || !isRemotePed_(front)) return;
+
+        float speed = 0, x = 0, y = 0, z = 0;
+        iv::GetCarSpeed(car, &speed);
+        if (speed > 1.0f) return;
+        iv::GetCarCoordinates(car, &x, &y, &z);
+
+        int32_t group = 0;
+        iv::Call<void>(0x41AB3C30u, iv::GetPlayerId(), &group);
+        uint32_t leaders = 0, members = 0;
+        iv::Call<void>(0x45EE4E9Au, group, &leaders, &members);
+        if (members == 0) return;
+
+        // Followers such as Roman can enter through engine group AI without a
+        // TASK_ENTER_CAR_AS_PASSENGER call in the mission script.
+        iv::GetAllPedHandles(groupCandidates_);
+        for (const auto actor : groupCandidates_) {
+            if (actor == host || isRemotePed_(actor) || iv::IsCharDead(actor) ||
+                !iv::Call<bool>(0x674D6F8Eu, actor, group)) continue;
+            float px = 0, py = 0, pz = 0;
+            iv::GetCharCoordinates(actor, &px, &py, &pz);
+            const float distance = std::hypot(std::hypot(px - x, py - y), pz - z);
+            if (policy::MissionSeatPolicy::CanReserveForGroupMember(
+                    !IVHooks::Instance().IsPedAmbient(actor), iv::IsCharInAnyCar(actor), distance, speed)) {
+                Claim(actor, car, 0, true);
+                return;
+            }
+        }
     }
 
     void RequestHostDriver(iv::Ped host, iv::Vehicle vehicle) {
@@ -230,6 +271,8 @@ private:
     std::unordered_map<uint32_t, RemoteReservation> receivedClaims_;
     std::array<native_hook::HookSlot, 7> hooks_{};
     bool authority_ = false;
+    uint32_t lastGroupPollMs_ = 0;
+    std::vector<iv::Ped> groupCandidates_;
 };
 
 } // namespace gciv
