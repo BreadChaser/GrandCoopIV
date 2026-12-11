@@ -244,7 +244,8 @@ public:
 
             // An initialized native cutscene owns the engine until teardown. A replacement
             // can queue here and let TickPartner finish the load/playback before clearing it.
-            if (policy::CutsceneStagePolicy::ShouldQueueReplacement(partnerCutsceneStage_)) {
+            if (partnerScene_.pending ||
+                policy::CutsceneStagePolicy::ShouldQueueReplacement(partnerCutsceneStage_)) {
                 queuedCutscenePending_ = true;
                 queuedCutsceneName_    = reqName;
                 queuedCutsceneX_       = ceX;
@@ -320,6 +321,14 @@ private:
         float    x = 0, y = 0, z = 0;
         uint32_t vehNetId  = 0;
         int8_t   seatIndex = -2;
+    };
+
+    struct PartnerSceneLoad {
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        uint32_t startedMs = 0;
+        bool requested = false;
+        bool pending = false;
+        bool usesExtraRoom = false;
     };
 
     void PrepareStoryProtagonist(uint32_t nowMs, iv::Player pid, iv::Ped localPed, CharStudio& studio) {
@@ -400,31 +409,32 @@ private:
     }
 
     void InitPartnerCutscene(uint32_t nowMs, iv::Player pid, CharStudio& studio) {
-        if (policy::CutsceneStagePolicy::ShouldAbortPreloadStage(
-                2, partnerCutsceneHostEnded_, queuedCutscenePending_)) {
+        if (WaitForLocalPlayback()) return;
+        const bool superseded = partnerCutsceneHostEnded_ || queuedCutscenePending_;
+        if (superseded) {
+            if (!FinishPartnerSceneLoad(nowMs, false)) return;
             partnerCutsceneReadyMs_ = nowMs + 100;
             partnerCutsceneStage_ = 7;
             return;
         }
-        if (WaitForLocalPlayback()) return;
         if (partnerObservedLocalPlayback_) {
+            if (!FinishPartnerSceneLoad(nowMs, false)) return;
             partnerCutsceneStage_ = 5;
             return;
         }
+        if (!partnerScene_.requested) RequestPartnerScene(nowMs);
+        if (!FinishPartnerSceneLoad(nowMs, true)) return;
         if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0) return;
         // Re-apply Host's protagonist outfit after the 300ms wardrobe settle window right
         // before InitCutscene so GTA IV's cutscene actor clones Host's exact clothing.
         studio.ApplyHostWardrobeToLocalPed();
-        // Pre-load cutscene room/interior + map geometry ONCE BEFORE InitCutscene (before audio starts!)
-        float x = partnerCutsceneX_, y = partnerCutsceneY_, z = partnerCutsceneZ_;
-        const bool usesExtraRoom = ScriptEnvSync::Instance().TakePartnerExtraRoomNear(x, y, z);
-        StreamCutsceneSceneAt(x, y, z);
         iv::MakePlayerSafeForCutscene(pid);
         iv::InitCutscene(partnerCutsceneName_.c_str());
         partnerCutsceneStartMs_ = nowMs;
         partnerCutsceneStage_ = 3;
         GCIV_LOG("WorldSync: InitCutscene('%s') called on Partner (%s %.1f,%.1f,%.1f)",
-                 partnerCutsceneName_.c_str(), usesExtraRoom ? "script room" : "scene camera", x, y, z);
+                 partnerCutsceneName_.c_str(), partnerScene_.usesExtraRoom ? "script room" : "scene camera",
+                 partnerScene_.x, partnerScene_.y, partnerScene_.z);
     }
 
     void StartLoadedCutscene(uint32_t nowMs, NetClient& net) {
@@ -621,7 +631,14 @@ private:
         if (beginRegroup_) beginRegroup_(rg.x, rg.y, rg.z, rg.vehNetId, rg.seatIndex, nowMs);
     }
 
-    void StreamCutsceneSceneAt(float x, float y, float z) {
+    void RequestPartnerScene(uint32_t nowMs) {
+        auto& scene = partnerScene_;
+        scene.x = partnerCutsceneX_; scene.y = partnerCutsceneY_; scene.z = partnerCutsceneZ_;
+        scene.usesExtraRoom = ScriptEnvSync::Instance().TakePartnerExtraRoomNear(scene.x, scene.y, scene.z);
+        scene.startedMs = nowMs;
+        scene.requested = true;
+
+        const float x = scene.x, y = scene.y, z = scene.z;
         const bool hasAnchor = policy::CutsceneRoomPolicy::HasSceneAnchor(x, y, z);
         iv::SetCutsceneExtraRoomPos(hasAnchor ? x : 0.0f, hasAnchor ? y : 0.0f, hasAnchor ? z : 0.0f);
         if (!hasAnchor) return;
@@ -631,8 +648,34 @@ private:
         if (intr != 0) {
             iv::ActivateInterior(intr, true);
         }
-        iv::LoadScene(x, y, z);
-        iv::LoadAllObjectsNow();
+        iv::StartLoadScene(x, y, z);
+        scene.pending = true;
+    }
+
+    bool FinishPartnerSceneLoad(uint32_t nowMs, bool needScene) {
+        auto& scene = partnerScene_;
+        if (!scene.pending) return true;
+
+        // GTA IV CE's START_LOAD_SCENE stores these coordinates at image RVA
+        // 0xEB4180. It can reject a request while another load is in progress.
+        // Only advance the staged loader when it is still loading our position.
+        float anchor[3]{};
+        const uintptr_t base = IVHooks::Instance().GetExeBase();
+        const bool ownsRequest = base != 0u &&
+            ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(base + 0xEB4180u),
+                              anchor, sizeof(anchor), nullptr) &&
+            anchor[0] == scene.x && anchor[1] == scene.y && anchor[2] == scene.z;
+        const bool loaded = ownsRequest && iv::UpdateLoadScene();
+        using Progress = policy::CutsceneRoomPolicy::LoadProgress;
+        const auto progress = policy::CutsceneRoomPolicy::AfterStagedLoadUpdate(
+            ownsRequest, loaded, scene.startedMs, nowMs);
+        if (progress == Progress::Wait) return false;
+        scene.pending = false;
+        if (progress == Progress::LoadSynchronously && needScene) {
+            iv::LoadScene(scene.x, scene.y, scene.z);
+            iv::LoadAllObjectsNow();
+        }
+        return true;
     }
 
     void StartSequence(const std::string& reqName, float x, float y, float z,
@@ -648,6 +691,7 @@ private:
         partnerHostNotInCutSinceMs_ = 0;
         partnerCutsceneFinishPendingMs_ = 0;
         partnerCutsceneStage_   = 1;
+        partnerScene_          = {};
         partnerCutsceneHostEnded_ = false;
         partnerLastCutCamCheckMs_ = 0;
         partnerInCutscene_      = true;
@@ -680,6 +724,7 @@ private:
     bool        partnerCutscenePlaybackStarted_ = false;
     bool        partnerCutsceneSwappedModel_ = false;
     bool        partnerCutsceneHostEnded_ = false;
+    PartnerSceneLoad partnerScene_{};
     float       partnerCutsceneX_ = 0, partnerCutsceneY_ = 0, partnerCutsceneZ_ = 0;
     std::string partnerCutsceneName_;
     uint32_t    partnerLastCutCamCheckMs_ = 0;

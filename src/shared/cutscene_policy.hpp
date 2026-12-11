@@ -35,6 +35,15 @@ struct CutsceneStagePolicy {
 };
 
 struct CutsceneRoomPolicy {
+    enum class LoadProgress { Wait, Ready, LoadSynchronously };
+
+    static LoadProgress AfterStagedLoadUpdate(bool ownsRequest, bool loaded,
+                                               uint32_t startedMs, uint32_t nowMs) {
+        if (!ownsRequest) return LoadProgress::LoadSynchronously;
+        if (loaded) return LoadProgress::Ready;
+        return nowMs - startedMs < 1800u ? LoadProgress::Wait : LoadProgress::LoadSynchronously;
+    }
+
     static bool HasSceneAnchor(float x, float y, float z) {
         return WireSanitizer::IsValidWorldPos(x, y, z) &&
                (std::fabs(x) > 0.5f || std::fabs(y) > 0.5f || std::fabs(z) > 0.5f);

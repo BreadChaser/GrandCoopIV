@@ -51,8 +51,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `world_telemetry.hpp` — `WorldTelemetry` snapshot builders for `SendSyncTelemetry`
     and `SendDeepTelemetry` (`GCIV_DEV_TELEMETRY=1`), templated over the world-sync
     containers so there is no circular include.
-  - `cutscene_sync.hpp` — `CutsceneSyncController`: Host cutscene detection/relay and the
-    crash-free 8-stage Partner playback state machine. Wired into `WorldSync` through small
+  - `cutscene_sync.hpp` — `CutsceneSyncController`: Host cutscene detection/relay, staged
+    Partner scene streaming and the 8-stage playback state machine. Wired into `WorldSync` through small
     callbacks (vehicle-net-id allocator, fade-regroup starter, notifier, Host probe) so it
     has no circular header dependency.
   - `scripted_camera_sync.hpp` — relays the host's active mission camera and owns the partner's temporary view.

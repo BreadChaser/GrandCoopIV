@@ -782,6 +782,17 @@ void TestCutsceneStagePolicy() {
 
 void TestCutsceneRoomPolicy() {
     using gciv::policy::CutsceneRoomPolicy;
+    using Progress = CutsceneRoomPolicy::LoadProgress;
+    Check(CutsceneRoomPolicy::AfterStagedLoadUpdate(true, false, 100u, 1899u) == Progress::Wait,
+          "cutRoom.waitForOwnedStagedLoad");
+    Check(CutsceneRoomPolicy::AfterStagedLoadUpdate(true, true, 100u, 450u) == Progress::Ready,
+          "cutRoom.useLoadedScene");
+    Check(CutsceneRoomPolicy::AfterStagedLoadUpdate(false, true, 100u, 450u) == Progress::LoadSynchronously,
+          "cutRoom.ignoreOtherSceneLoad");
+    Check(CutsceneRoomPolicy::AfterStagedLoadUpdate(true, false, 100u, 1900u) == Progress::LoadSynchronously,
+          "cutRoom.fallBackWhenStagedLoadStalls");
+    Check(CutsceneRoomPolicy::AfterStagedLoadUpdate(true, false, U32_MAX_V - 99u, 200u) == Progress::Wait,
+          "cutRoom.waitAcrossTickWrap");
     Check(CutsceneRoomPolicy::IsNearScene(-391.4f, -1501.9f, 27.4f, -341.0f, -1493.0f, 24.0f),
           "cutRoom.acceptShipintroRoomForIntroCamera");
     Check(!CutsceneRoomPolicy::IsNearScene(772.5f, -208.4f, 5.9f, -341.0f, -1493.0f, 24.0f),

@@ -820,6 +820,9 @@ inline void LoadScene(float x, float y, float z) {
 inline void StartLoadScene(float x, float y, float z) {
     Call<void>(0x54320B58u, x, y, z);
 }
+inline bool UpdateLoadScene() {
+    return Call<bool>(0x513D68DBu);
+}
 inline void LoadAllObjectsNow() {
     Call<void>(0x4BF36A32u);
 }
