@@ -153,8 +153,7 @@ public:
         sendUnreliable(gciv::MsgType::Disconnect, nullptr, 0);
     }
 
-    // Raw datagram pass-through used only by the --fuzz suite to inject
-    // deliberately malformed traffic that the normal builders would reject.
+    // Raw datagram pass-through for malformed and out-of-order traffic tests.
     void sendRawBytes(const uint8_t* data, size_t len) {
         sendRaw(data, len);
     }
@@ -195,7 +194,13 @@ public:
         pendingReliable_.push_back(std::move(p));
     }
 
-    void sendUnreliable(gciv::MsgType type, const void* payload, size_t payloadLen) {
+    uint32_t sendUnreliable(gciv::MsgType type, const void* payload, size_t payloadLen) {
+        const uint32_t seq = nextSeq_++;
+        sendUnreliableWithSeq(type, payload, payloadLen, seq);
+        return seq;
+    }
+
+    void sendUnreliableWithSeq(gciv::MsgType type, const void* payload, size_t payloadLen, uint32_t seq) {
         if (sock_ < 0 || sizeof(gciv::PacketHeader) + payloadLen > static_cast<size_t>(gciv::MAX_PACKET_BYTES)) {
             return;
         }
@@ -205,7 +210,7 @@ public:
         hdr.version = gciv::PROTO_VERSION;
         hdr.type = static_cast<uint8_t>(type);
         hdr.flags = gciv::FLAG_NONE;
-        hdr.seq = nextSeq_++;
+        hdr.seq = seq;
         hdr.senderId = playerId_;
 
         std::memcpy(pkt, &hdr, sizeof(hdr));
@@ -538,6 +543,24 @@ bool hasPacket(const UdpPeer& peer, gciv::MsgType type,
     return false;
 }
 
+int testPreferredHostJoin(uint16_t port) {
+    UdpPeer partner("PeerPartner", false);
+    UdpPeer host("PeerHost", false);
+    if (!partner.open("127.0.0.1", port) || !host.open("127.0.0.1", port)) return 1;
+
+    partner.sendHello(0);
+    const bool waitedWithoutHost = waitFor({&partner}, [&]() {
+        return partner.isWelcomed() && partner.hostPlayerId() == 0;
+    }, 2000);
+    host.sendHello(0);
+    const bool learnedHost = waitFor({&host, &partner}, [&]() {
+        return host.isWelcomed() && host.isHost() && partner.hostPlayerId() == host.playerId();
+    }, 2000);
+    std::printf("[%s] Partner receives a role update when the preferred host joins\n",
+                waitedWithoutHost && learnedHost ? "PASS" : "FAIL");
+    return waitedWithoutHost && learnedHost ? 0 : 1;
+}
+
 int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
     std::printf("=== Grand Coop IV Automated Protocol Test Suite (127.0.0.1:%u) ===\n",
                 static_cast<unsigned>(port));
@@ -550,7 +573,7 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
     }
 
     int passed = 0;
-    const int total = 9;
+    const int total = 11;
     auto report = [&](int num, const char* name, bool ok, const std::string& detail = "") {
         if (ok) {
             ++passed;
@@ -827,7 +850,7 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
         report(5, "CoopCmd::SpawnWingmanReq -> Host & WingmanReady -> Partner", gotReady);
     }
 
-    // Test 6: CutsceneEvent start & stop relay
+    // Test 6: CutsceneEvent start & stop relay, including a delayed start after stop.
     {
         host.clearInbox();
         partner.clearInbox();
@@ -864,7 +887,24 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
             return gotStart && gotStop;
         }, 2000);
 
-        report(6, "CutsceneEvent start & stop relay", ok);
+        gciv::CutsceneEventPayload delayedStart = startEv;
+        copyFixedString(delayedStart.cutsceneName, "delayed_scene");
+        const gciv::PacketHeader delayedHeader{
+            gciv::PROTO_MAGIC, gciv::PROTO_VERSION, static_cast<uint8_t>(gciv::MsgType::CutsceneEvent),
+            gciv::FLAG_RELIABLE, 0, host.playerId()};
+        uint8_t delayedPacket[sizeof(delayedHeader) + sizeof(delayedStart)];
+        std::memcpy(delayedPacket, &delayedHeader, sizeof(delayedHeader));
+        std::memcpy(delayedPacket + sizeof(delayedHeader), &delayedStart, sizeof(delayedStart));
+        host.sendRawBytes(delayedPacket, sizeof(delayedPacket));
+        const bool staleStartRelayed = waitFor({&host, &partner}, [&]() {
+            return hasPacket<gciv::CutsceneEventPayload>(
+                partner, gciv::MsgType::CutsceneEvent,
+                [](const gciv::PacketHeader&, const gciv::CutsceneEventPayload& got) {
+                    return got.active == 1 && readFixedString(got.cutsceneName) == "delayed_scene";
+                });
+        }, 200);
+
+        report(6, "CutsceneEvent relays start and stop and rejects a delayed start", ok && !staleStartRelayed);
     }
 
     // Test 7: HostSwapReq (CLAIM then PASS) + RoleUpdate broadcast
@@ -898,7 +938,77 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
         report(7, "HostSwapReq (CLAIM then PASS) + RoleUpdate broadcast", claimOk && passOk);
     }
 
-    // Test 8: Disconnect failover (Host disconnects -> Partner automatically promoted)
+    // A delayed in-car snapshot cannot put the partner back in their old seat.
+    {
+        host.clearInbox();
+        gciv::PlayerStatePayload inCar{};
+        inCar.timestampMs = 1001;
+        inCar.flags = gciv::PF_IN_VEHICLE;
+        inCar.vehNetId = 42;
+        inCar.seatIndex = 0;
+        const uint32_t inCarSeq = partner.sendUnreliable(gciv::MsgType::PlayerState, &inCar, sizeof(inCar));
+        const auto receivedState = [&](uint32_t timestamp) {
+            return hasPacket<gciv::PlayerStatePayload>(
+                host, gciv::MsgType::PlayerState,
+                [&](const gciv::PacketHeader& hdr, const gciv::PlayerStatePayload& state) {
+                    return hdr.senderId == partner.playerId() && state.playerId == partner.playerId() &&
+                           state.timestampMs == timestamp;
+                });
+        };
+        const bool seatRelayed = waitFor({&host, &partner}, [&]() { return receivedState(1001); }, 2000);
+
+        gciv::PlayerStatePayload onFoot{};
+        onFoot.timestampMs = 1002;
+        onFoot.seatIndex = -2;
+        partner.sendUnreliable(gciv::MsgType::PlayerState, &onFoot, sizeof(onFoot));
+        const bool exitRelayed = waitFor({&host, &partner}, [&]() { return receivedState(1002); }, 2000);
+        host.clearInbox();
+        partner.sendUnreliableWithSeq(gciv::MsgType::PlayerState, &inCar, sizeof(inCar), inCarSeq);
+        const bool staleRelayed = waitFor({&host, &partner}, [&]() { return receivedState(1001); }, 200);
+        report(8, "PlayerState relay rejects a delayed seat snapshot", seatRelayed && exitRelayed && !staleRelayed);
+    }
+
+    // A delayed sample must not bring a finished mission camera back.
+    {
+        host.clearInbox();
+        partner.clearInbox();
+        gciv::MissionCameraPayload pose{};
+        pose.active = 1;
+        pose.posX = 1221.5f;
+        pose.posY = 84.1f;
+        pose.posZ = 37.7f;
+        pose.fov = 26.85f;
+        auto sawView = [](const UdpPeer& peer, uint32_t sender, bool active) {
+            return hasPacket<gciv::MissionCameraPayload>(
+                peer, gciv::MsgType::MissionCamera,
+                [&](const gciv::PacketHeader& hdr, const gciv::MissionCameraPayload& received) {
+                    return hdr.senderId == sender && received.active == active;
+                });
+        };
+
+        partner.sendUnreliable(gciv::MsgType::MissionCamera, &pose, sizeof(pose));
+        const bool sawPartnerView = waitFor({&host, &partner}, [&]() {
+            return sawView(host, partner.playerId(), true);
+        }, 200);
+        const uint32_t poseSeq = host.sendUnreliable(gciv::MsgType::MissionCamera, &pose, sizeof(pose));
+        const bool sawHostView = waitFor({&host, &partner}, [&]() {
+            return sawView(partner, host.playerId(), true);
+        }, 2000);
+        gciv::MissionCameraPayload stop{};
+        host.sendUnreliable(gciv::MsgType::MissionCamera, &stop, sizeof(stop));
+        const bool sawStop = waitFor({&host, &partner}, [&]() {
+            return sawView(partner, host.playerId(), false);
+        }, 2000);
+        partner.clearInbox();
+        host.sendUnreliableWithSeq(gciv::MsgType::MissionCamera, &pose, sizeof(pose), poseSeq);
+        const bool sawStaleView = waitFor({&host, &partner}, [&]() {
+            return sawView(partner, host.playerId(), true);
+        }, 200);
+        report(9, "MissionCamera host-only relay rejects stale views",
+               !sawPartnerView && sawHostView && sawStop && !sawStaleView);
+    }
+
+    // Test 10: Disconnect failover (Host disconnects -> Partner automatically promoted)
     {
         uint32_t oldHostId = host.playerId();
         partner.clearInbox();
@@ -915,10 +1025,10 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
             return sawLeave && partner.isHost() && partner.hostPlayerId() == partner.playerId();
         }, 2000);
 
-        report(8, "Disconnect failover (Host disconnect promotes Partner)", failoverOk);
+        report(10, "Disconnect failover (Host disconnect promotes Partner)", failoverOk);
     }
 
-    // Test 9: Unconnected client payload streaming (manifest + chunked download + live file-watch notify)
+    // Test 11: Unconnected client payload streaming (manifest + chunked download + live file-watch notify)
     {
         partner.sendPing();
 
@@ -1162,7 +1272,7 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
             detail << " hotReload=" << (hotReloadOk ? "OK" : "FAIL")
                    << " newHash=" << newHashBuf;
         }
-        report(9, "Client payload streaming (manifest + chunked download + live watch)",
+        report(11, "Client payload streaming (manifest + chunked download + live watch)",
                manifestOk && downloadOk && hotReloadOk, detail.str());
     }
 
@@ -1623,15 +1733,22 @@ void printUsage(const char* argv0) {
     std::fprintf(stderr,
                  "Usage:\n"
                  "  %s --auto-suite <port> [payloadFilePath | --payload-file <path>]\n"
+                 "  %s --preferred-host-join <port>  (HostUsername=PeerHost, automatic assignment off)\n"
                  "  %s --fuzz <port>\n"
                  "  %s --interactive <ip> <port> <username>\n",
-                 argv0, argv0, argv0);
+                 argv0, argv0, argv0, argv0);
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+
+    if (argc == 3 && std::string(argv[1]) == "--preferred-host-join") {
+        const long port = std::strtol(argv[2], nullptr, 10);
+        if (port < 1 || port > 65535) return 1;
+        return testPreferredHostJoin(static_cast<uint16_t>(port));
+    }
 
     if (argc >= 3 && std::string(argv[1]) == "--auto-suite") {
         long port = std::strtol(argv[2], nullptr, 10);

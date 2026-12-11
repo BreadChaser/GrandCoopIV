@@ -107,7 +107,12 @@ public:
                 BeginFadeRegroup(x, y, z, vehNetId, seatIdx, nowMs);
             },
             [this](const std::string& msg) { Notify(msg); },
-            [this]() { fadeRegroup_.SetActive(false); },
+            [this]() {
+                if (!fadeRegroup_.Active()) return;
+                fadeRegroup_.SetActive(false);
+                iv::DoScreenFadeIn(250);
+                iv::SetPlayerControl(iv::GetPlayerId(), true);
+            },
             [this]() -> HostCutsceneProbeState {
                 const RemotePlayer* host = GetHostRemotePlayer();
                 if (!host || !host->hasState) return HostCutsceneProbeState::Unknown;
@@ -175,7 +180,8 @@ public:
             iv::StoreCarCharIsInNoSave(me, &localVeh);
             if (iv::DoesVehicleExist(localVeh)) {
                 iv::GetCarModel(localVeh, &modelHash);
-                oldNetId = GetNetIdForLocalVehicle(localVeh, isHost);
+                oldNetId = isHost ? vehicleSync_.NetIdForHostHandle(localVeh)
+                                  : GetNetIdForLocalVehicle(localVeh, false);
                 iv::Ped drv = 0;
                 iv::GetDriverOfCar(localVeh, &drv);
                 if (drv == me) {
@@ -206,12 +212,13 @@ public:
             }
         }
         char buf[128]{};
-        std::snprintf(buf, sizeof(buf), "%u %d %u %u %d %d %d %d",
+        std::snprintf(buf, sizeof(buf), "%u %d %u %u %d %d %d %d %u",
                       static_cast<unsigned>(GetTickCount()),
                       static_cast<int>(localVeh),
                       static_cast<unsigned>(oldNetId),
                       static_cast<unsigned>(modelHash),
-                      seatIdx, ridingWithHost, 1, isHost ? 1 : 0);
+                      seatIdx, ridingWithHost, 1, isHost ? 1 : 0,
+                      static_cast<unsigned>(isHost ? nextNetId_ : 0u));
         SetEnvironmentVariableA("GCIV_HOTRELOAD_RIDE", buf);
     }
 
@@ -222,14 +229,20 @@ public:
         SetEnvironmentVariableA("GCIV_HOTRELOAD_RIDE", nullptr);
         if (n == 0 || n >= sizeof(buf)) return;
 
-        unsigned savedTick = 0, oldNet = 0, model = 0;
+        unsigned savedTick = 0, oldNet = 0, model = 0, savedNextNet = 0;
         int vehH = 0, seat = -2, withHost = 0, fromHot = 0, wasH = 0;
-        if (std::sscanf(buf, "%u %d %u %u %d %d %d %d",
-                        &savedTick, &vehH, &oldNet, &model, &seat, &withHost, &fromHot, &wasH) != 8) {
+        // The allocator watermark is optional when the previous payload predates it.
+        if (std::sscanf(buf, "%u %d %u %u %d %d %d %d %u",
+                        &savedTick, &vehH, &oldNet, &model, &seat, &withHost, &fromHot, &wasH,
+                        &savedNextNet) < 8) {
             return;
         }
         uint32_t now = GetTickCount();
         if (static_cast<int32_t>(now - savedTick) < 0 || (now - savedTick) > 15000u) return;
+
+        if (fromHot != 0 && wasH != 0) {
+            nextNetId_ = policy::HotReloadRidePolicy::NextHostNetIdAfterReload(nextNetId_, savedNextNet, oldNet);
+        }
 
         if (fromHot && !wasH && cfg.cleanWorld && !IVHooks::Instance().IsLoadscreenShown()) {
             iv::SetCarDensityMultiplier(0.0f);
@@ -264,7 +277,10 @@ public:
         weaponSync_.ReplayHostWeaponsToPartner(me, net, targetPlayerId);
     }
 
-    void ResetAll(bool isHotReload = false) {
+    enum class ResetReason { Disconnect, Unload, HotReload };
+
+    void ResetAll(ResetReason reason = ResetReason::Disconnect) {
+        const bool isHotReload = reason == ResetReason::HotReload;
         remoteSync_.Cleanup();
         // STEP 1 (FIRST): delete synced peds via SafeDeletePed so seated NPCs vacate cars
         // before synced vehicles are deleted!
@@ -273,12 +289,16 @@ public:
         vehicleSync_.ResetAll(isHotReload);
         missionBlips_.Cleanup();
 
-        cutscene_.Reset();
-        if (fadeRegroup_.Active() || !iv::IsScreenFadedIn()) {
+        if (reason == ResetReason::Disconnect) {
+            cutscene_.OnDisconnected();
+        } else {
+            cutscene_.Reset();
+        }
+        if (!cutscene_.IsCutsceneActive() && (fadeRegroup_.Active() || !iv::IsScreenFadedIn())) {
             iv::DoScreenFadeIn(250);
             iv::SetPlayerControl(iv::GetPlayerId(), true);
-            fadeRegroup_.SetActive(false);
         }
+        fadeRegroup_.SetActive(false);
         if (!isHotReload) {
             iv::SetCarDensityMultiplier(1.0f);
             iv::SetRandomCarDensityMultiplier(1.0f);
@@ -299,7 +319,7 @@ public:
         hostPlayerId_ = 0;
         localIsHost_  = false;
         knownNames_.clear();
-        ScriptEnvSync::Instance().ResetSession();
+        ScriptEnvSync::Instance().ResetSession(cutscene_.PartnerIn());
     }
 
     void OnWelcome(uint32_t hostPlayerId, uint32_t localId) {
@@ -327,11 +347,6 @@ public:
             }
         }
         knownNames_[p.playerId] = newName;
-        if (p.isHost != 0) {
-            hostPlayerId_ = p.playerId;
-            localIsHost_  = false;
-            remoteSync_.SetHostPlayerId(hostPlayerId_);
-        }
         auto& rp = remoteSync_.Players()[p.playerId];
         rp.playerId = p.playerId;
         rp.username = newName;
@@ -355,7 +370,8 @@ public:
         Notify(name + " left the session.");
     }
 
-    void OnRoleUpdate(uint32_t newHostId, uint32_t localId = 0) {
+    void OnRoleUpdate(uint32_t newHostId, uint32_t localId, uint32_t seq) {
+        if (newHostId != hostPlayerId_) cutscene_.OnHostChanged(seq);
         hostPlayerId_ = newHostId;
         if (localId != 0u) localIsHost_ = (newHostId == localId);
         remoteSync_.SetHostPlayerId(newHostId);
@@ -367,7 +383,8 @@ public:
     }
 
     // --- Incoming Gameplay Packets ---
-    void OnPlayerState(const PlayerStatePayload& ps, uint32_t localId, uint32_t nowMs, uint32_t hostPlayerId = 0) {
+    void OnPlayerState(const PlayerStatePayload& ps, uint32_t localId, uint32_t nowMs,
+                       uint32_t hostPlayerId, uint32_t seq) {
         if (ps.playerId == 0 || ps.playerId == localId) return;
         if (hostPlayerId != 0u && hostPlayerId != hostPlayerId_) {
             hostPlayerId_ = hostPlayerId;
@@ -388,6 +405,7 @@ public:
         sp.aimZ    = policy::WireSanitizer::SanitizeFinite(sp.aimZ, 0.0f, -500.0f, 4000.0f);
 
         auto& rp = remoteSync_.Players()[sp.playerId];
+        if (!rp.stateSequence.Accept(seq)) return;
         if (rp.playerId == 0) {
             rp.playerId = sp.playerId;
             auto nit = knownNames_.find(sp.playerId);
@@ -396,6 +414,10 @@ public:
                               : ("Player " + std::to_string(sp.playerId));
         }
         rp.isHost      = policy::RemoteRosterPolicy::ResolveIsHost(sp.playerId, hostPlayerId_, rp.isHost);
+        if (rp.hasState && policy::RemoteAnimPolicy::ShouldResetPlayerPose(
+                rp.state, sp, rp.poses.teleportSnapDist)) {
+            rp.poses.Clear();
+        }
         rp.state       = sp;
         rp.hasState    = true;
         rp.lastStateMs = nowMs;
@@ -422,6 +444,7 @@ public:
         if (isHost) return;
         lastWorldState_ = ws;
         hasWorldState_  = true;
+        if (cutscene_.IsCutsceneActive()) return;
 
         // Apply weather immediately
         iv::ForceWeatherNow(ws.weather);
@@ -433,15 +456,13 @@ public:
             iv::SetTimeOfDay(ws.hour, ws.minute);
         }
 
-        // Apply wanted level if different (guarded: never during cutscenes and
-        // never right after a local clear, so stars do not flicker back)
+        // Apply wanted level when the local clear-wanted grace period permits it.
         iv::Player pid = iv::GetPlayerId();
         uint32_t curWanted = 0;
         iv::StoreWantedLevel(pid, &curWanted);
-        const bool inCutscene = cutscene_.AnyActive();
         if (wantedGuard_.ShouldApplyHostWanted(ws.wantedLevel,
                                                static_cast<uint8_t>(curWanted),
-                                               inCutscene, nowMs)) {
+                                               false, nowMs)) {
             if (ws.wantedLevel == 0) {
                 iv::ClearWantedLevel(pid);
             } else {
@@ -516,37 +537,50 @@ public:
         }
     }
 
-    void OnCutsceneEvent(const CutsceneEventPayload& ce, bool isHost, const ClientConfig& cfg,
-                         CharStudio& studio, uint32_t nowMs) {
-        if (isHost) return;
-        cutscene_.OnEvent(ce, cfg, studio, nowMs);
+    void OnCutsceneEvent(const CutsceneEventPayload& ce, const ClientConfig& cfg,
+                         CharStudio& studio, uint32_t nowMs, uint32_t seq) {
+        // The server sends this only to Partners. It may arrive before the RoleUpdate.
+        cutscene_.OnEvent(ce, cfg, studio, nowMs, seq);
     }
 
     // Smooth fade regroup (with hard 2.5s timeout so screen NEVER stays faded out)
     void BeginFadeRegroup(float x, float y, float z, uint32_t vehNetId, int8_t seatIdx, uint32_t nowMs) {
+        if (!localIsHost_ && cutscene_.IsCutsceneActive()) {
+            cutscene_.ScheduleRegroup(x, y, z, vehNetId, seatIdx);
+            return;
+        }
         fadeRegroup_.Begin(x, y, z, vehNetId, seatIdx, nowMs);
     }
 
     // --- Main Per-Tick Update ---
     void Tick(uint32_t nowMs, float dt, NetClient& net, CharStudio& studio, const ClientConfig& cfg) {
-        if (!net.IsConnected()) return;
+        const bool connected = net.IsConnected();
+        if (!connected && !cutscene_.PartnerIn()) return;
 
         iv::Ped localPed = iv::GetLocalPlayerPed();
         if (!iv::DoesCharExist(localPed)) return;
+        if (!connected) {
+            IVHooks::Instance().SetTickPhase("world.P_Cutscene");
+            cutscene_.TickPartner(nowMs, localPed, net, studio);
+            return;
+        }
 
         const bool isHost = net.IsHost();
         localIsHost_ = isHost;
+        if (isHost && reloadRide_.active && reloadRide_.wasHost) RestoreReloadedHostRide(nowMs, localPed);
         if (net.GetHostPlayerId() != 0u && net.GetHostPlayerId() != hostPlayerId_) {
             hostPlayerId_ = net.GetHostPlayerId();
             remoteSync_.SetHostPlayerId(hostPlayerId_);
         }
 
-        // 1. Update smooth fade regroup state machine (if active)
-        fadeRegroup_.Tick(nowMs, localPed,
-            [this, isHost](uint32_t netId) { return GetLocalVehicleByNetId(netId, isHost); },
-            [this](iv::Vehicle v, uint32_t netId, int reqSeat) {
-                return FindSafePassengerSeat(v, netId, reqSeat);
-            });
+        // 1. Let the native cinematic control the screen and ped until it finishes.
+        if (fadeRegroup_.Active() && !cutscene_.IsCutsceneActive()) {
+            fadeRegroup_.Tick(nowMs, localPed,
+                [this, isHost](uint32_t netId) { return GetLocalVehicleByNetId(netId, isHost); },
+                [this](iv::Vehicle v, uint32_t netId, int reqSeat) {
+                    return FindSafePassengerSeat(v, netId, reqSeat);
+                });
+        }
         telem::TickFrameStats(deepCounters_, nowMs, localPed, net);
 
         // 2. Latch single-frame local gunshots every tick so 20 Hz PlayerState never misses semi-auto fire
@@ -564,20 +598,39 @@ public:
             SendLocalPlayerState(nowMs, localPed, net, isHost);
         }
 
-        // 4. Update all remote players & floating nametags
-        remoteSync_.Update(nowMs, dt, localPed, studio, net, isHost);
-
-        // 5. Explosion probe/relay + shared vehicle radio sync (Host and Partner)
-        explosionHelper_.TickLocalExplosionProbe(nowMs, localPed, net.GetLocalPlayerId(), net);
-        radioHelper_.TickSharedRadioSync(nowMs, localPed, net,
-            [this, isHost](iv::Vehicle veh) { return GetNetIdForLocalVehicle(veh, isHost); });
-
-        // 6. Role-specific world sync
-        if (isHost) {
-            TickHost(nowMs, dt, localPed, net);
-        } else {
-            TickPartner(nowMs, dt, localPed, net, studio, cfg);
+        const bool hadPartnerCutscene = cutscene_.PartnerIn();
+        if (!isHost) ScriptEnvSync::Instance().SetCaptureEnabled(false);
+        if ((!isHost || hadPartnerCutscene) && cutscene_.HasPartnerWork()) {
+            IVHooks::Instance().SetTickPhase("world.P_Cutscene");
+            cutscene_.TickPartner(nowMs, localPed, net, studio);
+            // The stage can replace the protagonist ped. Read its new handle for telemetry.
+            localPed = iv::GetLocalPlayerPed();
+            if (!iv::DoesCharExist(localPed)) return;
         }
+
+        // 4. Pause entity changes while the Partner's native cutscene owns the local world.
+        const bool pauseWorldSync = hadPartnerCutscene || (!isHost &&
+            policy::LocalGameplaySafetyPolicy::ShouldPausePartnerWorldSync(
+                IsCutsceneActive(), iv::IsScreenFadedIn(), fadeRegroup_.Active()));
+        if (!pauseWorldSync) {
+            IVHooks::Instance().SetTickPhase("world.Rem");
+            remoteSync_.Update(nowMs, dt, localPed, studio, net, isHost);
+
+            // 5. Explosion probe/relay + shared vehicle radio sync (Host and Partner)
+            IVHooks::Instance().SetTickPhase("world.Ext");
+            explosionHelper_.TickLocalExplosionProbe(nowMs, localPed, net.GetLocalPlayerId(), net);
+            radioHelper_.TickSharedRadioSync(nowMs, localPed, net,
+                [this, isHost](iv::Vehicle veh) { return GetNetIdForLocalVehicle(veh, isHost); });
+
+            // 6. Role-specific world sync
+            IVHooks::Instance().SetTickPhase("world.Role");
+            if (isHost) {
+                TickHost(nowMs, dt, localPed, net);
+            } else {
+                TickPartner(nowMs, dt, localPed, net, studio, cfg);
+            }
+        }
+        IVHooks::Instance().SetTickPhase("world.Telem");
 
         // 7. Periodic 3s world snapshot telemetry (+ optional 2.5s deep per-entity stream in dev builds)
         if (nowMs - lastSyncTelemMs_ >= 3000) {
@@ -698,6 +751,11 @@ public:
     // to hide co-op elements over cutscenes.
     bool IsCutsceneActive() const {
         return cutscene_.IsCutsceneActive();
+    }
+
+    bool IsRegrouping() const { return fadeRegroup_.Active(); }
+    bool IsPartnerPlaybackActive() const {
+        return cutscene_.IsPartnerPlaybackActive();
     }
     bool IsPartnerWaitingToSkipCutscene() const {
         return cutscene_.IsPartnerWaitingToSkipCutscene();
@@ -860,6 +918,23 @@ public:
     }
 
 private:
+    void RestoreReloadedHostRide(uint32_t nowMs, iv::Ped localPed) {
+        reloadRide_.active = false;
+        if (!reloadRide_.fromHotReload || nowMs - reloadRide_.savedTickMs > 15000u) return;
+
+        const iv::Vehicle ride = reloadRide_.handle;
+        const bool stillOccupied = iv::DoesVehicleExist(ride) && iv::IsCharInCar(localPed, ride);
+        uint32_t currentModel = 0;
+        if (stillOccupied) iv::GetCarModel(ride, &currentModel);
+        if (!policy::HotReloadRidePolicy::CanRestoreHostRide(reloadRide_.wasHost, localIsHost_,
+                stillOccupied, reloadRide_.modelHash, currentModel)) return;
+
+        if (vehicleSync_.RestoreHostVehNetId(ride, reloadRide_.oldVehNetId)) {
+            GCIV_LOG("WorldSync: Restored Host ride handle=%d with netId=%u across hot-reload",
+                     ride, reloadRide_.oldVehNetId);
+        }
+    }
+
     void Notify(const std::string& msg) {
         if (toastFn_) toastFn_(msg);
     }
@@ -1013,6 +1088,7 @@ private:
                     iv::StoreCarCharIsInNoSave(localPed, &v);
                     if (iv::DoesVehicleExist(v)) {
                         rg.netId     = vehicleSync_.AllocateHostVehNetId(v);
+                        rg.flag      = rg.netId != 0 ? 1 : 0;
                         rg.seatIndex = 0;
                     }
                 }
@@ -1165,20 +1241,6 @@ private:
 
     // --- PARTNER TICK ---
     void TickPartner(uint32_t nowMs, float dt, iv::Ped localPed, NetClient& net, CharStudio& studio, const ClientConfig& cfg) {
-        ScriptEnvSync::Instance().SetCaptureEnabled(false);
-        // 0. Crash-free Partner cutscene playback state machine:
-        //    Stage 1: swap to Story Protagonist ("player") so CCutsceneMgr wardrobe copy never crashes
-        //    Stage 2: InitCutscene(name) once protagonist ped is settled
-        //    Stage 3: wait for HasCutsceneLoaded() -> StartCutscene() + fade in
-        //    Stage 4: playing (pause ambient/synced entity spawning so nothing fights CCutsceneMgr)
-        //    Stage 5: finished locally -> waiting for Host CutsceneEvent(active=0)
-        if (cutscene_.PartnerStage() != 0) {
-            cutscene_.TickPartner(nowMs, localPed, net, studio);
-            if (cutscene_.PartnerStage() >= 2 && cutscene_.PartnerStage() <= 7) {
-                return;
-            }
-        }
-
         // 1. Clean World: zero ambient density + safe pruning of un-synced ambient entities
         if (cfg.cleanWorld) {
             iv::SetCarDensityMultiplier(0.0f);
@@ -1212,28 +1274,35 @@ private:
         const bool pauseAmbientStreams = studio.HasPendingModelLoad() || remoteSync_.HasPendingModelLoad();
 
         // 2. Smooth synced vehicle update + Partner-driven vehicle upstream sync
+        IVHooks::Instance().SetTickPhase("world.P_Veh");
         vehicleSync_.UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net, false, pauseAmbientStreams, &reloadRide_);
         vehicleSync_.MaybeSendPartnerDrivenVehicle(nowMs, localPed, net);
 
         // 3. Synced mission/combat peds + Partner combat damage detection
+        IVHooks::Instance().SetTickPhase("world.P_Ped");
         pedSync_.UpdatePartnerSyncedPeds(nowMs, dt, localPed, net, pauseAmbientStreams);
 
         // 4. Detect Partner damage dealt to synced vehicles
+        IVHooks::Instance().SetTickPhase("world.P_Dmg");
         vehicleSync_.CheckPartnerVehicleDamage(localPed, net);
 
         // 4b. Flush any queued Host -> Partner weapon grants once out of cutscene/model-swap
+        IVHooks::Instance().SetTickPhase("world.P_Wpn");
         weaponSync_.TickPartner(localPed, cutscene_.AnyActive(), studio.HasPendingModelLoad(),
                                 [this](const std::string& m) { Notify(m); });
 
         // 5. Prevent Partner from dying & breaking mission flow (GTA V-style instant co-op revive)
+        IVHooks::Instance().SetTickPhase("world.P_Cmb");
         combatHelper_.TickPartnerDeathGuard(nowMs, localPed);
 
         // 5b. Non-blocking Partner scripted mission object streaming/spawning
+        IVHooks::Instance().SetTickPhase("world.P_Env");
         {
             float plx = 0, ply = 0, plz = 0;
             iv::GetCharCoordinates(localPed, &plx, &ply, &plz);
             ScriptEnvSync::Instance().TickPartner(nowMs, plx, ply, plz, cutscene_.PartnerIn(), &net);
         }
+        IVHooks::Instance().SetTickPhase("world.Tick");
 
         // 6. Partner cutscene standby is managed by OnCutsceneEvent (crash-safe)
     }
@@ -1244,7 +1313,7 @@ private:
     PedSyncHelper     pedSync_;
 
     // Host authoritative net-id counter (shared by vehicle & ped allocators)
-    uint32_t nextNetId_ = 100;
+    uint32_t nextNetId_ = policy::HotReloadRidePolicy::kFirstHostNetId;
 
     std::vector<iv::Vehicle> tmpVehs_;
     std::vector<iv::Ped>     tmpPeds_;

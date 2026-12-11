@@ -59,5 +59,44 @@ struct RemoteRosterPolicy {
     }
 };
 
+// Pure portable gameplay safety guards preventing CDrawPlayerDC NULL variation crashes
+// (0x008DBF46) and mid-cutscene entity fights when a client joins on a black screen,
+// loading transition, or local SP cutscene (e.g. opening "intro" on a fresh game).
+struct LocalGameplaySafetyPolicy {
+    static bool CanSwapLocalPlayerModel(bool pedExists,
+                                        bool pedDead,
+                                        bool inCar,
+                                        bool cutsceneActive,
+                                        bool loadscreenShown,
+                                        bool screenFadedIn,
+                                        bool playerControlOn) {
+        return pedExists && !pedDead && !inCar &&
+               !cutsceneActive && !loadscreenShown &&
+               screenFadedIn && playerControlOn;
+    }
+
+    static bool ShouldPausePartnerWorldSync(bool cutsceneActive,
+                                            bool screenFadedIn,
+                                            bool fadeRegroupActive) {
+        return cutsceneActive || (!screenFadedIn && !fadeRegroupActive);
+    }
+
+    // GTA IV's CPedPool::GetAt / CVehiclePool::GetAt has no bounds check on (handle >> 8):
+    // GET_CHAR_IN_CAR_PASSENGER_SEAT on an empty seat passes NULL to GetIndex(0), producing a
+    // negative wrapped handle (e.g. 0xFEE13299) that tricks DOES_CHAR_EXIST into returning true
+    // and then crashes GET_CHAR_COORDINATES at 0x00BA600F. Reject out-of-bounds handles upfront.
+    static bool IsPoolHandleInBounds(int32_t handle, int32_t poolCount) {
+        if (handle <= 0 || poolCount <= 0 || poolCount > 4096) return false;
+        const int32_t idx = handle >> 8;
+        if (idx < 0 || idx >= poolCount) return false;
+        const uint8_t low = static_cast<uint8_t>(handle & 0xFF);
+        return (low & 0x80u) == 0u;
+    }
+
+    static bool PoolHandleGenerationMatches(int32_t handle, uint8_t slotFlag) {
+        return (slotFlag & 0x80u) == 0u && slotFlag == static_cast<uint8_t>(handle & 0xFF);
+    }
+};
+
 } // namespace policy
 } // namespace gciv

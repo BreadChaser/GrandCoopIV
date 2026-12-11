@@ -89,7 +89,7 @@ public:
 
     void InitializeOnThread(HMODULE hMod) {
         Logger::Instance().Init(hMod);
-        GCIV_LOG("Grand Coop IV Loader initializing (GTA IV CE 1.2.0.59, ABI v%u)...",
+        GCIV_LOG("Grand Coop IV Loader initializing (GTA IV CE, ABI v%u)...",
                  static_cast<unsigned>(LOADER_ABI_VERSION));
 
         cfg_.Load();
@@ -192,13 +192,8 @@ private:
 
         uint32_t nowMs = GetTickCount();
 
-        if (IVHooks::Instance().IsLoadscreenShown()) {
-            inTick_.store(false);
-            return;
-        }
-
-        iv::Ped localPed = iv::GetLocalPlayerPed();
-        if (!iv::DoesCharExist(localPed)) {
+        if (IVHooks::Instance().IsLoadscreenShown() || !iv::DoesCharExist(iv::GetLocalPlayerPed())) {
+            if (pOnTick_) pOnTick_(); // Payload defers gameplay events until a safe frame.
             inTick_.store(false);
             return;
         }
@@ -780,6 +775,7 @@ private:
         pShutdown_    = nullptr;
         pIsConnected_ = nullptr;
         pIsMenuOpen_  = nullptr;
+        pCanHotSwap_  = nullptr;
 
         if (callFreeLibrary) {
             FreeLibrary(hPayload_);
@@ -791,6 +787,7 @@ private:
     }
 
     void PerformHotSwap() {
+        if (pCanHotSwap_ && !pCanHotSwap_()) return;
         updateState_ = UpdateState::Idle;
         bool wasUpdate = (hPayload_ != nullptr);
         std::string newPath = pendingDllPath_;
@@ -815,6 +812,7 @@ private:
         auto fnShutdown = reinterpret_cast<PayloadShutdownFn>(reinterpret_cast<void*>(GetProcAddress(hNew, "GCIV_Shutdown")));
         auto fnIsConn   = reinterpret_cast<PayloadIsConnectedFn>(reinterpret_cast<void*>(GetProcAddress(hNew, "GCIV_IsConnected")));
         auto fnIsMenu   = reinterpret_cast<PayloadIsMenuOpenFn>(reinterpret_cast<void*>(GetProcAddress(hNew, "GCIV_IsMenuOpen")));
+        auto fnCanSwap  = reinterpret_cast<PayloadCanHotSwapFn>(reinterpret_cast<void*>(GetProcAddress(hNew, "GCIV_CanHotSwap")));
 
         if (!fnInit || !fnTick || !fnShutdown || !fnIsConn || !fnIsMenu) {
             GCIV_LOG("Loader ERROR: Payload DLL missing required GCIV_* exports");
@@ -861,6 +859,7 @@ private:
         pShutdown_         = fnShutdown;
         pIsConnected_      = fnIsConn;
         pIsMenuOpen_       = fnIsMenu;
+        pCanHotSwap_       = fnCanSwap;
         loadedPayloadHash_ = newHash;
         loadedDllPath_     = newPath;
 
@@ -1188,7 +1187,7 @@ private:
                     }
                     break;
                 case 5:
-                    if (canDisconn) {
+                    if (canDisconn && (!pCanHotSwap_ || pCanHotSwap_())) {
                         AbortDownload();
                         UnloadPayload(true);
                         statusText_ = "Ready";
@@ -1313,6 +1312,7 @@ private:
     PayloadShutdownFn    pShutdown_         = nullptr;
     PayloadIsConnectedFn pIsConnected_      = nullptr;
     PayloadIsMenuOpenFn  pIsMenuOpen_       = nullptr;
+    PayloadCanHotSwapFn  pCanHotSwap_       = nullptr;
     uint64_t             loadedPayloadHash_ = 0;
     std::string          loadedDllPath_;
 

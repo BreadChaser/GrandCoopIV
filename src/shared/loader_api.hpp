@@ -45,5 +45,6 @@ using PayloadTickFn     = void (*)();
 using PayloadShutdownFn = void (*)();
 using PayloadIsConnectedFn = bool (*)();
 using PayloadIsMenuOpenFn  = bool (*)();
+using PayloadCanHotSwapFn  = bool (*)();
 
 } // namespace gciv

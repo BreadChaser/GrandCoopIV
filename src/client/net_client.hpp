@@ -1,7 +1,9 @@
 #pragma once
 
 #include "iv_hooks.hpp"
+#include "../shared/deferred_gameplay_packets.hpp"
 #include "../shared/protocol.hpp"
+#include "../shared/sync_policies.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -99,11 +101,10 @@ public:
 
         state_           = NetState::Connecting;
         localPlayerId_   = 0;
-        hostPlayerId_    = 0;
-        isHost_          = false;
         serverName_.clear();
         nextSeq_         = 1;
         pendingReliable_.clear();
+        deferredGameplay_.Clear();
         seenReliableSet_.clear();
         seenReliableOrder_.clear();
         pingMs_          = 0;
@@ -141,9 +142,8 @@ public:
         }
         bool wasActive = (state_ != NetState::Disconnected);
         state_          = NetState::Disconnected;
-        localPlayerId_  = 0;
-        hostPlayerId_   = 0;
-        isHost_         = false;
+        localPlayerId_     = 0;
+        hostRole_          = {};
         pendingReliable_.clear();
         seenReliableSet_.clear();
         seenReliableOrder_.clear();
@@ -239,8 +239,15 @@ public:
         return seq;
     }
 
-    void Poll(uint32_t nowMs, const PacketCallback& onPacket) {
+    void Poll(uint32_t nowMs, const PacketCallback& onPacket, bool deferGameplay = false) {
         if (sock_ == INVALID_SOCKET || state_ == NetState::Disconnected) return;
+
+        if (!deferGameplay && onPacket) {
+            DeferredGameplayPackets::Packet packet;
+            while (deferredGameplay_.Pop(packet)) {
+                onPacket(packet.header, packet.payload.data(), packet.size);
+            }
+        }
 
         // If the game was paused, dead, or on a loading screen since our last Poll,
         // refresh lastRecvMs_ so we don't immediately self-timeout before reading pongs.
@@ -300,44 +307,45 @@ public:
             }
 
             if (type == MsgType::Welcome && payloadLen >= sizeof(WelcomePayload)) {
+                if (state_ != NetState::Connecting) continue;
                 WelcomePayload w{};
                 std::memcpy(&w, payload, sizeof(w));
                 EnterCriticalSection(&sendCs_);
-                state_         = NetState::Connected;
+                hostRole_.NormalizeWelcome(hdr.seq, w);
                 localPlayerId_ = w.playerId;
-                hostPlayerId_  = w.hostPlayerId;
-                isHost_        = (w.isHost != 0) || (w.playerId == w.hostPlayerId);
+                state_ = NetState::Connected;
                 LeaveCriticalSection(&sendCs_);
                 char nameBuf[49] = {};
                 std::memcpy(nameBuf, w.serverName, 48);
                 serverName_ = nameBuf;
-                lastStatus_ = std::string("Connected (") + (isHost_ ? "Host" : "Partner") + ")";
+                lastStatus_ = std::string("Connected (") + (IsHost() ? "Host" : "Partner") + ")";
                 GCIV_LOG("NetClient: Welcome playerId=%u hostId=%u isHost=%d server='%s'",
-                         localPlayerId_, hostPlayerId_, isHost_ ? 1 : 0, serverName_.c_str());
-                if (onPacket) onPacket(hdr, payload, payloadLen);
+                         localPlayerId_, w.hostPlayerId, w.isHost, serverName_.c_str());
+                Dispatch(hdr, reinterpret_cast<const uint8_t*>(&w), sizeof(w), onPacket, deferGameplay);
                 continue;
             }
 
             if (type == MsgType::RoleUpdate && payloadLen >= sizeof(RoleUpdatePayload)) {
                 RoleUpdatePayload r{};
                 std::memcpy(&r, payload, sizeof(r));
-                hostPlayerId_ = r.hostPlayerId;
-                isHost_       = (localPlayerId_ != 0 && hostPlayerId_ == localPlayerId_);
-                lastStatus_   = std::string("Connected (") + (isHost_ ? "Host" : "Partner") + ")";
-                if (onPacket) onPacket(hdr, payload, payloadLen);
+                if (!hostRole_.AcceptRole(hdr.seq, r.hostPlayerId)) {
+                    GCIV_LOG("NetClient: Ignoring stale out-of-order RoleUpdate seq=%u", hdr.seq);
+                    continue;
+                }
+                if (!IsConnected()) continue;
+                lastStatus_ = std::string("Connected (") + (IsHost() ? "Host" : "Partner") + ")";
+                Dispatch(hdr, payload, payloadLen, onPacket, deferGameplay);
                 continue;
             }
 
             if (type == MsgType::Disconnect) {
-                if (onPacket) onPacket(hdr, payload, payloadLen);
+                if (!deferGameplay && onPacket) onPacket(hdr, payload, payloadLen);
                 Disconnect(false);
                 lastStatus_ = "Disconnected by server";
                 return;
             }
 
-            if (onPacket) {
-                onPacket(hdr, payload, payloadLen);
-            }
+            Dispatch(hdr, payload, payloadLen, onPacket, deferGameplay);
         }
 
         // Reliable packet retry loop (150ms interval; guard unsigned wraparound against same-tick Connect/Send)
@@ -382,14 +390,30 @@ public:
     NetState GetState() const         { return state_; }
     bool     IsConnected() const      { return state_ == NetState::Connected; }
     bool     IsConnecting() const     { return state_ == NetState::Connecting; }
-    bool     IsHost() const           { return state_ == NetState::Connected && isHost_; }
+    bool     IsHost() const           { return IsConnected() && hostRole_.IsHost(localPlayerId_); }
     uint32_t GetLocalPlayerId() const { return localPlayerId_; }
-    uint32_t GetHostPlayerId() const  { return hostPlayerId_; }
+    uint32_t GetHostPlayerId() const  { return hostRole_.HostPlayerId(); }
     uint32_t GetPingMs() const        { return pingMs_; }
     const std::string& GetServerName() const { return serverName_; }
     const std::string& GetStatusText() const { return lastStatus_; }
 
 private:
+    void Dispatch(const PacketHeader& hdr, const uint8_t* data, size_t len,
+                  const PacketCallback& onPacket, bool deferGameplay) {
+        if (!onPacket) return;
+        const auto type = static_cast<MsgType>(hdr.type);
+        if (!deferGameplay || type == MsgType::ClientUpdateNotify) {
+            onPacket(hdr, data, len);
+            return;
+        }
+
+        // Snapshots are replaced by the next update. Reliable story and roster
+        // events must survive the pause because the server has received their ACK.
+        if (deferredGameplay_.Push(hdr, data, len)) {
+            GCIV_LOG("NetClient: Deferred gameplay queue full; discarding oldest event");
+        }
+    }
+
     struct PendingPacket {
         uint32_t             seq = 0;
         uint32_t             lastSentMs = 0;
@@ -437,9 +461,9 @@ private:
 
     NetState    state_           = NetState::Disconnected;
     uint32_t    localPlayerId_   = 0;
-    uint32_t    hostPlayerId_    = 0;
-    bool        isHost_          = false;
+    policy::HostRoleAuthority hostRole_;
     std::atomic<uint32_t> nextSeq_{1};
+    DeferredGameplayPackets deferredGameplay_;
     uint32_t    pingMs_          = 0;
     uint32_t    connectStartMs_  = 0;
     uint32_t    lastRecvMs_      = 0;

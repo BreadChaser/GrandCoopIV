@@ -77,6 +77,10 @@ public:
         }
     }
 
+    bool IsTickPaused(uint32_t nowMs) const {
+        return throttle_.IsTickPaused(nowMs);
+    }
+
     bool ConsumeFaultReport(FaultReport& out) {
         if (!hasFaultReport_.exchange(false, std::memory_order_acq_rel)) return false;
         out = lastFault_;
@@ -156,10 +160,18 @@ private:
         std::snprintf(lastFault_.phase, sizeof(lastFault_.phase), "%s", ph ? ph : "?");
         hasFaultReport_.store(true, std::memory_order_release);
         if (throttle_.AllowLog(nowMs)) {
-            GCIV_LOG("CRASH GUARD: recovered fault code=0x%08lX eip=0x%08lX addr=0x%08lX phase='%s' nat=0x%08X - tick abandoned, game continues",
+            const DWORD eax = ep->ContextRecord->Eax;
+            const DWORD ecx = ep->ContextRecord->Ecx;
+            const DWORD edx = ep->ContextRecord->Edx;
+            const DWORD esp = ep->ContextRecord->Esp;
+            GCIV_LOG("CRASH GUARD: recovered fault code=0x%08lX eip=0x%08lX addr=0x%08lX eax=0x%08lX ecx=0x%08lX edx=0x%08lX esp=0x%08lX phase='%s' nat=0x%08X - tick abandoned, game continues",
                      static_cast<unsigned long>(code),
                      static_cast<unsigned long>(eip),
                      static_cast<unsigned long>(faultAddr),
+                     static_cast<unsigned long>(eax),
+                     static_cast<unsigned long>(ecx),
+                     static_cast<unsigned long>(edx),
+                     static_cast<unsigned long>(esp),
                      lastFault_.phase,
                      lastFault_.lastNative);
         }

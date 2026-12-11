@@ -130,12 +130,19 @@ inline void GetPlayersLastCarNoSave(Vehicle* outVeh) {
 
 // --- Character / Ped ---
 inline bool DoesCharExist(Ped ped) {
-    return ped != 0 && Call<bool>(0x46531797u, ped);
+    return ped > 0 && IVHooks::Instance().IsValidPedHandle(ped) && Call<bool>(0x46531797u, ped);
 }
 inline bool IsCharDead(Ped ped) {
+    if (!DoesCharExist(ped)) return true;
     return Call<bool>(0x6A6B4F18u, ped);
 }
 inline void GetCharCoordinates(Ped ped, float* x, float* y, float* z) {
+    if (!DoesCharExist(ped)) {
+        if (x) *x = 0.0f;
+        if (y) *y = 0.0f;
+        if (z) *z = 0.0f;
+        return;
+    }
     Call<void>(0x2B5C06E6u, ped, x, y, z);
 }
 inline void SetCharCoordinates(Ped ped, float x, float y, float z) {
@@ -145,21 +152,39 @@ inline void SetCharCoordinatesNoOffset(Ped ped, float x, float y, float z) {
     Call<void>(0x57C758F0u, ped, x, y, z);
 }
 inline void GetCharHeading(Ped ped, float* heading) {
+    if (!DoesCharExist(ped)) {
+        if (heading) *heading = 0.0f;
+        return;
+    }
     Call<void>(0x057A3AC7u, ped, heading);
 }
 inline void SetCharHeading(Ped ped, float heading) {
     Call<void>(0x46B5523Bu, ped, heading);
 }
 inline void GetCharVelocity(Ped ped, float* vx, float* vy, float* vz) {
+    if (!DoesCharExist(ped)) {
+        if (vx) *vx = 0.0f;
+        if (vy) *vy = 0.0f;
+        if (vz) *vz = 0.0f;
+        return;
+    }
     Call<void>(0x3B977FD4u, ped, vx, vy, vz);
 }
 inline void SetCharVelocity(Ped ped, float vx, float vy, float vz) {
     Call<void>(0x07C76803u, ped, vx, vy, vz);
 }
 inline void GetCharSpeed(Ped ped, float* speed) {
+    if (!DoesCharExist(ped)) {
+        if (speed) *speed = 0.0f;
+        return;
+    }
     Call<void>(0x3E156AFCu, ped, speed);
 }
 inline void GetCharHealth(Ped ped, uint32_t* health) {
+    if (!DoesCharExist(ped)) {
+        if (health) *health = 0u;
+        return;
+    }
     Call<void>(0x4B6C2256u, ped, health);
 }
 inline void SetCharHealth(Ped ped, uint32_t health) {
@@ -470,7 +495,7 @@ inline void GetPedType(Ped ped, uint32_t* outType) {
 
 // --- Vehicles ---
 inline bool DoesVehicleExist(Vehicle veh) {
-    return veh != 0 && Call<bool>(0x67A42263u, veh);
+    return veh > 0 && IVHooks::Instance().IsValidVehicleHandle(veh) && Call<bool>(0x67A42263u, veh);
 }
 inline void CreateCar(uint32_t modelHash, float x, float y, float z, Vehicle* outVeh, bool unknownTrue = true) {
     Call<void>(0x2F1D6843u, modelHash, x, y, z, outVeh, unknownTrue);
@@ -494,6 +519,12 @@ inline void GetCarModel(Vehicle veh, uint32_t* model) {
     Call<void>(0x5FF84497u, veh, model);
 }
 inline void GetCarCoordinates(Vehicle veh, float* x, float* y, float* z) {
+    if (!DoesVehicleExist(veh)) {
+        if (x) *x = 0.0f;
+        if (y) *y = 0.0f;
+        if (z) *z = 0.0f;
+        return;
+    }
     Call<void>(0x2D432EABu, veh, x, y, z);
 }
 inline void SetCarCoordinates(Vehicle veh, float x, float y, float z) {
@@ -608,10 +639,21 @@ inline bool IsCarPassengerSeatFree(Vehicle veh, uint32_t seatIdx) {
     return Call<bool>(0x1BDA0DA5u, veh, seatIdx);
 }
 inline void GetCharInCarPassengerSeat(Vehicle veh, uint32_t seatIdx, Ped* outPed) {
+    if (!outPed) return;
+    *outPed = 0;
+    // GTA IV's GET_CHAR_IN_CAR_PASSENGER_SEAT (0x00BCA370) forgets to null-check
+    // veh->m_pPassengers[seatIdx] and passes NULL to CPedPool::GetIndex, returning a
+    // negative wrapped handle (e.g. 0xFEE13299) when the seat is empty!
+    if (!DoesVehicleExist(veh) || seatIdx >= 8u || IsCarPassengerSeatFree(veh, seatIdx)) return;
     Call<void>(0x5E756B51u, veh, seatIdx, outPed);
+    if (!IVHooks::Instance().IsValidPedHandle(*outPed)) *outPed = 0;
 }
 inline void GetDriverOfCar(Vehicle veh, Ped* outPed) {
+    if (!outPed) return;
+    *outPed = 0;
+    if (!DoesVehicleExist(veh)) return;
     Call<void>(0x22457083u, veh, outPed);
+    if (!IVHooks::Instance().IsValidPedHandle(*outPed)) *outPed = 0;
 }
 inline void ForceCarLights(Vehicle veh, int32_t mode) {
     Call<void>(0x71B81DE7u, veh, mode);
@@ -1040,6 +1082,47 @@ inline void GetScreenResolution(float* outW, float* outH) {
 }
 inline void GetGameCam(Camera* outCam) {
     Call<void>(0x0B2A2801u, outCam);
+}
+inline void GetScriptCam(Camera* outCam) {
+    Call<void>(0x5F00596Cu, outCam);
+}
+inline void GetScriptDrawCam(Camera* outCam) {
+    Call<void>(0x30F71BC6u, outCam);
+}
+inline bool DoesCamExist(Camera cam) {
+    // GET_SCRIPT_DRAW_CAM can return an invalid pool handle when no camera is drawing.
+    // The CE camera pool at 0x012FB1A0 is created with 60 entries.
+    return cam > 0 && (cam >> 8) < 60 && (cam & 0x80) == 0 && Call<bool>(0x46953225u, cam);
+}
+inline bool IsCamActive(Camera cam) {
+    return Call<bool>(0x348D7AF5u, cam);
+}
+inline bool IsCamPropagating(Camera cam) {
+    return Call<bool>(0x7EAC3387u, cam);
+}
+inline void CreateScriptedCam(Camera* outCam) {
+    Call<void>(0x694A0DC1u, 14u, outCam);
+}
+inline void DestroyCam(Camera cam) {
+    Call<void>(0x14334EEEu, cam);
+}
+inline void SetCamActive(Camera cam, bool enabled) {
+    Call<void>(0x43E42686u, cam, enabled);
+}
+inline void SetCamPropagate(Camera cam, bool enabled) {
+    Call<void>(0x44414E60u, cam, enabled);
+}
+inline void ActivateScriptedCams(bool active) {
+    Call<void>(0x3EBE11B9u, active, active);
+}
+inline void SetCamPos(Camera cam, float x, float y, float z) {
+    Call<void>(0x152F6314u, cam, x, y, z);
+}
+inline void SetCamRot(Camera cam, float x, float y, float z) {
+    Call<void>(0x746744D1u, cam, x, y, z);
+}
+inline void SetCamFov(Camera cam, float fov) {
+    Call<void>(0x55D470C2u, cam, fov);
 }
 inline void GetCamPos(Camera cam, float* x, float* y, float* z) {
     Call<void>(0x60C22E93u, cam, x, y, z);

@@ -211,11 +211,14 @@ public:
                 if (state_.vehNetId != 0 && state_.seatIndex >= 0) {
                     iv::Vehicle v = lookup(state_.vehNetId);
                     if (iv::DoesVehicleExist(v)) {
-                        int useSeat = chooseSeat(v, state_.seatIndex);
-                        if (useSeat >= 0) {
-                            iv::LockCarDoors(v, 1);
-                            iv::WarpCharIntoCarAsPassenger(localPed, v, static_cast<uint32_t>(useSeat));
-                            seated = iv::IsCharInCar(localPed, v);
+                        seated = iv::IsCharInCar(localPed, v);
+                        if (!seated) {
+                            int useSeat = chooseSeat(v, state_.seatIndex);
+                            if (useSeat >= 0) {
+                                iv::LockCarDoors(v, 1);
+                                iv::WarpCharIntoCarAsPassenger(localPed, v, static_cast<uint32_t>(useSeat));
+                                seated = iv::IsCharInCar(localPed, v);
+                            }
                         }
                     }
                 }
@@ -308,6 +311,7 @@ public:
         for (iv::Ped p : tmpPeds) {
             if (removedPeds >= pedBudget) break;
             if (keepPeds.count(p)) continue;
+            if (!iv::DoesCharExist(p)) continue;
             bool isAmbient = IVHooks::Instance().IsPedAmbient(p);
             if (isAmbient) {
                 if (iv::IsCharInAnyCar(p)) continue;
@@ -352,6 +356,7 @@ public:
         for (iv::Vehicle v : tmpVehs) {
             if (removedVehs >= 4) break;
             if (keepVehs.count(v)) continue;
+            if (!iv::DoesVehicleExist(v)) continue;
             if (iv::IsCarAMissionCar(v)) continue;
             float vx = 0, vy = 0, vz = 0;
             iv::GetCarCoordinates(v, &vx, &vy, &vz);

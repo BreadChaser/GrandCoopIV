@@ -1,4 +1,6 @@
 #include "shared/protocol.hpp"
+#include "shared/cutscene_policy.hpp"
+#include "shared/scripted_camera_policy.hpp"
 #include "shared/sync_policies.hpp"
 
 #ifdef _WIN32
@@ -500,6 +502,9 @@ struct ClientSession {
     uint8_t episode = 0;
     uint64_t lastSeenMs = 0;
     uint32_t nextServerSeq = 1;
+    gciv::policy::LatestSequence playerStateSequence;
+    gciv::policy::LatestSequence missionCameraSequence;
+    gciv::policy::LatestSequence cutsceneEventSequence;
     std::vector<PendingReliable> pendingReliable;
 
     std::deque<uint32_t> seenSeqOrder;
@@ -1139,10 +1144,13 @@ private:
                 handleHostSwapReq(client, payload, payloadLen);
                 break;
             case gciv::MsgType::PlayerState:
-                handlePlayerState(client, payload, payloadLen);
+                handlePlayerState(client, hdr.seq, payload, payloadLen);
                 break;
             case gciv::MsgType::WorldState:
                 handleWorldState(client, payload, payloadLen);
+                break;
+            case gciv::MsgType::MissionCamera:
+                handleMissionCamera(client, hdr.seq, payload, payloadLen);
                 break;
             case gciv::MsgType::VehicleBatch:
                 handleVehicleBatch(client, payload, payloadLen);
@@ -1160,7 +1168,7 @@ private:
                 handleCoopCmd(client, payload, payloadLen);
                 break;
             case gciv::MsgType::CutsceneEvent:
-                handleCutsceneEvent(client, payload, payloadLen);
+                handleCutsceneEvent(client, payload, payloadLen, hdr.seq);
                 break;
             case gciv::MsgType::CharProfileReq:
                 handleCharProfileReq(client);
@@ -1222,7 +1230,6 @@ private:
         endpointToId_[ep] = newId;
         ClientSession& newClient = clients_[newId];
 
-        bool hostChanged = false;
         bool shouldBecomeHost = false;
 
         if (!config_.hostUsername.empty() && equalsIgnoreCase(newClient.username, config_.hostUsername)) {
@@ -1244,14 +1251,7 @@ private:
         }
 
         if (shouldBecomeHost) {
-            uint32_t prevHost = hostPlayerId_;
-            hostPlayerId_ = newId;
-            if (prevHost != 0 && prevHost != newId) {
-                clearCachedHostState();
-                hostChanged = true;
-            }
-            std::printf("[GrandCoopIV] Host changed -> '%s' (id=%u)\n",
-                        newClient.username.c_str(), newClient.id);
+            setHost(newId, false);
         }
 
         std::printf("[GrandCoopIV] Player joined: '%s' (id=%u, role=%s, ep=%u, %s:%u)\n",
@@ -1291,7 +1291,7 @@ private:
             sendReliable(peer, gciv::MsgType::PlayerJoin, 0, &joinNew, sizeof(joinNew));
         }
 
-        if (hostChanged) {
+        if (shouldBecomeHost) {
             broadcastRoleUpdate(newClient.id);
         }
 
@@ -1361,15 +1361,31 @@ private:
         }
     }
 
-    void handlePlayerState(ClientSession& client, const uint8_t* payload, size_t payloadLen) {
+    void handlePlayerState(ClientSession& client, uint32_t seq,
+                           const uint8_t* payload, size_t payloadLen) {
         if (payloadLen < sizeof(gciv::PlayerStatePayload)) return;
         gciv::PlayerStatePayload st{};
         std::memcpy(&st, payload, sizeof(st));
+        if (!client.playerStateSequence.Accept(seq)) return;
         st.playerId = client.id;
 
         for (auto& kv : clients_) {
             if (kv.first == client.id) continue;
             sendUnreliable(kv.second, gciv::MsgType::PlayerState, client.id, &st, sizeof(st));
+        }
+    }
+
+    void handleMissionCamera(ClientSession& client, uint32_t seq,
+                             const uint8_t* payload, size_t payloadLen) {
+        if (client.id != hostPlayerId_ || payloadLen != sizeof(gciv::MissionCameraPayload)) return;
+        gciv::MissionCameraPayload pose{};
+        std::memcpy(&pose, payload, sizeof(pose));
+        if (pose.episode != client.episode || !gciv::policy::ScriptedCameraPolicy::IsValid(pose) ||
+            !client.missionCameraSequence.Accept(seq)) return;
+        for (auto& kv : clients_) {
+            if (kv.first != client.id && kv.second.episode == client.episode) {
+                sendUnreliable(kv.second, gciv::MsgType::MissionCamera, client.id, &pose, sizeof(pose));
+            }
         }
     }
 
@@ -1477,7 +1493,8 @@ private:
         sendReliable(hostIt->second, gciv::MsgType::EntityDamage, client.id, &dmg, sizeof(dmg));
     }
 
-    void handleCutsceneEvent(ClientSession& client, const uint8_t* payload, size_t payloadLen) {
+    void handleCutsceneEvent(ClientSession& client, const uint8_t* payload, size_t payloadLen,
+                             uint32_t seq) {
         if (client.id != hostPlayerId_) return;
         if (payloadLen < sizeof(gciv::CutsceneEventPayload)) return;
 
@@ -1485,10 +1502,12 @@ private:
         std::memcpy(&ev, payload, sizeof(ev));
         ev.cutsceneName[sizeof(ev.cutsceneName) - 1] = '\0';
 
+        if (ev.active != 0 && !gciv::policy::CutsceneNamePolicy::IsValidCutsceneName(ev.cutsceneName)) {
+            return;
+        }
+        if (!client.cutsceneEventSequence.Accept(seq)) return;
+
         if (ev.active != 0) {
-            if (!gciv::policy::CutsceneNamePolicy::IsValidCutsceneName(ev.cutsceneName)) {
-                return;
-            }
             cachedCutscene_ = ev;
             hasCachedCutscene_ = true;
         } else {

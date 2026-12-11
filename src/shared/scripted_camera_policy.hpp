@@ -1,0 +1,33 @@
+#pragma once
+
+#include "sync_policies.hpp"
+
+namespace gciv::policy {
+
+struct ScriptedCameraPolicy {
+    static constexpr uint32_t ExpiryMs = 550;
+    static constexpr float ViewRange = 90.0f;
+
+    static bool IsValid(const MissionCameraPayload& pose) {
+        return pose.active <= 1 && pose.episode <= 2 &&
+               WireSanitizer::IsValidWorldPos(pose.posX, pose.posY, pose.posZ) &&
+               std::fabs(pose.rotX) <= 360.0f && std::fabs(pose.rotY) <= 360.0f &&
+               std::fabs(pose.rotZ) <= 360.0f &&
+               (pose.active == 0 ? pose.fov == 0.0f : pose.fov >= 1.0f && pose.fov <= 150.0f);
+    }
+
+    static bool ShouldBroadcast(bool inMission, bool namedScene, bool paused, bool hasDrawCam) {
+        return inMission && !namedScene && !paused && hasDrawCam;
+    }
+
+    static bool CanView(const MissionCameraPayload& pose, uint32_t age,
+                        float x, float y, float z, bool localScene, bool foreignCamera) {
+        if (!pose.active || age >= ExpiryMs || localScene || foreignCamera) return false;
+        const float dx = pose.posX - x;
+        const float dy = pose.posY - y;
+        const float dz = pose.posZ - z;
+        return dx * dx + dy * dy + dz * dz <= ViewRange * ViewRange;
+    }
+};
+
+} // namespace gciv::policy

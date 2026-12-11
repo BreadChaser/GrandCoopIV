@@ -34,6 +34,7 @@ struct RemotePlayer {
     PlayerStatePayload state{};
     bool               hasState = false;
     uint32_t           lastStateMs = 0;
+    policy::LatestSequence stateSequence;
 
     iv::Ped            ped = 0;
     iv::Blip           blip = 0;
@@ -60,6 +61,8 @@ struct RemotePlayer {
     bool               lastCollisionRelaxed = false;
     bool               lastJumping = false;
     uint32_t           carEnterAnimStartMs = 0;
+    iv::Vehicle        carEnterVehicle     = 0;
+    int8_t             carEnterSeat        = -2;
     uint32_t           carExitAnimStartMs  = 0;
     bool               lastClimbing        = false;
     uint32_t           lastWalkTaskMs      = 0;
@@ -490,9 +493,13 @@ public:
                 rp.spawnedModel      = desiredModel;
                 rp.appliedProfileVer = 0;
                 rp.lastWeapon        = 0;
+                rp.lastTaskMs        = 0;
+                rp.lastWalkTaskMs    = 0;
                 rp.lastCollisionRelaxed = false;
                 rp.lastJumping       = false;
                 rp.carEnterAnimStartMs = 0;
+                rp.carEnterVehicle     = 0;
+                rp.carEnterSeat        = -2;
                 rp.carExitAnimStartMs  = 0;
                 rp.lastClimbing        = false;
                 rp.spawnMs             = (nowMs != 0) ? nowMs : 1u;
@@ -525,7 +532,7 @@ public:
             }
 
             // Dirty-checked custom character variations
-            if (useProfile && rp.appliedProfileVer != profVer) {
+            if (useProfile && rp.spawnedModel == realDesiredModel && rp.appliedProfileVer != profVer) {
                 CharStudio::ApplyProfileToPed(rp.ped, *prof);
                 rp.appliedProfileVer = profVer;
             }
@@ -553,110 +560,7 @@ public:
                 iv::SetCharAmmo(rp.ped, desiredRemWep, 9999u);
             }
 
-            // Vehicle vs on-foot sync
-            bool seatedInSyncedVeh = false;
-            if ((rp.state.flags & PF_IN_VEHICLE) != 0 && rp.state.vehNetId != 0) {
-                iv::Vehicle v = LookupVehicle(rp.state.vehNetId, isHost);
-                if (iv::DoesVehicleExist(v)) {
-                    seatedInSyncedVeh = true;
-                    if (!iv::IsCharInCar(rp.ped, v)) {
-                        bool seatOccupiedByLocal = false;
-                        if (rp.state.seatIndex < 0) {
-                            iv::Ped drv = 0;
-                            iv::GetDriverOfCar(v, &drv);
-                            seatOccupiedByLocal = !policy::DriverSeatArbitrationPolicy::CanRemotePedEnterDriverSeat(drv == localPed);
-                        } else {
-                            iv::Ped occ = 0;
-                            iv::GetCharInCarPassengerSeat(v, static_cast<uint32_t>(rp.state.seatIndex), &occ);
-                            seatOccupiedByLocal = (occ == localPed);
-                        }
-                        if (seatOccupiedByLocal) {
-                            rp.carEnterAnimStartMs = 0;
-                        } else {
-                            float px = 0, py = 0, pz = 0, vx = 0, vy = 0, vz = 0;
-                            iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
-                            iv::GetCarCoordinates(v, &vx, &vy, &vz);
-                            float pedToCar = Math::Dist3D(px, py, pz, vx, vy, vz);
-                            float carSpd = 0.0f;
-                            iv::GetCarSpeed(v, &carSpd);
-                            if (policy::RemoteAnimPolicy::ShouldUseSmoothCarEnter(
-                                    pedToCar, carSpd, rp.carEnterAnimStartMs, nowMs)) {
-                                if (rp.carEnterAnimStartMs == 0) {
-                                    rp.carEnterAnimStartMs = nowMs;
-                                    if (rp.state.seatIndex < 0) {
-                                        iv::TaskEnterCarAsDriver(rp.ped, v, 3000u);
-                                    } else {
-                                        iv::TaskEnterCarAsPassenger(rp.ped, v, 3000u,
-                                            static_cast<uint32_t>(rp.state.seatIndex));
-                                    }
-                                }
-                                // Let the natural enter animation play; do not warp yet.
-                            } else {
-                                rp.carEnterAnimStartMs = 0;
-                                if (rp.state.seatIndex < 0) {
-                                    iv::WarpCharIntoCar(rp.ped, v);
-                                } else {
-                                    iv::WarpCharIntoCarAsPassenger(rp.ped, v,
-                                        static_cast<uint32_t>(rp.state.seatIndex));
-                                }
-                            }
-                        }
-                    } else {
-                        // Seated: clear pending enter/exit animation timers, AND handle in-car
-                        // seat slides (e.g. entering passenger door then sliding over to driver).
-                        rp.carEnterAnimStartMs = 0;
-                        rp.carExitAnimStartMs  = 0;
-                        if (rp.state.seatIndex < 0) {
-                            iv::Ped drv = 0;
-                            iv::GetDriverOfCar(v, &drv);
-                            if (drv != rp.ped && drv != localPed) {
-                                iv::WarpCharIntoCar(rp.ped, v);
-                            }
-                        } else {
-                            uint32_t wantSeat = static_cast<uint32_t>(rp.state.seatIndex);
-                            iv::Ped occ = 0;
-                            iv::GetCharInCarPassengerSeat(v, wantSeat, &occ);
-                            if (occ != rp.ped && occ != localPed) {
-                                iv::WarpCharIntoCarAsPassenger(rp.ped, v, wantSeat);
-                            }
-                        }
-
-                        // In-vehicle drive-by aiming & shooting animation (TaskDriveBy)
-                        {
-                            using ASP = policy::AimShootAnimPolicy;
-                            const auto wantMode = ASP::DesiredMode(true, wantRemAim, wantRemShoot, desiredRemWep);
-                            float px = 0, py = 0, pz = 0;
-                            iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
-                            float ax = rp.state.aimX, ay = rp.state.aimY, az = rp.state.aimZ;
-                            ASP::SanitizeAimPoint(px, py, pz, rp.state.heading, ax, ay, az);
-                            int32_t st = 7;
-                            if (rp.lastAimMode == ASP::Mode::DriveByAim || rp.lastAimMode == ASP::Mode::DriveByShoot) {
-                                iv::GetScriptTaskStatus(rp.ped, 0x34u, &st);
-                            }
-                            const bool taskDone = (st != 0 && st != 1);
-                            const bool shifted  = ASP::AimDirectionShifted(px, py, pz, rp.lastAimX, rp.lastAimY, rp.lastAimZ, ax, ay, az);
-                            const auto act = ASP::Decide(rp.lastAimMode, wantMode, taskDone, rp.lastTaskMs, nowMs, shifted);
-                            if (act == ASP::Action::IssueDriveByShoot) {
-                                iv::TaskDriveBy(rp.ped, 0, 0, ax, ay, az, 150.0f, 8u, true, ASP::kDriveByFireRateShot);
-                                rp.lastTaskMs  = (nowMs != 0u) ? nowMs : 1u;
-                                rp.lastAimMode = ASP::Mode::DriveByShoot;
-                                rp.lastAimX = ax; rp.lastAimY = ay; rp.lastAimZ = az;
-                            } else if (act == ASP::Action::IssueDriveByAim) {
-                                iv::TaskDriveBy(rp.ped, 0, 0, ax, ay, az, 150.0f, 8u, true, ASP::kDriveByFireRateAim);
-                                rp.lastTaskMs  = (nowMs != 0u) ? nowMs : 1u;
-                                rp.lastAimMode = ASP::Mode::DriveByAim;
-                                rp.lastAimX = ax; rp.lastAimY = ay; rp.lastAimZ = az;
-                            } else if (act == ASP::Action::ClearToIdle) {
-                                iv::ClearCharTasks(rp.ped); // safe in vehicle, keeps ped seated
-                                rp.lastAimMode = ASP::Mode::Idle;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (!seatedInSyncedVeh) {
-                rp.carEnterAnimStartMs = 0;
+            if (!UpdateVehicle(rp, localPed, isHost, nowMs, desiredRemWep, wantRemAim, wantRemShoot)) {
                 bool smoothCarExit = false;
                 if (iv::IsCharInAnyCar(rp.ped)) {
                     iv::Vehicle curV = 0;
@@ -834,6 +738,10 @@ public:
                                 rp.lastWalkGoalZ  = gz;
                                 iv::TaskGoStraightToCoord(rp.ped, gx, gy, gz, moveMode, 3200u);
                             }
+                        } else if (!inAir && !climbingNow && rp.lastWalkTaskMs != 0u) {
+                            // Stop the predicted walk once the avatar reaches a stationary pose.
+                            iv::ClearCharTasks(rp.ped);
+                            rp.lastWalkTaskMs = 0;
                         }
                     }
                 }
@@ -874,6 +782,126 @@ public:
     }
 
 private:
+    bool UpdateVehicle(RemotePlayer& rp, iv::Ped localPed, bool isHost, uint32_t nowMs,
+                       uint32_t weapon, bool wantAim, bool wantShoot) {
+        const int8_t seat = rp.state.seatIndex;
+        const iv::Vehicle v = FindTargetVehicle(rp.state, isHost);
+        if (policy::RemoteAnimPolicy::ShouldCancelCarEnter(rp.carEnterVehicle, rp.carEnterSeat, v, seat)) {
+            ClearCarEnter(rp, true);
+        }
+        if (v == 0) return false;
+
+        if (rp.carExitAnimStartMs != 0) {
+            iv::ClearCharTasks(rp.ped);
+            rp.carExitAnimStartMs = 0;
+        }
+        rp.lastWalkTaskMs = 0;
+
+        iv::Ped occupant = 0;
+        if (seat == -1) {
+            iv::GetDriverOfCar(v, &occupant);
+        } else {
+            iv::GetCharInCarPassengerSeat(v, static_cast<uint32_t>(seat), &occupant);
+        }
+        const bool localHasSeat = seat == -1
+            ? !policy::DriverSeatArbitrationPolicy::CanRemotePedEnterDriverSeat(occupant == localPed)
+            : occupant == localPed;
+
+        if (iv::IsCharInCar(rp.ped, v)) {
+            ClearCarEnter(rp, false);
+            // A player can slide from the entry seat to a different seat.
+            if (occupant != rp.ped && !localHasSeat) WarpIntoSeat(rp.ped, v, seat);
+            UpdateDriveBy(rp, nowMs, weapon, wantAim, wantShoot);
+            return true;
+        }
+        if (localHasSeat) {
+            ClearCarEnter(rp, true);
+            return true;
+        }
+
+        float px = 0, py = 0, pz = 0, vx = 0, vy = 0, vz = 0, carSpeed = 0;
+        iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
+        iv::GetCarCoordinates(v, &vx, &vy, &vz);
+        iv::GetCarSpeed(v, &carSpeed);
+        const float distance = Math::Dist3D(px, py, pz, vx, vy, vz);
+        if (iv::IsCharInAnyCar(rp.ped) || !policy::RemoteAnimPolicy::ShouldUseSmoothCarEnter(
+                distance, carSpeed, rp.carEnterAnimStartMs, nowMs)) {
+            ClearCarEnter(rp, true);
+            WarpIntoSeat(rp.ped, v, seat);
+        } else if (rp.carEnterAnimStartMs == 0) {
+            rp.carEnterAnimStartMs = nowMs != 0u ? nowMs : 1u;
+            rp.carEnterVehicle = v;
+            rp.carEnterSeat = seat;
+            if (seat == -1) {
+                iv::TaskEnterCarAsDriver(rp.ped, v, 3000u);
+            } else {
+                iv::TaskEnterCarAsPassenger(rp.ped, v, 3000u, static_cast<uint32_t>(seat));
+            }
+        }
+        return true;
+    }
+
+    iv::Vehicle FindTargetVehicle(const PlayerStatePayload& state, bool isHost) const {
+        const int8_t seat = state.seatIndex;
+        if ((state.flags & PF_IN_VEHICLE) == 0 ||
+            !policy::VehiclePedSeatPolicy::IsValidVehicleSeat(state.vehNetId, seat)) {
+            return 0;
+        }
+        const iv::Vehicle v = LookupVehicle(state.vehNetId, isHost);
+        if (!iv::DoesVehicleExist(v)) return 0;
+        if (seat == -1) return v;
+
+        uint32_t maxPassengers = 0;
+        iv::GetMaximumNumberOfPassengers(v, &maxPassengers);
+        return static_cast<uint32_t>(seat) < maxPassengers ? v : 0;
+    }
+
+    static void WarpIntoSeat(iv::Ped ped, iv::Vehicle v, int8_t seat) {
+        if (seat == -1) {
+            iv::WarpCharIntoCar(ped, v);
+        } else {
+            iv::WarpCharIntoCarAsPassenger(ped, v, static_cast<uint32_t>(seat));
+        }
+    }
+
+    static void UpdateDriveBy(RemotePlayer& rp, uint32_t nowMs, uint32_t weapon,
+                              bool wantAim, bool wantShoot) {
+        using ASP = policy::AimShootAnimPolicy;
+        const auto wantMode = ASP::DesiredMode(true, wantAim, wantShoot, weapon);
+        float px = 0, py = 0, pz = 0;
+        iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
+        float ax = rp.state.aimX, ay = rp.state.aimY, az = rp.state.aimZ;
+        ASP::SanitizeAimPoint(px, py, pz, rp.state.heading, ax, ay, az);
+        int32_t st = 7;
+        if (rp.lastAimMode == ASP::Mode::DriveByAim || rp.lastAimMode == ASP::Mode::DriveByShoot) {
+            iv::GetScriptTaskStatus(rp.ped, 0x34u, &st);
+        }
+        const bool taskDone = (st != 0 && st != 1);
+        const bool shifted  = ASP::AimDirectionShifted(px, py, pz, rp.lastAimX, rp.lastAimY, rp.lastAimZ, ax, ay, az);
+        const auto act = ASP::Decide(rp.lastAimMode, wantMode, taskDone, rp.lastTaskMs, nowMs, shifted);
+        if (act == ASP::Action::IssueDriveByShoot) {
+            iv::TaskDriveBy(rp.ped, 0, 0, ax, ay, az, 150.0f, 8u, true, ASP::kDriveByFireRateShot);
+            rp.lastTaskMs  = (nowMs != 0u) ? nowMs : 1u;
+            rp.lastAimMode = ASP::Mode::DriveByShoot;
+            rp.lastAimX = ax; rp.lastAimY = ay; rp.lastAimZ = az;
+        } else if (act == ASP::Action::IssueDriveByAim) {
+            iv::TaskDriveBy(rp.ped, 0, 0, ax, ay, az, 150.0f, 8u, true, ASP::kDriveByFireRateAim);
+            rp.lastTaskMs  = (nowMs != 0u) ? nowMs : 1u;
+            rp.lastAimMode = ASP::Mode::DriveByAim;
+            rp.lastAimX = ax; rp.lastAimY = ay; rp.lastAimZ = az;
+        } else if (act == ASP::Action::ClearToIdle) {
+            iv::ClearCharTasks(rp.ped); // safe in vehicle, keeps ped seated
+            rp.lastAimMode = ASP::Mode::Idle;
+        }
+    }
+
+    static void ClearCarEnter(RemotePlayer& rp, bool cancelTask) {
+        if (cancelTask && rp.carEnterVehicle != 0) iv::ClearCharTasks(rp.ped);
+        rp.carEnterAnimStartMs = 0;
+        rp.carEnterVehicle = 0;
+        rp.carEnterSeat = -2;
+    }
+
     iv::Vehicle LookupVehicle(uint32_t netId, bool isHost) const {
         if (!hooks_.getLocalVehicleByNetId) return 0;
         return hooks_.getLocalVehicleByNetId(netId, isHost);

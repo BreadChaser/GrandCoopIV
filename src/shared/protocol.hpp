@@ -29,6 +29,7 @@ enum class MsgType : uint8_t {
     WorldState      = 21,  // Host->S->Partners: weather, time, wanted, mission, cutscene, blips
     VehicleBatch    = 22,  // Host->S->Partners (or Partner-driven): synced vehicles
     PedBatch        = 23,  // Host->S->Partners: synced mission/combat peds
+    MissionCamera   = 24,  // Host->S->Partners: optional scripted-camera view (or stop)
 
     // Combat & events (reliable)
     BulletShot      = 30,  // C->S->C: muzzle pos -> impact pos, weaponHash
@@ -183,6 +184,17 @@ struct PlayerStatePayload {
     uint8_t  episode;
     uint16_t reserved;
 };
+
+struct MissionCameraPayload {
+    float posX, posY, posZ;
+    float rotX, rotY, rotZ;
+    float fov;
+    uint8_t active;
+    uint8_t episode;
+    uint16_t reserved;
+};
+
+static_assert(sizeof(MissionCameraPayload) == 32, "MissionCamera wire size");
 
 struct SyncedBlipData {
     float   x, y, z;

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "../shared/loader_api.hpp"
+#include "../shared/remote_roster_policy.hpp"
 
 namespace gciv {
 
@@ -685,6 +686,28 @@ public:
 
     void GetRawVehicleHandles(std::vector<int32_t>& out) const {
         EnumeratePoolHandles(pVehiclePool_, out);
+    }
+
+    // Bounds-checked pool handle verification: rejects negative/corrupted handles such as
+    // 0xFEE13299 returned by GTA IV's buggy GET_CHAR_IN_CAR_PASSENGER_SEAT on empty seats.
+    bool IsPoolHandleValid(fwBasePool** ppPool, int32_t handle) const {
+        if (handle <= 0) return false;
+        if (!ppPool) return true; // fallback to native if pool pointer unavailable
+        fwBasePool* pool = *ppPool;
+        if (!pool || reinterpret_cast<uintptr_t>(pool) < 0x10000u) return false;
+        if (pool->m_bAllocated == 0) return false;
+        if (!policy::LocalGameplaySafetyPolicy::IsPoolHandleInBounds(handle, pool->m_nCount)) return false;
+        if (reinterpret_cast<uintptr_t>(pool->m_aFlags) < 0x10000u) return false;
+        const int32_t idx = handle >> 8;
+        return policy::LocalGameplaySafetyPolicy::PoolHandleGenerationMatches(handle, pool->m_aFlags[idx]);
+    }
+
+    bool IsValidPedHandle(int32_t handle) const {
+        return IsPoolHandleValid(pPedPool_, handle);
+    }
+
+    bool IsValidVehicleHandle(int32_t handle) const {
+        return IsPoolHandleValid(pVehiclePool_, handle);
     }
 
     // Returns true ONLY for pure ambient population peds (m_nCreatedBy == 1).

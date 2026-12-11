@@ -14,6 +14,7 @@
 #include "net_client.hpp"
 #include "script_env_sync.hpp"
 #include "../shared/protocol.hpp"
+#include "../shared/cutscene_policy.hpp"
 #include "../shared/sync_policies.hpp"
 
 #include <algorithm>
@@ -54,25 +55,22 @@ public:
     bool HostActive() const { return hostCutsceneActive_; }
     bool PartnerIn()  const { return partnerInCutscene_; }
     bool AnyActive()  const { return hostCutsceneActive_ || partnerInCutscene_; }
-    int  PartnerStage() const { return partnerCutsceneStage_; }
+
+    bool HasPartnerWork() const {
+        return partnerInCutscene_ || pendingRegroupAfterCutscene_.active;
+    }
 
     const std::string& HostName() const { return hostCutsceneName_; }
 
-    const std::string& GetActiveCutsceneName() const {
-        if (hostCutsceneActive_ && !hostCutsceneName_.empty()) return hostCutsceneName_;
-        return partnerCutsceneName_;
-    }
-
-    bool IsPartnerInCutscene() const { return partnerInCutscene_; }
+    bool IsPartnerPlaybackActive() const { return partnerCutsceneStage_ == 4; }
 
     bool IsCutsceneActive() const {
-        return hostCutsceneActive_ || partnerInCutscene_ ||
-               (iv::HasCutsceneLoaded() && !iv::HasCutsceneFinished());
+        return AnyActive() || IsNativeCutsceneActive();
     }
 
     bool IsPartnerWaitingToSkipCutscene() const {
-        return partnerInCutscene_ && partnerCutsceneHostEnded_ &&
-               (partnerCutsceneStage_ == 3 || partnerCutsceneStage_ == 4);
+        return IsPartnerPlaybackActive() &&
+               (partnerCutsceneHostEnded_ || queuedCutscenePending_);
     }
 
     bool IsPartnerWaitingForHostCutscene() const {
@@ -80,32 +78,45 @@ public:
                partnerCutsceneStage_ == 5;
     }
 
+    void ScheduleRegroup(float x, float y, float z, uint32_t vehNetId, int8_t seatIndex) {
+        pendingRegroupAfterCutscene_ = {true, x, y, z, vehNetId, seatIndex};
+    }
+
     // Clear all cutscene state (called from WorldSync::ResetAll).
     void Reset() {
         if (partnerInCutscene_ || partnerCutsceneStage_ != 0) {
-            if (partnerCutsceneStage_ == 3 || partnerCutsceneStage_ == 4) {
+            if (partnerCutsceneStage_ == 3 || partnerCutsceneStage_ == 4 ||
+                partnerCutsceneStage_ == 6) {
                 if (iv::HasCutsceneFinished()) {
                     iv::ClearCutscene();
                 }
             }
-            if (partnerCutsceneStreamingStoryModel_ != 0) {
-                iv::MarkModelAsNoLongerNeeded(partnerCutsceneStreamingStoryModel_);
-                partnerCutsceneStreamingStoryModel_ = 0;
-            }
-            iv::SetPlayerInvincible(iv::GetPlayerId(), false);
+            ReleaseStoryModel();
+            if (partnerCutsceneOwnsPlayer_) iv::SetPlayerInvincible(iv::GetPlayerId(), false);
             partnerInCutscene_ = false;
             partnerCutsceneStage_ = 0;
+            partnerCutsceneOwnsPlayer_ = false;
+            partnerCutscenePlaybackStarted_ = false;
             partnerCutsceneSwappedModel_ = false;
             partnerCutsceneName_.clear();
         }
-        hostCutsceneEndPendingMs_ = 0;
-        hostCutsceneActive_ = false;
-        hostCutsceneName_.clear();
-        pendingRegroupAfterCutscene_ = PendingCutsceneRegroup{};
-        queuedCutscenePending_ = false;
-        queuedCutsceneName_.clear();
+        OnDisconnected();
         partnerHostNotInCutSinceMs_ = 0;
         partnerCutsceneFinishPendingMs_ = 0;
+    }
+
+    void OnHostChanged(uint32_t seq) {
+        ResetHostMonitor();
+        // A new Host's start can arrive before RoleUpdate. In that case it is already
+        // newer than the handoff and should continue to play.
+        if (!eventOrder_.Accept(seq)) return;
+        EndPartnerPlayback();
+    }
+
+    void OnDisconnected() {
+        ResetHostMonitor();
+        eventOrder_ = {};
+        EndPartnerPlayback();
     }
 
     // --- Host: detect story cutscenes and relay CutsceneEvent packets ---
@@ -133,6 +144,7 @@ public:
             if (!hostCutsceneActive_) {
                 hostCutsceneActive_ = true;
                 hostCutsceneName_   = curName;
+                ScriptEnvSync::Instance().BindHostExtraRoomToCutscene(curName);
                 ScriptEnvSync::Instance().ReplayToPartners(net, 0);
                 CutsceneEventPayload ce{};
                 ce.active = 1;
@@ -147,6 +159,7 @@ public:
             } else if (curName != hostCutsceneName_) {
                 // Transitioned directly to a new cutscene name
                 hostCutsceneName_ = curName;
+                ScriptEnvSync::Instance().BindHostExtraRoomToCutscene(curName);
                 CutsceneEventPayload ce{};
                 ce.active = 1;
                 std::strncpy(ce.cutsceneName, curName.c_str(), sizeof(ce.cutsceneName) - 1);
@@ -190,32 +203,37 @@ public:
             }
             net.SendReliable(MsgType::CutsceneEvent, ce);
             GCIV_LOG("WorldSync: Host cutscene ended '%s'", hostCutsceneName_.c_str());
+            ScriptEnvSync::Instance().EndHostCutsceneExtraRoom(hostCutsceneName_);
             hostCutsceneName_.clear();
         }
     }
 
     // --- Partner: incoming CutsceneEvent (start / stop / switch / queue) ---
     void OnEvent(const CutsceneEventPayload& ce, const ClientConfig& cfg,
-                 CharStudio& studio, uint32_t nowMs) {
+                 CharStudio& studio, uint32_t nowMs, uint32_t seq) {
+        char nameBuf[sizeof(ce.cutsceneName) + 1] = {};
+        std::memcpy(nameBuf, ce.cutsceneName, sizeof(ce.cutsceneName));
+        if (ce.active != 0 && !policy::CutsceneNamePolicy::IsValidCutsceneName(nameBuf)) {
+            GCIV_LOG("WorldSync: Dropped invalid/non-printable cutscene name from wire");
+            return;
+        }
+        if (!eventOrder_.Accept(seq)) return;
+
         // Sanitize wire coords once: bad camera/regroup coords crash GTA IV
         // natives, but a cutscene must still run without them.
         float ceX = ce.posX, ceY = ce.posY, ceZ = ce.posZ;
-        if (!policy::WireSanitizer::IsValidWorldPos(ceX, ceY, ceZ)) {
+        const bool validPosition = policy::WireSanitizer::IsValidWorldPos(ceX, ceY, ceZ);
+        if (!validPosition) {
             ceX = 0.0f; ceY = 0.0f; ceZ = 0.0f;
             GCIV_LOG("WorldSync: Zeroed invalid cutscene coords from wire");
         }
         if (ce.active != 0) {
             if (!cfg.cutsceneSync) return;
-            char nameBuf[49] = {};
-            std::memcpy(nameBuf, ce.cutsceneName, 48);
-            if (!policy::CutsceneNamePolicy::IsValidCutsceneName(nameBuf)) {
-                GCIV_LOG("WorldSync: Dropped invalid/non-printable cutscene name from wire");
-                return;
-            }
             std::string reqName(nameBuf);
 
             // Ignore duplicate start for the exact cutscene already loading/playing
-            if (partnerInCutscene_ && partnerCutsceneName_ == reqName &&
+            if (!partnerCutsceneHostEnded_ && !queuedCutscenePending_ &&
+                partnerInCutscene_ && partnerCutsceneName_ == reqName &&
                 partnerCutsceneStage_ >= 1 && partnerCutsceneStage_ <= 5) {
                 GCIV_LOG("WorldSync: Ignoring duplicate start for cutscene '%s'", nameBuf);
                 return;
@@ -224,87 +242,44 @@ public:
             if (cancelFadeRegroup_) cancelFadeRegroup_();
             pendingRegroupAfterCutscene_.active = false;
 
-            // If another cutscene is currently loading/playing, NEVER call StopCutscene (0x50FF1428 crashes!)
-            // or ClearCutscene + ChangePlayerModel on the same frame! Advance state BEFORE clearing.
-            if (partnerCutsceneStage_ == 3 || partnerCutsceneStage_ == 4) {
-                queuedCutscenePending_  = true;
-                queuedCutsceneName_     = reqName;
-                queuedCutsceneX_        = ceX;
-                queuedCutsceneY_        = ceY;
-                queuedCutsceneZ_        = ceZ;
-                partnerCutsceneReadyMs_ = nowMs + 100;
-                partnerCutsceneStage_   = 6;
-                GCIV_LOG("WorldSync: Switching cutscene -> safely clearing '%s' before '%s'",
-                         partnerCutsceneName_.c_str(), nameBuf);
-                return;
-            }
-            if (partnerCutsceneStage_ == 6 || partnerCutsceneStage_ == 7 || partnerCutsceneStage_ == 8) {
+            // An initialized native cutscene owns the engine until teardown. A replacement
+            // can queue here and let TickPartner finish the load/playback before clearing it.
+            if (policy::CutsceneStagePolicy::ShouldQueueReplacement(partnerCutsceneStage_)) {
                 queuedCutscenePending_ = true;
                 queuedCutsceneName_    = reqName;
                 queuedCutsceneX_       = ceX;
                 queuedCutsceneY_       = ceY;
                 queuedCutsceneZ_       = ceZ;
-                GCIV_LOG("WorldSync: Queued next cutscene '%s' while previous teardown finishes", nameBuf);
+                GCIV_LOG("WorldSync: Queued next cutscene '%s' behind '%s'",
+                         nameBuf, partnerCutsceneName_.c_str());
                 return;
             }
 
             StartSequence(reqName, ceX, ceY, ceZ, studio, nowMs);
         } else {
-            // ALWAYS record that Host ended the cutscene (fixes Stage 6 race condition where STOP
-            // arriving during Stage 6's 250ms settle left partnerCutsceneHostEnded_==false and
-            // trapped Partner forever in Stage 5 black-screen standby!).
+            // STOP is authoritative for the latest start, including when it is still queued.
             partnerCutsceneHostEnded_ = true;
             queuedCutscenePending_ = false;
             queuedCutsceneName_.clear();
 
-            if (cfg.autoFollowHost) {
-                pendingRegroupAfterCutscene_.active    = true;
-                pendingRegroupAfterCutscene_.x         = ceX;
-                pendingRegroupAfterCutscene_.y         = ceY;
-                pendingRegroupAfterCutscene_.z         = ceZ;
-                pendingRegroupAfterCutscene_.vehNetId  = (ce.hostInVehicle != 0) ? ce.hostVehNetId : 0;
-                pendingRegroupAfterCutscene_.seatIndex = ce.freeSeatIndex;
+            if (cfg.autoFollowHost && validPosition) {
+                ScheduleRegroup(ceX, ceY, ceZ, ce.hostInVehicle ? ce.hostVehNetId : 0,
+                                ce.freeSeatIndex);
             } else {
                 pendingRegroupAfterCutscene_.active = false;
             }
 
-            if (partnerCutsceneStage_ == 3 || partnerCutsceneStage_ == 4) {
-                // NEVER call ClearCutscene/ClearNamedCutscene while !HasCutsceneFinished() — GTA IV hangs!
-                // Wait until HasCutsceneFinished() becomes true (Partner presses Backspace/Space or it ends naturally).
-                partnerCutsceneHostEnded_ = true;
-                if (partnerCutsceneStage_ == 4 && iv::HasCutsceneFinished()) {
-                    partnerCutsceneReadyMs_ = nowMs + 250;
-                    partnerCutsceneStage_   = 6;
-                }
-                GCIV_LOG("WorldSync: Host ended/skipped cutscene '%s' -> waiting for native finish/Backspace skip (no force-clear)",
-                         partnerCutsceneName_.c_str());
-            } else if (partnerCutsceneStage_ == 1 || partnerCutsceneStage_ == 2 || partnerCutsceneStage_ == 5) {
-                if (partnerCutsceneStreamingStoryModel_ != 0) {
-                    iv::MarkModelAsNoLongerNeeded(partnerCutsceneStreamingStoryModel_);
-                    partnerCutsceneStreamingStoryModel_ = 0;
-                }
-                partnerCutsceneReadyMs_ = nowMs + 350;
-                partnerCutsceneStage_   = 7;
-                GCIV_LOG("WorldSync: Host ended cutscene '%s' -> staged restore",
-                         partnerCutsceneName_.c_str());
-            } else if (partnerCutsceneStage_ == 0) {
-                if (pendingRegroupAfterCutscene_.active) {
-                    pendingRegroupAfterCutscene_.active = false;
-                    if (beginRegroup_) {
-                        beginRegroup_(pendingRegroupAfterCutscene_.x, pendingRegroupAfterCutscene_.y,
-                                      pendingRegroupAfterCutscene_.z, pendingRegroupAfterCutscene_.vehNetId,
-                                      pendingRegroupAfterCutscene_.seatIndex, nowMs);
-                    }
-                }
-            }
         }
     }
 
     // --- Partner: advance the 8-stage playback state machine ---
     void TickPartner(uint32_t nowMs, iv::Ped localPed, NetClient& net, CharStudio& studio) {
-        iv::Player pid = iv::GetPlayerId();
-        uint32_t storyModel = iv::Models::StoryProtagonistForEpisode(
-            IVHooks::Instance().GetCurrentEpisodeMemory());
+        if (!partnerInCutscene_) {
+            if (!IsNativeCutsceneActive() && iv::IsScreenFadedIn()) BeginPendingRegroup(nowMs);
+            return;
+        }
+
+        const iv::Player pid = iv::GetPlayerId();
 
         // Live fallback from Host's 20Hz PlayerState: if CutsceneEvent(STOP) was ever lost or
         // arrived out of order, detect that Host is no longer in a cutscene after 2.5s so Partner
@@ -327,248 +302,15 @@ public:
             partnerHostNotInCutSinceMs_ = 0;
         }
 
-        if (partnerCutsceneStage_ == 1) {
-            if (policy::CutsceneStagePolicy::ShouldAbortPreloadStage(
-                    1, partnerCutsceneHostEnded_, queuedCutscenePending_)) {
-                partnerCutsceneReadyMs_ = nowMs + 100;
-                partnerCutsceneStage_ = 7;
-                return;
-            }
-            uint32_t curModel = 0;
-            if (iv::DoesCharExist(localPed)) {
-                iv::GetCharModel(localPed, &curModel);
-            }
-            if (curModel != storyModel) {
-                if (partnerCutsceneStreamingStoryModel_ != storyModel) {
-                    partnerCutsceneStreamingStoryModel_ = storyModel;
-                    iv::RequestModel(storyModel);
-                }
-                if (!iv::HasModelLoaded(storyModel)) {
-                    if (nowMs - partnerCutsceneStartMs_ >= 5000) {
-                        GCIV_LOG("WorldSync: Story model load timed out before cutscene '%s' -> staying in standby",
-                                 partnerCutsceneName_.c_str());
-                        iv::MarkModelAsNoLongerNeeded(storyModel);
-                        partnerCutsceneStreamingStoryModel_ = 0;
-                        partnerCutsceneStage_ = 5;
-                    }
-                    return;
-                }
-                PedWeaponSnapshot wepSnap{};
-                uint32_t curArmour = 0;
-                if (iv::DoesCharExist(localPed)) {
-                    SnapshotPedWeapons(localPed, wepSnap);
-                    iv::GetCharArmour(localPed, &curArmour);
-                }
-                iv::ChangePlayerModel(pid, storyModel);
-                iv::MarkModelAsNoLongerNeeded(storyModel);
-                partnerCutsceneStreamingStoryModel_ = 0;
-                partnerCutsceneSwappedModel_ = true;
-                iv::Ped postSwapPed = iv::GetLocalPlayerPed();
-                if (iv::DoesCharExist(postSwapPed)) {
-                    if (curArmour > 0) iv::AddArmourToChar(postSwapPed, curArmour);
-                    RestorePedWeapons(postSwapPed, wepSnap);
-                }
-                // Apply Host's synced Story Protagonist outfit immediately so cutscene Niko
-                // wears Host's actual clothes rather than default model-swap clothes.
-                studio.ApplyHostWardrobeToLocalPed();
-                // Wait 300ms so GTA IV finishes rebuilding CPlayerPed wardrobe buffers before InitCutscene
-                partnerCutsceneReadyMs_ = nowMs + 300;
-                partnerCutsceneStage_ = 2;
-                return;
-            }
-            studio.ApplyHostWardrobeToLocalPed();
-            partnerCutsceneReadyMs_ = nowMs + 100;
-            partnerCutsceneStage_ = 2;
-            return;
-        }
-
-        if (partnerCutsceneStage_ == 2) {
-            if (policy::CutsceneStagePolicy::ShouldAbortPreloadStage(
-                    2, partnerCutsceneHostEnded_, queuedCutscenePending_)) {
-                partnerCutsceneReadyMs_ = nowMs + 100;
-                partnerCutsceneStage_ = 7;
-                return;
-            }
-            if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0) return;
-            // Re-apply Host's protagonist outfit after the 300ms wardrobe settle window right
-            // before InitCutscene so GTA IV's cutscene actor clones Host's exact clothing.
-            studio.ApplyHostWardrobeToLocalPed();
-            // Pre-load cutscene room/interior + map geometry ONCE BEFORE InitCutscene (before audio starts!)
-            float ex = 0, ey = 0, ez = 0;
-            if (ScriptEnvSync::Instance().GetPartnerExtraRoom(ex, ey, ez)) {
-                StreamCutsceneSceneAt(ex, ey, ez, true, true);
-            } else {
-                StreamCutsceneSceneAt(partnerCutsceneX_, partnerCutsceneY_, partnerCutsceneZ_, true, false);
-            }
-            iv::MakePlayerSafeForCutscene(pid);
-            iv::InitCutscene(partnerCutsceneName_.c_str());
-            partnerCutsceneStartMs_ = nowMs;
-            partnerCutsceneStage_ = 3;
-            GCIV_LOG("WorldSync: InitCutscene('%s') called on Partner (scene+interior preloaded)",
-                     partnerCutsceneName_.c_str());
-            return;
-        }
-
-        if (partnerCutsceneStage_ == 3) {
-            if (partnerCutsceneHostEnded_) {
-                // Host already finished/skipped before our cutscene even started playing!
-                GCIV_LOG("WorldSync: Host ended cutscene '%s' during load -> skipping playback cleanly",
-                         partnerCutsceneName_.c_str());
-                partnerCutsceneReadyMs_ = nowMs + 100;
-                partnerCutsceneStage_ = 6;
-                return;
-            }
-            if (iv::HasCutsceneLoaded()) {
-                // Start cutscene cleanly with ZERO blocking LoadScene/LoadAllObjectsNow after StartCutscene()
-                // so video and audio stay 100% in sync from frame 0!
-                iv::StartCutscene();
-                iv::DoScreenFadeIn(350);
-                partnerCutsceneStartMs_ = nowMs;
-                partnerLastCutCamCheckMs_ = nowMs;
-                partnerCutsceneStage_ = 4;
-                GCIV_LOG("WorldSync: Partner cutscene '%s' PLAYING!", partnerCutsceneName_.c_str());
-                telem::EmitEvent(net, partnerCutsceneX_, partnerCutsceneY_, partnerCutsceneZ_,
-                                 "CUT_PLAY %s", partnerCutsceneName_.c_str());
-            } else if (nowMs - partnerCutsceneStartMs_ >= 7000) {
-                GCIV_LOG("WorldSync: Partner cutscene '%s' load timed out (7s) -> staged cleanup",
-                         partnerCutsceneName_.c_str());
-                telem::EmitEvent(net, partnerCutsceneX_, partnerCutsceneY_, partnerCutsceneZ_,
-                                 "CUT_LOAD_TO %s", partnerCutsceneName_.c_str());
-                partnerCutsceneReadyMs_ = nowMs + 100;
-                partnerCutsceneStage_ = 6;
-            }
-            return;
-        }
-
-        if (partnerCutsceneStage_ == 4) {
-            // Do NOT call LoadScene/StartLoadScene/LoadAllObjectsNow during active cutscene playback:
-            // blocking streaming stalls the video thread while cutscene audio runs ahead!
-            // Only activate an interior if the cutscene camera enters a new interior room.
-            if (nowMs - partnerLastCutCamCheckMs_ >= 1000) {
-                partnerLastCutCamCheckMs_ = nowMs;
-                uint32_t cam = 0;
-                iv::GetRootCam(&cam);
-                if (cam != 0) {
-                    float cx = 0, cy = 0, cz = 0;
-                    iv::GetCamPos(cam, &cx, &cy, &cz);
-                    uint32_t intr = 0;
-                    iv::GetInteriorAtCoords(cx, cy, cz, &intr);
-                    if (intr != 0) {
-                        iv::ActivateInterior(intr, true);
-                    }
-                }
-            }
-            if ((nowMs - partnerCutsceneStartMs_) >= 800 && iv::HasCutsceneFinished()) {
-                // Debounce 900ms while Host is still watching so multi-section cutscenes like 'intro'
-                // (which briefly report HasCutsceneFinished between sections) don't kick Partner out early!
-                if (partnerCutsceneHostEnded_) {
-                    partnerCutsceneFinishPendingMs_ = 0;
-                    partnerCutsceneReadyMs_ = nowMs + 250;
-                    partnerCutsceneStage_ = 6;
-                    GCIV_LOG("WorldSync: Partner cutscene '%s' skipped after Host ended -> staged clear",
-                             partnerCutsceneName_.c_str());
-                } else {
-                    if (partnerCutsceneFinishPendingMs_ == 0) {
-                        partnerCutsceneFinishPendingMs_ = nowMs;
-                    } else if (nowMs - partnerCutsceneFinishPendingMs_ >= 900) {
-                        partnerCutsceneFinishPendingMs_ = 0;
-                        partnerCutsceneReadyMs_ = nowMs + 250;
-                        partnerCutsceneStage_ = 6;
-                        GCIV_LOG("WorldSync: Partner cutscene '%s' finished/skipped natively -> staged clear",
-                                 partnerCutsceneName_.c_str());
-                    }
-                }
-            } else {
-                partnerCutsceneFinishPendingMs_ = 0;
-            }
-            return;
-        }
-
-        // Stage 6: Only called AFTER HasCutsceneFinished() is true (never mid-playback!).
-        // Advance stage FIRST so nothing can ever loop; call ClearCutscene() cleanly.
-        if (partnerCutsceneStage_ == 6) {
-            if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0) return;
-            const int nextStage = policy::CutsceneStagePolicy::NextStageAfterClear(
-                partnerCutsceneHostEnded_, queuedCutscenePending_);
-            const bool waitHost = (nextStage == 5);
-            partnerCutsceneStage_ = nextStage;
-            partnerCutsceneReadyMs_ = nowMs + 500;
-            iv::ClearCutscene();
-            if (waitHost) {
-                iv::DoScreenFadeOut(250);
-                iv::SetPlayerControl(pid, false);
-                GCIV_LOG("WorldSync: Partner skipped early -> holding in standby until Host finishes cutscene");
-                return;
-            }
-            GCIV_LOG("WorldSync: ClearCutscene() completed cleanly -> 500ms settle before MP restore");
-            return;
-        }
-
-        // Stage 5: Standby while waiting for Host to finish cutscene (keeps Partner locked & synced)
-        if (partnerCutsceneStage_ == 5) {
-            iv::SetPlayerControl(pid, false);
-            if (partnerCutsceneHostEnded_ || queuedCutscenePending_) {
-                partnerCutsceneReadyMs_ = nowMs + 250;
-                partnerCutsceneStage_ = 7;
-            }
-            return;
-        }
-
-        // Stage 7: 500ms after ClearCutscene(), either start queued cutscene or safely restore MP character
-        if (partnerCutsceneStage_ == 7) {
-            if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0) return;
-            if (queuedCutscenePending_) {
-                queuedCutscenePending_ = false;
-                std::string nextName = queuedCutsceneName_;
-                queuedCutsceneName_.clear();
-                StartSequence(nextName, queuedCutsceneX_, queuedCutsceneY_, queuedCutsceneZ_,
-                              studio, nowMs);
-                return;
-            }
-            iv::SetPlayerInvincible(pid, false);
-            iv::SetPlayerControl(pid, true);
-            iv::DoScreenFadeIn(350);
-            if (partnerCutsceneSwappedModel_) {
-                partnerCutsceneSwappedModel_ = false;
-                studio.RestoreLocalProfileAfterCutscene();
-            } else {
-                studio.SetCutsceneLock(false);
-            }
-            partnerCutsceneReadyMs_ = nowMs + 450;
-            partnerCutsceneStage_ = 8;
-            GCIV_LOG("WorldSync: Post-cutscene MP profile restore triggered -> 450ms settle before regroup");
-            return;
-        }
-
-        // Stage 8: 450ms after ChangePlayerModel(), finish cleanup, re-enable controls, and run deferred regroup
-        if (partnerCutsceneStage_ == 8) {
-            if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0) return;
-            partnerInCutscene_ = false;
-            partnerCutsceneStage_ = 0;
-            partnerCutsceneName_.clear();
-            partnerCutsceneFinishPendingMs_ = 0;
-            // ChangePlayerModel can clear IS_PLAYER_CONTROL_ON asynchronously — re-enable cleanly here!
-            iv::SetPlayerControl(pid, true);
-            iv::SetPlayerInvincible(pid, false);
-            iv::DoScreenFadeIn(300);
-            ScriptEnvSync::Instance().FlushDeferredPartnerIplRemovals();
-            if (queuedCutscenePending_) {
-                queuedCutscenePending_ = false;
-                std::string nextName = queuedCutsceneName_;
-                queuedCutsceneName_.clear();
-                StartSequence(nextName, queuedCutsceneX_, queuedCutsceneY_, queuedCutsceneZ_,
-                              studio, nowMs);
-                return;
-            }
-            if (pendingRegroupAfterCutscene_.active) {
-                PendingCutsceneRegroup rg = pendingRegroupAfterCutscene_;
-                pendingRegroupAfterCutscene_.active = false;
-                if (beginRegroup_) {
-                    beginRegroup_(rg.x, rg.y, rg.z, rg.vehNetId, rg.seatIndex, nowMs);
-                }
-            }
-            GCIV_LOG("WorldSync: Cutscene teardown & regroup complete");
-            return;
+        switch (partnerCutsceneStage_) {
+            case 1: PrepareStoryProtagonist(nowMs, pid, localPed, studio); break;
+            case 2: InitPartnerCutscene(nowMs, pid, studio); break;
+            case 3: StartLoadedCutscene(nowMs, net); break;
+            case 4: TickNativePlayback(nowMs); break;
+            case 5: TickHostStandby(nowMs, pid); break;
+            case 6: ClearPartnerCutscene(nowMs, pid); break;
+            case 7: RestorePlayerControl(nowMs, pid, studio); break;
+            case 8: FinishPartnerCutscene(nowMs, net, studio); break;
         }
     }
 
@@ -580,61 +322,336 @@ private:
         int8_t   seatIndex = -2;
     };
 
-    void StreamCutsceneSceneAt(float x, float y, float z, bool blockingLoad,
-                               bool isScriptExtraRoom = false) {
-        if (std::fabs(x) < 0.5f && std::fabs(y) < 0.5f && std::fabs(z) < 0.5f) return;
-        iv::RequestCollisionAtPosn(x, y, z);
-        // Never overwrite an authoritative script SET_CUTSCENE_EXTRA_ROOM_POS with camera coords!
-        if (isScriptExtraRoom || !ScriptEnvSync::Instance().HasPartnerExtraRoom()) {
-            iv::SetCutsceneExtraRoomPos(x, y, z);
+    void PrepareStoryProtagonist(uint32_t nowMs, iv::Player pid, iv::Ped localPed, CharStudio& studio) {
+        const uint32_t storyModel = iv::Models::StoryProtagonistForEpisode(
+            IVHooks::Instance().GetCurrentEpisodeMemory());
+        if (policy::CutsceneStagePolicy::ShouldAbortPreloadStage(
+                1, partnerCutsceneHostEnded_, queuedCutscenePending_)) {
+            ReleaseStoryModel();
+            partnerCutsceneReadyMs_ = nowMs + 100;
+            partnerCutsceneStage_ = 7;
+            return;
         }
+        if (WaitForLocalPlayback()) return;
+        if (partnerObservedLocalPlayback_) {
+            partnerCutsceneStage_ = 5;
+            return;
+        }
+        if (!iv::DoesCharExist(localPed) || iv::IsCharDead(localPed)) return;
+
+        if (iv::IsCharInAnyCar(localPed)) {
+            // Let the ped leave its vehicle before streaming or swapping models.
+            if (iv::IsScreenFadedIn() && iv::IsPlayerControlOn(pid)) {
+                float x = 0, y = 0, z = 0;
+                iv::GetCharCoordinates(localPed, &x, &y, &z);
+                iv::WarpCharFromCarToCoord(localPed, x, y, z + 0.3f);
+            }
+            return;
+        }
+
+        if (!partnerCutsceneOwnsPlayer_) {
+            partnerCutsceneOwnsPlayer_ = true;
+            iv::SetPlayerInvincible(pid, true);
+        }
+
+        uint32_t curModel = 0;
+        iv::GetCharModel(localPed, &curModel);
+        if (curModel != storyModel) {
+            if (!iv::IsScreenFadedIn() || !iv::IsPlayerControlOn(pid)) return;
+            if (partnerCutsceneStreamingStoryModel_ != storyModel) {
+                ReleaseStoryModel();
+                partnerCutsceneStreamingStoryModel_ = storyModel;
+                iv::RequestModel(storyModel);
+            }
+            if (!iv::HasModelLoaded(storyModel)) {
+                if (nowMs - partnerCutsceneStartMs_ >= 5000) {
+                    GCIV_LOG("WorldSync: Story model load timed out before cutscene '%s' -> staying in standby",
+                             partnerCutsceneName_.c_str());
+                    ReleaseStoryModel();
+                    partnerCutsceneStage_ = 5;
+                }
+                return;
+            }
+            PedWeaponSnapshot wepSnap{};
+            uint32_t curArmour = 0;
+            if (iv::DoesCharExist(localPed)) {
+                SnapshotPedWeapons(localPed, wepSnap);
+                iv::GetCharArmour(localPed, &curArmour);
+            }
+            iv::ChangePlayerModel(pid, storyModel);
+            ReleaseStoryModel();
+            partnerCutsceneSwappedModel_ = true;
+            iv::Ped postSwapPed = iv::GetLocalPlayerPed();
+            if (iv::DoesCharExist(postSwapPed)) {
+                if (curArmour > 0) iv::AddArmourToChar(postSwapPed, curArmour);
+                RestorePedWeapons(postSwapPed, wepSnap);
+            }
+            // Apply Host's synced Story Protagonist outfit immediately so cutscene Niko
+            // wears Host's actual clothes rather than default model-swap clothes.
+            studio.ApplyHostWardrobeToLocalPed();
+            // Wait 300ms so GTA IV finishes rebuilding CPlayerPed wardrobe buffers before InitCutscene
+            partnerCutsceneReadyMs_ = nowMs + 300;
+            partnerCutsceneStage_ = 2;
+            return;
+        }
+        studio.ApplyHostWardrobeToLocalPed();
+        partnerCutsceneReadyMs_ = nowMs + 100;
+        partnerCutsceneStage_ = 2;
+    }
+
+    void InitPartnerCutscene(uint32_t nowMs, iv::Player pid, CharStudio& studio) {
+        if (policy::CutsceneStagePolicy::ShouldAbortPreloadStage(
+                2, partnerCutsceneHostEnded_, queuedCutscenePending_)) {
+            partnerCutsceneReadyMs_ = nowMs + 100;
+            partnerCutsceneStage_ = 7;
+            return;
+        }
+        if (WaitForLocalPlayback()) return;
+        if (partnerObservedLocalPlayback_) {
+            partnerCutsceneStage_ = 5;
+            return;
+        }
+        if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0) return;
+        // Re-apply Host's protagonist outfit after the 300ms wardrobe settle window right
+        // before InitCutscene so GTA IV's cutscene actor clones Host's exact clothing.
+        studio.ApplyHostWardrobeToLocalPed();
+        // Pre-load cutscene room/interior + map geometry ONCE BEFORE InitCutscene (before audio starts!)
+        float x = partnerCutsceneX_, y = partnerCutsceneY_, z = partnerCutsceneZ_;
+        const bool usesExtraRoom = ScriptEnvSync::Instance().TakePartnerExtraRoomNear(x, y, z);
+        StreamCutsceneSceneAt(x, y, z);
+        iv::MakePlayerSafeForCutscene(pid);
+        iv::InitCutscene(partnerCutsceneName_.c_str());
+        partnerCutsceneStartMs_ = nowMs;
+        partnerCutsceneStage_ = 3;
+        GCIV_LOG("WorldSync: InitCutscene('%s') called on Partner (%s %.1f,%.1f,%.1f)",
+                 partnerCutsceneName_.c_str(), usesExtraRoom ? "script room" : "scene camera", x, y, z);
+    }
+
+    void StartLoadedCutscene(uint32_t nowMs, NetClient& net) {
+        const bool loaded = iv::HasCutsceneLoaded();
+        const bool superseded = partnerCutsceneHostEnded_ || queuedCutscenePending_;
+        if (loaded && !superseded) {
+            // Start cutscene cleanly with ZERO blocking LoadScene/LoadAllObjectsNow after StartCutscene()
+            // so video and audio stay 100% in sync from frame 0!
+            partnerCutscenePlaybackStarted_ = true;
+            partnerCutsceneStage_ = 4;
+            iv::StartCutscene();
+            iv::DoScreenFadeIn(350);
+            partnerCutsceneStartMs_ = nowMs;
+            partnerLastCutCamCheckMs_ = nowMs;
+            GCIV_LOG("WorldSync: Partner cutscene '%s' PLAYING!", partnerCutsceneName_.c_str());
+            telem::EmitEvent(net, partnerCutsceneX_, partnerCutsceneY_, partnerCutsceneZ_,
+                             "CUT_PLAY %s", partnerCutsceneName_.c_str());
+        } else if (loaded || nowMs - partnerCutsceneStartMs_ >= 7000) {
+            if (!loaded) {
+                GCIV_LOG("WorldSync: Partner cutscene '%s' load timed out (7s) -> staged cleanup",
+                         partnerCutsceneName_.c_str());
+                telem::EmitEvent(net, partnerCutsceneX_, partnerCutsceneY_, partnerCutsceneZ_,
+                                 "CUT_LOAD_TO %s", partnerCutsceneName_.c_str());
+            }
+            partnerCutsceneReadyMs_ = nowMs + 100;
+            partnerCutsceneStage_ = 6;
+        }
+    }
+
+    void TickNativePlayback(uint32_t nowMs) {
+        // Do NOT call LoadScene/StartLoadScene/LoadAllObjectsNow during active cutscene playback:
+        // blocking streaming stalls the video thread while cutscene audio runs ahead!
+        // Only activate an interior if the cutscene camera enters a new interior room.
+        if (nowMs - partnerLastCutCamCheckMs_ >= 1000) {
+            partnerLastCutCamCheckMs_ = nowMs;
+            uint32_t cam = 0;
+            iv::GetRootCam(&cam);
+            if (cam != 0) {
+                float cx = 0, cy = 0, cz = 0;
+                iv::GetCamPos(cam, &cx, &cy, &cz);
+                uint32_t intr = 0;
+                iv::GetInteriorAtCoords(cx, cy, cz, &intr);
+                if (intr != 0) {
+                    iv::ActivateInterior(intr, true);
+                }
+            }
+        }
+        if ((nowMs - partnerCutsceneStartMs_) >= 800 && iv::HasCutsceneFinished()) {
+            // Debounce 900ms while Host is still watching so multi-section cutscenes like 'intro'
+            // (which briefly report HasCutsceneFinished between sections) don't kick Partner out early!
+            if (partnerCutsceneHostEnded_) {
+                partnerCutsceneFinishPendingMs_ = 0;
+                partnerCutsceneReadyMs_ = nowMs + 250;
+                partnerCutsceneStage_ = 6;
+                GCIV_LOG("WorldSync: Partner cutscene '%s' skipped after Host ended -> staged clear",
+                         partnerCutsceneName_.c_str());
+            } else {
+                if (partnerCutsceneFinishPendingMs_ == 0) {
+                    partnerCutsceneFinishPendingMs_ = nowMs;
+                } else if (nowMs - partnerCutsceneFinishPendingMs_ >= 900) {
+                    partnerCutsceneFinishPendingMs_ = 0;
+                    partnerCutsceneReadyMs_ = nowMs + 250;
+                    partnerCutsceneStage_ = 6;
+                    GCIV_LOG("WorldSync: Partner cutscene '%s' finished/skipped natively -> staged clear",
+                             partnerCutsceneName_.c_str());
+                }
+            }
+        } else {
+            partnerCutsceneFinishPendingMs_ = 0;
+        }
+    }
+
+    void TickHostStandby(uint32_t nowMs, iv::Player pid) {
+        if (partnerCutsceneOwnsPlayer_ && !partnerObservedLocalPlayback_) {
+            iv::SetPlayerControl(pid, false);
+        }
+        if (partnerCutsceneHostEnded_ || queuedCutscenePending_) {
+            partnerCutsceneReadyMs_ = nowMs + 250;
+            partnerCutsceneStage_ = 7;
+        }
+    }
+
+    void ClearPartnerCutscene(uint32_t nowMs, iv::Player pid) {
+        if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0) return;
+        if (!policy::CutsceneStagePolicy::CanClearNativeCutscene(
+                partnerCutscenePlaybackStarted_, iv::HasCutsceneFinished())) {
+            partnerCutsceneFinishPendingMs_ = 0;
+            partnerCutsceneStage_ = 4;
+            return;
+        }
+        const int nextStage = policy::CutsceneStagePolicy::NextStageAfterClear(
+            partnerCutsceneHostEnded_, queuedCutscenePending_);
+        const bool waitHost = (nextStage == 5);
+        partnerCutsceneStage_ = nextStage;
+        partnerCutsceneReadyMs_ = nowMs + 500;
+        partnerCutscenePlaybackStarted_ = false;
+        iv::ClearCutscene();
+        if (waitHost) {
+            iv::DoScreenFadeOut(250);
+            iv::SetPlayerControl(pid, false);
+            GCIV_LOG("WorldSync: Partner skipped early -> holding in standby until Host finishes cutscene");
+            return;
+        }
+        GCIV_LOG("WorldSync: ClearCutscene() completed cleanly -> 500ms settle before MP restore");
+    }
+
+    void RestorePlayerControl(uint32_t nowMs, iv::Player pid, CharStudio& studio) {
+        if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0 ||
+            IsNativeCutsceneActive()) return;
+        ReleaseStoryModel();
+        if (queuedCutscenePending_) {
+            queuedCutscenePending_ = false;
+            std::string nextName = queuedCutsceneName_;
+            queuedCutsceneName_.clear();
+            StartSequence(nextName, queuedCutsceneX_, queuedCutsceneY_, queuedCutsceneZ_,
+                          studio, nowMs);
+            return;
+        }
+        if (partnerCutsceneOwnsPlayer_) {
+            iv::SetPlayerInvincible(pid, false);
+            iv::SetPlayerControl(pid, true);
+            iv::DoScreenFadeIn(350);
+        }
+        partnerCutsceneReadyMs_ = nowMs + 450;
+        partnerCutsceneStage_ = 8;
+    }
+
+    void FinishPartnerCutscene(uint32_t nowMs, NetClient& net, CharStudio& studio) {
+        if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0 ||
+            IsNativeCutsceneActive()) return;
+        partnerInCutscene_ = false;
+        partnerCutsceneStage_ = 0;
+        partnerCutsceneName_.clear();
+        partnerCutsceneFinishPendingMs_ = 0;
+        partnerCutsceneOwnsPlayer_ = false;
+        ScriptEnvSync::Instance().FlushDeferredPartnerIplRemovals();
+        if (queuedCutscenePending_) {
+            queuedCutscenePending_ = false;
+            std::string nextName = queuedCutsceneName_;
+            queuedCutsceneName_.clear();
+            StartSequence(nextName, queuedCutsceneX_, queuedCutsceneY_, queuedCutsceneZ_,
+                          studio, nowMs);
+            return;
+        }
+        if (partnerCutsceneSwappedModel_ && !pendingRegroupAfterCutscene_.active && !net.IsHost()) {
+            studio.RestoreLocalProfileAfterCutscene();
+        } else {
+            studio.SetCutsceneLock(false);
+        }
+        partnerCutsceneSwappedModel_ = false;
+        BeginPendingRegroup(nowMs);
+        GCIV_LOG("WorldSync: Cutscene teardown & regroup complete");
+    }
+
+    void ResetHostMonitor() {
+        hostCutsceneEndPendingMs_ = 0;
+        hostCutsceneActive_ = false;
+        hostCutsceneName_.clear();
+    }
+
+    void EndPartnerPlayback() {
+        partnerCutsceneHostEnded_ = true;
+        queuedCutscenePending_ = false;
+        queuedCutsceneName_.clear();
+        pendingRegroupAfterCutscene_ = {};
+    }
+
+    static bool IsNativeCutsceneActive() {
+        if (iv::HasCutsceneLoaded() && !iv::HasCutsceneFinished()) return true;
+        return !IVHooks::Instance().GetCurrentCutsceneName().empty();
+    }
+
+    bool WaitForLocalPlayback() {
+        if (!IsNativeCutsceneActive()) return false;
+        if (!partnerObservedLocalPlayback_ &&
+            IVHooks::Instance().GetCurrentCutsceneName() == partnerCutsceneName_) {
+            partnerObservedLocalPlayback_ = true;
+            GCIV_LOG("WorldSync: Partner's local script is already playing '%s'",
+                     partnerCutsceneName_.c_str());
+        }
+        return true;
+    }
+
+    void ReleaseStoryModel() {
+        if (partnerCutsceneStreamingStoryModel_ == 0) return;
+        iv::MarkModelAsNoLongerNeeded(partnerCutsceneStreamingStoryModel_);
+        partnerCutsceneStreamingStoryModel_ = 0;
+    }
+
+    void BeginPendingRegroup(uint32_t nowMs) {
+        if (!pendingRegroupAfterCutscene_.active) return;
+        const PendingCutsceneRegroup rg = pendingRegroupAfterCutscene_;
+        pendingRegroupAfterCutscene_.active = false;
+        if (beginRegroup_) beginRegroup_(rg.x, rg.y, rg.z, rg.vehNetId, rg.seatIndex, nowMs);
+    }
+
+    void StreamCutsceneSceneAt(float x, float y, float z) {
+        const bool hasAnchor = policy::CutsceneRoomPolicy::HasSceneAnchor(x, y, z);
+        iv::SetCutsceneExtraRoomPos(hasAnchor ? x : 0.0f, hasAnchor ? y : 0.0f, hasAnchor ? z : 0.0f);
+        if (!hasAnchor) return;
+        iv::RequestCollisionAtPosn(x, y, z);
         uint32_t intr = 0;
         iv::GetInteriorAtCoords(x, y, z, &intr);
         if (intr != 0) {
             iv::ActivateInterior(intr, true);
         }
-        if (blockingLoad) {
-            iv::LoadScene(x, y, z);
-            iv::LoadAllObjectsNow();
-        } else {
-            iv::StartLoadScene(x, y, z);
-        }
-        partnerLastCutCamX_ = x;
-        partnerLastCutCamY_ = y;
-        partnerLastCutCamZ_ = z;
-        partnerCutCamLoaded_ = true;
+        iv::LoadScene(x, y, z);
+        iv::LoadAllObjectsNow();
     }
 
     void StartSequence(const std::string& reqName, float x, float y, float z,
                        CharStudio& studio, uint32_t nowMs) {
-        if (partnerCutsceneStreamingStoryModel_ != 0) {
-            iv::MarkModelAsNoLongerNeeded(partnerCutsceneStreamingStoryModel_);
-            partnerCutsceneStreamingStoryModel_ = 0;
-        }
+        ReleaseStoryModel();
         partnerCutsceneName_    = reqName;
         partnerCutsceneX_       = x;
         partnerCutsceneY_       = y;
         partnerCutsceneZ_       = z;
         partnerCutsceneStartMs_ = nowMs;
         partnerCutsceneReadyMs_ = nowMs;
+        partnerObservedLocalPlayback_ = false;
         partnerHostNotInCutSinceMs_ = 0;
+        partnerCutsceneFinishPendingMs_ = 0;
         partnerCutsceneStage_   = 1;
         partnerCutsceneHostEnded_ = false;
-        partnerCutCamLoaded_    = false;
         partnerLastCutCamCheckMs_ = 0;
-        partnerLastCutCamX_ = partnerLastCutCamY_ = partnerLastCutCamZ_ = 0.0f;
         partnerInCutscene_      = true;
         studio.SetCutsceneLock(true);
-        iv::SetPlayerInvincible(iv::GetPlayerId(), true);
-
-        // Exit vehicle onto safe ground where Partner already stands — NEVER teleport Partner's ped
-        // to cutscene camera coords (e.g. mid-air over the ocean on the Platypus ship!).
-        iv::Ped me = iv::GetLocalPlayerPed();
-        if (iv::DoesCharExist(me) && iv::IsCharInAnyCar(me)) {
-            float mx = 0, my = 0, mz = 0;
-            iv::GetCharCoordinates(me, &mx, &my, &mz);
-            iv::WarpCharFromCarToCoord(me, mx, my, mz + 0.3f);
-        }
 
         GCIV_LOG("WorldSync: Preparing synced cutscene '%s' at (%.1f,%.1f,%.1f)",
                  reqName.c_str(), x, y, z);
@@ -658,19 +675,21 @@ private:
     uint32_t    partnerCutsceneFinishPendingMs_ = 0;
     uint32_t    partnerHostNotInCutSinceMs_ = 0;
     uint32_t    partnerCutsceneStreamingStoryModel_ = 0;
+    bool        partnerObservedLocalPlayback_ = false;
+    bool        partnerCutsceneOwnsPlayer_ = false;
+    bool        partnerCutscenePlaybackStarted_ = false;
     bool        partnerCutsceneSwappedModel_ = false;
     bool        partnerCutsceneHostEnded_ = false;
     float       partnerCutsceneX_ = 0, partnerCutsceneY_ = 0, partnerCutsceneZ_ = 0;
     std::string partnerCutsceneName_;
-    bool        partnerCutCamLoaded_ = false;
     uint32_t    partnerLastCutCamCheckMs_ = 0;
-    float       partnerLastCutCamX_ = 0, partnerLastCutCamY_ = 0, partnerLastCutCamZ_ = 0;
 
     bool        queuedCutscenePending_ = false;
     std::string queuedCutsceneName_;
     float       queuedCutsceneX_ = 0, queuedCutsceneY_ = 0, queuedCutsceneZ_ = 0;
 
     PendingCutsceneRegroup pendingRegroupAfterCutscene_{};
+    policy::LatestSequence eventOrder_;
 };
 
 } // namespace gciv

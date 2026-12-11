@@ -7,6 +7,7 @@
 #include "config.hpp"
 #include "crash_guard.hpp"
 #include "net_client.hpp"
+#include "scripted_camera_sync.hpp"
 #include "char_studio.hpp"
 #include "world_sync.hpp"
 #include "world_sync_ext.hpp"
@@ -38,6 +39,8 @@ public:
         inTick_.store(false);
         wasConnected_       = false;
         hotReloadTriggered_ = false;
+        pendingClientHash_  = 0;
+        canHotSwap_         = false;
         lastTickMs_         = 0;
 
         GCIV_LOG("Payload: Grand Coop IV client initializing (hash=%08X%08X)...",
@@ -94,6 +97,14 @@ public:
         if (!initialized_ || shuttingDown_.load()) return;
         if (inTick_.exchange(true)) return;
 
+        canHotSwap_ = false;
+        const uint32_t nowMs = GetTickCount();
+        if (TickCrashGuard::Instance().IsTickPaused(nowMs)) {
+            PollNetwork(nowMs, true);
+            inTick_.store(false);
+            return;
+        }
+
         // GuardedTick resets `armed` on both the normal path and after a caught
         // fault (the VEH longjmps back into it), so inTick_ is always cleared.
         TickCrashGuard::Instance().GuardedTick([this]() { TickBody(); });
@@ -112,15 +123,10 @@ public:
             : Math::Clamp(static_cast<float>(nowMs - lastTickMs_) * 0.001f, 0.001f, 0.1f);
         lastTickMs_ = nowMs;
 
-        // Always skip world/native work during loading screens, but KEEP networking & sync alive
-        // while the Pause Menu / Map is open so neither player freezes or disconnects!
-        if (IVHooks::Instance().IsLoadscreenShown()) {
-            return;
-        }
-
-        // Verify native table is live and player ped exists
-        iv::Ped localPed = iv::GetLocalPlayerPed();
-        if (!iv::DoesCharExist(localPed)) {
+        // Keep the transport alive while the game is loading or replacing the local ped.
+        // The queued story events are dispatched when gameplay can safely handle them.
+        if (IVHooks::Instance().IsLoadscreenShown() || !iv::DoesCharExist(iv::GetLocalPlayerPed())) {
+            PollNetwork(nowMs, true);
             return;
         }
 
@@ -128,13 +134,12 @@ public:
 
         // Poll UDP network packets (even while paused!)
         IVHooks::Instance().SetTickPhase("net.Poll");
-        net_.Poll(nowMs, [this, nowMs](const PacketHeader& hdr, const uint8_t* data, size_t len) {
-            HandlePacket(hdr, data, len, nowMs);
-        });
+        PollNetwork(nowMs, false);
 
         // Detect disconnect transition & clean up remote/partner state
         bool isConn = net_.IsConnected();
         if (wasConnected_ && !isConn) {
+            scriptedCamera_.ResetSession(world_.IsCutsceneActive());
             world_.ResetAll();
             ride_.Reset();
             studio_.OnDisconnected();
@@ -147,13 +152,25 @@ public:
         studio_.Tick(nowMs, isConn, net_.IsHost(), world_.IsCutsceneActive(), &net_);
         IVHooks::Instance().SetTickPhase("world.Tick");
         world_.Tick(nowMs, dt, net_, studio_, cfg_);
+        const bool cutsceneActive = world_.IsCutsceneActive();
+        IVHooks::Instance().SetTickPhase("mission.Camera");
+        scriptedCamera_.Tick(nowMs, net_, cfg_.cutsceneSync,
+                             cutsceneActive || world_.IsRegrouping(), pauseMenuOpen);
         IVHooks::Instance().SetTickPhase("ride.Tick");
-        ride_.Tick(nowMs, net_, world_);
+        if (!cutsceneActive) ride_.Tick(nowMs, net_, world_);
         if (!pauseMenuOpen) {
             IVHooks::Instance().SetTickPhase("hud.Tick");
             hud_.Tick(nowMs, cfg_, net_, world_, ride_, studio_);
         }
         IVHooks::Instance().SetTickPhase("idle");
+        canHotSwap_ = !cutsceneActive && !world_.IsRegrouping() && !scriptedCamera_.IsActive();
+        if (canHotSwap_ && pendingClientHash_ != 0 && !hotReloadTriggered_) {
+            hotReloadTriggered_ = true;
+            hud_.PushToast("Server updated Grand Coop IV - hot-reloading...");
+            if (hostApi_.requestHotReloadFn) {
+                hostApi_.requestHotReloadFn(pendingClientHash_, "Server pushed client update");
+            }
+        }
     }
 
     void Shutdown() {
@@ -186,7 +203,10 @@ public:
         if (!IVHooks::Instance().IsLoadscreenShown()) {
             iv::Ped localPed = iv::GetLocalPlayerPed();
             if (iv::DoesCharExist(localPed)) {
-                world_.ResetAll(hotReloadTriggered_);
+                const bool cutsceneActive = world_.IsCutsceneActive();
+                scriptedCamera_.ResetSession(cutsceneActive);
+                world_.ResetAll(hotReloadTriggered_ ? WorldSync::ResetReason::HotReload
+                                                    : WorldSync::ResetReason::Unload);
                 ride_.Reset();
                 studio_.OnDisconnected();
                 hud_.Shutdown();
@@ -199,7 +219,7 @@ public:
                     iv::SetPedDensityMultiplier(1.0f);
                     iv::SetScenarioPedDensityMultiplier(1.0f, 1.0f);
                 }
-                if (!iv::IsScreenFadedIn()) {
+                if (!cutsceneActive && !iv::IsScreenFadedIn()) {
                     iv::DoScreenFadeIn(250);
                     iv::SetPlayerControl(iv::GetPlayerId(), true);
                 }
@@ -225,7 +245,15 @@ public:
         return initialized_ && hud_.IsMenuOpen();
     }
 
+    bool CanHotSwap() const { return canHotSwap_; }
+
 private:
+    void PollNetwork(uint32_t nowMs, bool deferGameplay) {
+        net_.Poll(nowMs, [this, nowMs](const PacketHeader& hdr, const uint8_t* data, size_t len) {
+            HandlePacket(hdr, data, len, nowMs);
+        }, deferGameplay);
+    }
+
     void HandlePacket(const PacketHeader& hdr, const uint8_t* data, size_t len, uint32_t nowMs) {
         MsgType type = static_cast<MsgType>(hdr.type);
         const uint32_t localId = net_.GetLocalPlayerId();
@@ -272,7 +300,8 @@ private:
                 std::memcpy(&r, data, sizeof(r));
                 char hname[33] = {};
                 std::memcpy(hname, r.hostUsername, 32);
-                world_.OnRoleUpdate(r.hostPlayerId, localId);
+                scriptedCamera_.OnRoleChanged(r.hostPlayerId, hdr.seq);
+                world_.OnRoleUpdate(r.hostPlayerId, localId, hdr.seq);
                 studio_.OnRoleChanged(r.hostPlayerId == localId);
                 if (r.hostPlayerId == localId) {
                     hud_.PushToast("You are now the Mission Host!");
@@ -285,7 +314,7 @@ private:
                 if (len < sizeof(PlayerStatePayload)) break;
                 PlayerStatePayload ps{};
                 std::memcpy(&ps, data, sizeof(ps));
-                world_.OnPlayerState(ps, localId, nowMs, net_.GetHostPlayerId());
+                world_.OnPlayerState(ps, localId, nowMs, net_.GetHostPlayerId(), hdr.seq);
                 break;
             }
             case MsgType::WorldState: {
@@ -300,6 +329,13 @@ private:
                 VehicleBatchPayload vb{};
                 std::memcpy(&vb, data, sizeof(vb));
                 world_.OnVehicleBatch(vb, hdr.senderId, localId, isHost, nowMs);
+                break;
+            }
+            case MsgType::MissionCamera: {
+                if (isHost || len != sizeof(MissionCameraPayload)) break;
+                MissionCameraPayload pose{};
+                std::memcpy(&pose, data, sizeof(pose));
+                scriptedCamera_.OnPose(pose, hdr.senderId, net_.GetHostPlayerId(), hdr.seq, nowMs);
                 break;
             }
             case MsgType::PedBatch: {
@@ -339,7 +375,7 @@ private:
                 if (len < sizeof(CutsceneEventPayload)) break;
                 CutsceneEventPayload ce{};
                 std::memcpy(&ce, data, sizeof(ce));
-                world_.OnCutsceneEvent(ce, isHost, cfg_, studio_, nowMs);
+                world_.OnCutsceneEvent(ce, cfg_, studio_, nowMs, hdr.seq);
                 break;
             }
             case MsgType::CharProfileData: {
@@ -353,10 +389,9 @@ private:
                 if (len < sizeof(ClientUpdateNotifyPayload)) break;
                 ClientUpdateNotifyPayload notify{};
                 std::memcpy(&notify, data, sizeof(notify));
-                if (!hotReloadTriggered_ &&
-                    notify.newPayloadHash != 0 &&
+                if (notify.newPayloadHash != 0 &&
                     notify.newPayloadHash != hostApi_.loadedPayloadHash) {
-                    hotReloadTriggered_ = true;
+                    pendingClientHash_ = notify.newPayloadHash;
                     GCIV_LOG("Payload: ClientUpdateNotify received (newHash=%08X%08X curHash=%08X%08X size=%u chunks=%u)",
                              static_cast<uint32_t>(notify.newPayloadHash >> 32),
                              static_cast<uint32_t>(notify.newPayloadHash & 0xFFFFFFFFu),
@@ -364,10 +399,6 @@ private:
                              static_cast<uint32_t>(hostApi_.loadedPayloadHash & 0xFFFFFFFFu),
                              static_cast<unsigned>(notify.totalBytes),
                              static_cast<unsigned>(notify.totalChunks));
-                    hud_.PushToast("Server updated Grand Coop IV - hot-reloading...");
-                    if (hostApi_.requestHotReloadFn) {
-                        hostApi_.requestHotReloadFn(notify.newPayloadHash, "Server pushed client update");
-                    }
                 }
                 break;
             }
@@ -400,12 +431,15 @@ private:
     std::atomic<bool> inTick_{ false };
     bool              wasConnected_       = false;
     bool              hotReloadTriggered_ = false;
+    bool              canHotSwap_          = false;
+    uint64_t          pendingClientHash_   = 0;
     uint32_t          lastTickMs_         = 0;
 
     ClientConfig      cfg_;
     NetClient         net_;
     CharStudio        studio_;
     WorldSync         world_;
+    ScriptedCameraSync scriptedCamera_;
     PartnerRide       ride_;
     HudMenu           hud_;
 };
@@ -432,6 +466,10 @@ __declspec(dllexport) bool GCIV_IsConnected() {
 
 __declspec(dllexport) bool GCIV_IsMenuOpen() {
     return gciv::GrandCoopIVPayload::Instance().IsMenuOpen();
+}
+
+__declspec(dllexport) bool GCIV_CanHotSwap() {
+    return gciv::GrandCoopIVPayload::Instance().CanHotSwap();
 }
 
 } // extern "C"

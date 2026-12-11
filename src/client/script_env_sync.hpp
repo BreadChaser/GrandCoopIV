@@ -7,6 +7,7 @@
 #include "net_client.hpp"
 #include "script_obj_pickup_sync.hpp"
 #include "../shared/protocol.hpp"
+#include "../shared/cutscene_policy.hpp"
 #include "../shared/sync_policies.hpp"
 
 #include <atomic>
@@ -97,6 +98,7 @@ public:
         InstallOne(24, 0x62FE6290u, &HookDeleteObject);
         InstallOne(25, 0x7E2868D4u, &HookCreatePickup);
         InstallOne(26, 0x2119007Fu, &HookRemovePickup);
+        InstallOne(kCharInCarSlot, 0x7D037B40u, &HookIsCharInCar);
 
         LocateCutsceneSkipPatchSite();
         LocateFindBuildingFn();
@@ -157,7 +159,7 @@ public:
         installed_ = false;
     }
 
-    void ResetSession() {
+    void ResetSession(bool deferPartnerIplRemoval) {
         qHead_.store(0);
         qTail_.store(0);
         activeHostIpls_.clear();
@@ -181,7 +183,12 @@ public:
         lastBigKey_.clear();
         lastBigMs_ = 0;
         hasExtraRoom_ = false;
+        extraRoomScene_.clear();
         partnerHasExtraRoom_ = false;
+        if (deferPartnerIplRemoval) {
+            pendingPartnerIplRemovals_.insert(partnerLoadedIpls_.begin(), partnerLoadedIpls_.end());
+            return;
+        }
         // Clean up any IPLs we loaded on Partner so we leave the world clean on disconnect
         pendingPartnerIplRemovals_.clear();
         for (const auto& name : partnerLoadedIpls_) {
@@ -223,6 +230,7 @@ public:
                 }
                 case EvKind::ExtraRoomPos: {
                     hasExtraRoom_ = true;
+                    extraRoomScene_.clear();
                     extraRoomX_ = ev.x; extraRoomY_ = ev.y; extraRoomZ_ = ev.z;
                     GCIV_LOG("ScriptEnvSync: Host script SET_CUTSCENE_EXTRA_ROOM_POS(%.1f,%.1f,%.1f) -> relaying",
                              ev.x, ev.y, ev.z);
@@ -568,13 +576,8 @@ public:
             if (!policy::WireSanitizer::IsValidWorldPos(cmd.x, cmd.y, cmd.z)) return;
             partnerHasExtraRoom_ = true;
             partnerExtraX_ = cmd.x; partnerExtraY_ = cmd.y; partnerExtraZ_ = cmd.z;
-            iv::RequestCollisionAtPosn(cmd.x, cmd.y, cmd.z);
-            iv::SetCutsceneExtraRoomPos(cmd.x, cmd.y, cmd.z);
-            uint32_t intr = 0;
-            iv::GetInteriorAtCoords(cmd.x, cmd.y, cmd.z, &intr);
-            if (intr != 0) iv::ActivateInterior(intr, true);
-            GCIV_LOG("ScriptEnvSync: Partner applied SET_CUTSCENE_EXTRA_ROOM_POS(%.1f,%.1f,%.1f) intr=%u",
-                     cmd.x, cmd.y, cmd.z, intr);
+            GCIV_LOG("ScriptEnvSync: Cached Partner cutscene room (%.1f,%.1f,%.1f)",
+                     cmd.x, cmd.y, cmd.z);
             return;
         }
         if (std::strcmp(cmdStr, "LSC") == 0) {
@@ -792,16 +795,36 @@ public:
         pendingPartnerIplRemovals_.clear();
     }
 
-    bool HasPartnerExtraRoom() const { return partnerHasExtraRoom_; }
-    bool GetPartnerExtraRoom(float& x, float& y, float& z) const {
+    void BindHostExtraRoomToCutscene(const std::string& name) {
+        if (!hasExtraRoom_) return;
+        if (!extraRoomScene_.empty() && extraRoomScene_ != name) {
+            hasExtraRoom_ = false;
+            extraRoomScene_.clear();
+            return;
+        }
+        extraRoomScene_ = name;
+    }
+
+    void EndHostCutsceneExtraRoom(const std::string& name) {
+        if (extraRoomScene_ != name) return;
+        hasExtraRoom_ = false;
+        extraRoomScene_.clear();
+    }
+
+    bool TakePartnerExtraRoomNear(float& x, float& y, float& z) {
         if (!partnerHasExtraRoom_) return false;
+        partnerHasExtraRoom_ = false;
+        if (!policy::CutsceneRoomPolicy::IsNearScene(x, y, z, partnerExtraX_, partnerExtraY_, partnerExtraZ_)) {
+            return false;
+        }
         x = partnerExtraX_; y = partnerExtraY_; z = partnerExtraZ_;
         return true;
     }
 
 private:
-    static constexpr int kNumHooks    = 27;
-    static constexpr int kActiveHooks = 19;
+    static constexpr int kCharInCarSlot = 27;
+    static constexpr int kNumHooks    = 28;
+    static constexpr int kActiveHooks = 20;
     static constexpr uint32_t kQueueCap = 128;
 
     struct DoorRecord {
@@ -1285,6 +1308,22 @@ private:
         }
     }
 
+    static void __cdecl HookIsCharInCar(NativeContext* ctx) {
+        auto& self = Instance();
+        if (ctx && ctx->m_pArgs && ctx->m_nArgCount >= 2) {
+            const int32_t ped = *reinterpret_cast<const int32_t*>(ctx->m_pArgs);
+            // This native dereferences the ped even when its handle no longer resolves.
+            if (!IVHooks::Instance().IsValidPedHandle(ped)) {
+                if (ctx->m_pReturn) *reinterpret_cast<uint32_t*>(ctx->m_pReturn) = 0;
+                if (!self.loggedStaleCharInCar_.exchange(true, std::memory_order_relaxed)) {
+                    GCIV_LOG("ScriptEnvSync: IS_CHAR_IN_CAR ignored expired ped handle=%d", ped);
+                }
+                return;
+            }
+        }
+        if (self.slots_[kCharInCarSlot].orig) self.slots_[kCharInCarSlot].orig(ctx);
+    }
+
     void PollHostLoadedGxts(uint32_t nowMs, NetClient& net, float lx, float ly, float lz, bool force) {
         if (!net.IsConnected()) return;
         if (!force && lastGxtPollMs_ != 0 && (nowMs - lastGxtPollMs_) < 400u) return;
@@ -1417,6 +1456,7 @@ private:
     std::vector<SwapLogEntry> pendingPartnerSwapLogs_;
     HookSlot          slots_[kNumHooks]{};
     std::atomic<bool> captureEnabled_{ false };
+    std::atomic<bool> loggedStaleCharInCar_{ false };
 
     QueuedEvent           queue_[kQueueCap]{};
     std::atomic<uint32_t> qHead_{ 0 };
@@ -1446,6 +1486,7 @@ private:
     std::string lastBigKey_;
     uint32_t    lastBigMs_ = 0;
     bool     hasExtraRoom_ = false;
+    std::string extraRoomScene_;
     float    extraRoomX_ = 0.0f, extraRoomY_ = 0.0f, extraRoomZ_ = 0.0f;
     bool     partnerHasExtraRoom_ = false;
     float    partnerExtraX_ = 0.0f, partnerExtraY_ = 0.0f, partnerExtraZ_ = 0.0f;

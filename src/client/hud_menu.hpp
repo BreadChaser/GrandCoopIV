@@ -74,7 +74,7 @@ public:
         const bool inCutscene = world.IsCutsceneActive();
         const bool blockSkip =
             (activeMenu_ == ActiveMenu::BugReport) ||
-            (inCutscene && net.IsConnected() && !net.IsHost() && !world.IsPartnerWaitingToSkipCutscene());
+            (world.IsPartnerPlaybackActive() && !world.IsPartnerWaitingToSkipCutscene());
         ScriptEnvSync::Instance().SetCutsceneSkipBlocked(blockSkip);
 
         // Story cutscene: hide co-op HUD elements (pill, F7/F9/F6 menus, toasts),
@@ -93,7 +93,7 @@ public:
                     DrawRectTL(0.30f, 0.89f, 0.40f, 0.036f, 12, 14, 18, 200);
                     DrawRectTL(0.30f, 0.89f, 0.40f, 0.003f, theme.accent.r, theme.accent.g, theme.accent.b, 240);
                     DrawTextLeft(0.315f, 0.897f, 0.23f, 0.32f, 245, 245, 250, 245,
-                                 "Host skipped cutscene - press Backspace to skip");
+                                 "Host moved on - press Backspace to skip");
                 } else if (world.IsPartnerWaitingForHostCutscene()) {
                     DrawRectTL(0.30f, 0.89f, 0.40f, 0.036f, 12, 14, 18, 215);
                     DrawRectTL(0.30f, 0.89f, 0.40f, 0.003f, theme.accent.r, theme.accent.g, theme.accent.b, 240);

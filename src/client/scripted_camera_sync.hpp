@@ -1,0 +1,170 @@
+#pragma once
+
+#include "iv_natives.hpp"
+#include "net_client.hpp"
+#include "../shared/scripted_camera_policy.hpp"
+
+namespace gciv {
+
+class ScriptedCameraSync {
+public:
+    void OnRoleChanged(uint32_t host, uint32_t seq) {
+        if (host == sourceHost_) return;
+        sourceHost_ = host;
+        if (sequence_.Accept(seq)) remotePose_ = {};
+    }
+
+    void OnPose(const MissionCameraPayload& pose, uint32_t sender, uint32_t host,
+                uint32_t seq, uint32_t nowMs) {
+        if (sender == 0 || sender != host || pose.episode != LocalEpisode() ||
+            !policy::ScriptedCameraPolicy::IsValid(pose) || !sequence_.Accept(seq)) return;
+        sourceHost_ = host;
+        remotePose_ = pose;
+        receivedMs_ = nowMs;
+        poseChanged_ = true;
+    }
+
+    void Tick(uint32_t nowMs, NetClient& net, bool enabled, bool nativeSceneOrRegroup, bool paused) {
+        if (!net.IsConnected()) return;
+        if (net.GetHostPlayerId() != sourceHost_) {
+            sourceHost_ = net.GetHostPlayerId();
+            remotePose_ = {};
+        }
+        if (net.IsHost()) {
+            ReleaseCamera(nativeSceneOrRegroup);
+            TickHost(nowMs, net, enabled, nativeSceneOrRegroup, paused);
+        } else {
+            broadcasting_ = false;
+            TickPartner(nowMs, enabled, nativeSceneOrRegroup, paused);
+        }
+    }
+
+    void ResetSession(bool preserveLocalCamera) {
+        ReleaseCamera(preserveLocalCamera);
+        *this = {};
+    }
+
+    bool IsActive() const { return broadcasting_ || camera_ != 0; }
+
+private:
+    using Policy = policy::ScriptedCameraPolicy;
+
+    static uint8_t LocalEpisode() {
+        return static_cast<uint8_t>(IVHooks::Instance().GetCurrentEpisodeMemory());
+    }
+
+    static bool ScriptCameraBranchActive() {
+        iv::Camera script = 0;
+        iv::GetScriptCam(&script);
+        return iv::DoesCamExist(script) && iv::IsCamActive(script) && iv::IsCamPropagating(script);
+    }
+
+    static iv::Camera ActiveDrawCamera() {
+        iv::Camera draw = 0;
+        iv::GetScriptDrawCam(&draw);
+        return iv::DoesCamExist(draw) ? draw : 0;
+    }
+
+    void TickHost(uint32_t nowMs, NetClient& net, bool enabled, bool nativeScene, bool paused) {
+        if (!enabled || !Policy::ShouldBroadcast(iv::GetMissionFlag(), nativeScene, paused,
+                                                !nativeScene && !paused && ScriptCameraBranchActive() &&
+                                                ActiveDrawCamera() != 0)) {
+            if (broadcasting_) {
+                MissionCameraPayload stop{};
+                stop.episode = LocalEpisode();
+                net.SendUnreliable(MsgType::MissionCamera, stop);
+                broadcasting_ = false;
+                GCIV_LOG("Mission camera: host view ended");
+            }
+            return;
+        }
+        if (broadcasting_ && nowMs - sentMs_ < 50u) return;
+        uint32_t root = 0;
+        iv::GetRootCam(&root);
+        const auto cam = static_cast<iv::Camera>(root);
+        if (!iv::DoesCamExist(cam)) return;
+
+        // Sample the final rendered pose, including blending between script cameras.
+        MissionCameraPayload pose{};
+        pose.active = 1;
+        pose.episode = LocalEpisode();
+        iv::GetCamPos(cam, &pose.posX, &pose.posY, &pose.posZ);
+        iv::GetCamRot(cam, &pose.rotX, &pose.rotY, &pose.rotZ);
+        iv::GetCamFov(cam, &pose.fov);
+        if (!Policy::IsValid(pose)) return;
+        if (!broadcasting_) GCIV_LOG("Mission camera: broadcasting host scripted view");
+        broadcasting_ = true;
+        sentMs_ = nowMs;
+        net.SendUnreliable(MsgType::MissionCamera, pose);
+    }
+
+    void TickPartner(uint32_t nowMs, bool enabled, bool nativeScene, bool paused) {
+        const bool blocked = !enabled || nativeScene || paused || !iv::IsScreenFadedIn() ||
+                             remotePose_.episode != LocalEpisode();
+        if (blocked || !remotePose_.active || nowMs - receivedMs_ >= Policy::ExpiryMs) {
+            ReleaseCamera(nativeScene);
+            return;
+        }
+        iv::Ped localPed = iv::GetLocalPlayerPed();
+        float x = 0, y = 0, z = 0;
+        if (!iv::DoesCharExist(localPed) || iv::IsCharDead(localPed)) {
+            ReleaseCamera(false);
+            return;
+        }
+        iv::GetCharCoordinates(localPed, &x, &y, &z);
+        const bool localBranch = ScriptCameraBranchActive();
+        const iv::Camera draw = localBranch ? ActiveDrawCamera() : 0;
+        const bool foreignCamera = localBranch && (camera_ == 0 || (draw != 0 && draw != camera_));
+        if (!Policy::CanView(remotePose_, nowMs - receivedMs_, x, y, z, false, foreignCamera)) {
+            ReleaseCamera(false);
+            return;
+        }
+
+        const bool starting = !iv::DoesCamExist(camera_);
+        if (starting) {
+            camera_ = 0;
+            iv::CreateScriptedCam(&camera_);
+            if (!iv::DoesCamExist(camera_)) {
+                camera_ = 0;
+                remotePose_.active = 0;
+                return;
+            }
+        }
+        if (starting || poseChanged_) {
+            iv::SetCamPos(camera_, remotePose_.posX, remotePose_.posY, remotePose_.posZ);
+            iv::SetCamRot(camera_, remotePose_.rotX, remotePose_.rotY, remotePose_.rotZ);
+            iv::SetCamFov(camera_, remotePose_.fov);
+            poseChanged_ = false;
+        }
+        if (starting) {
+            iv::SetCamActive(camera_, true);
+            iv::SetCamPropagate(camera_, true);
+            iv::ActivateScriptedCams(true);
+            GCIV_LOG("Mission camera: displaying host scripted view");
+        }
+    }
+
+    void ReleaseCamera(bool preserveLocalCamera) {
+        const iv::Camera owned = camera_;
+        camera_ = 0;
+        if (!iv::DoesCamExist(owned)) return;
+        const bool restoreGameplay = !preserveLocalCamera && ScriptCameraBranchActive() &&
+                                     ActiveDrawCamera() == owned;
+        iv::SetCamPropagate(owned, false);
+        iv::SetCamActive(owned, false);
+        if (restoreGameplay) iv::ActivateScriptedCams(false);
+        iv::DestroyCam(owned);
+        GCIV_LOG("Mission camera: released host scripted view");
+    }
+
+    MissionCameraPayload remotePose_{};
+    policy::LatestSequence sequence_;
+    uint32_t sourceHost_ = 0;
+    uint32_t receivedMs_ = 0;
+    uint32_t sentMs_ = 0;
+    iv::Camera camera_ = 0;
+    bool poseChanged_ = false;
+    bool broadcasting_ = false;
+};
+
+} // namespace gciv

@@ -4,6 +4,7 @@
 #include "net_client.hpp"
 #include "weapon_sync_helper.hpp"
 #include "../shared/protocol.hpp"
+#include "../shared/remote_roster_policy.hpp"
 #include "../shared/sync_policies.hpp"
 
 #include <algorithm>
@@ -435,14 +436,22 @@ public:
         }
 
         // Partner safety audit: if Partner reverted to story protagonist (e.g. after cutscene
-        // restore timed out under ped-pool pressure), retry restoring their co-op character!
+        // restore timed out under ped-pool pressure), retry restoring their co-op character
+        // ONLY when fully faded in with live player control (never during fresh-game intro)!
         if (isConnected && !isHost && !cutsceneActive && localProfile_.enabled &&
             pendingModelHash_ == 0 &&
             (modelRetryAfterMs_ == 0 || static_cast<int32_t>(nowMs - modelRetryAfterMs_) >= 0) &&
             (nowMs - lastPartnerAuditMs_ >= 3000u)) {
             lastPartnerAuditMs_ = nowMs;
             iv::Ped me = iv::GetLocalPlayerPed();
-            if (iv::DoesCharExist(me) && !iv::IsCharDead(me) && !iv::IsCharInAnyCar(me)) {
+            if (policy::LocalGameplaySafetyPolicy::CanSwapLocalPlayerModel(
+                    iv::DoesCharExist(me),
+                    iv::DoesCharExist(me) ? iv::IsCharDead(me) : true,
+                    iv::DoesCharExist(me) ? iv::IsCharInAnyCar(me) : false,
+                    cutsceneActive,
+                    IVHooks::Instance().IsLoadscreenShown(),
+                    iv::IsScreenFadedIn(),
+                    iv::IsPlayerControlOn(iv::GetPlayerId()))) {
                 uint32_t cur = 0;
                 iv::GetCharModel(me, &cur);
                 int32_t ep = IVHooks::Instance().GetCurrentEpisodeMemory();
@@ -455,11 +464,19 @@ public:
 
         if (pendingModelHash_ == 0) return;
 
-        // Avoid swapping player model while inside a vehicle, dead or in a cutscene;
-        // release the streaming ref immediately so m_y_multiplayer isn't pinned for the
-        // entire drive/cutscene (the 1.5s profile check re-queues once back on foot).
+        // Avoid swapping player model while inside a vehicle, dead, faded out, lacking
+        // player control, loading, or in any cutscene (prevents CDrawPlayerDC 0x008DBF46 CTD);
+        // release the streaming ref immediately so m_y_multiplayer isn't pinned while blocked.
         iv::Ped me = iv::GetLocalPlayerPed();
-        if (!iv::DoesCharExist(me) || iv::IsCharDead(me) || iv::IsCharInAnyCar(me) || cutsceneActive) {
+        const bool pedExists = iv::DoesCharExist(me);
+        if (!policy::LocalGameplaySafetyPolicy::CanSwapLocalPlayerModel(
+                pedExists,
+                pedExists ? iv::IsCharDead(me) : true,
+                pedExists ? iv::IsCharInAnyCar(me) : false,
+                cutsceneActive,
+                IVHooks::Instance().IsLoadscreenShown(),
+                iv::IsScreenFadedIn(),
+                iv::IsPlayerControlOn(iv::GetPlayerId()))) {
             iv::MarkModelAsNoLongerNeeded(pendingModelHash_);
             pendingModelHash_ = 0;
             return;

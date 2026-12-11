@@ -9,6 +9,9 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `protocol.hpp` — packet structs (`PacketHeader`, `PlayerStatePayload`, ...). **Wire
     format is frozen; never break compatibility.**
   - `loader_api.hpp` — `LoaderHostApi` C ABI bridge + payload entry-point typedefs.
+  - `deferred_gameplay_packets.hpp` — reliable gameplay events held while the game is loading or recovering.
+  - `scripted_camera_policy.hpp` — scripted-camera pose bounds and partner viewing limits.
+  - `cutscene_policy.hpp` — cutscene transitions, names, and room selection shared by client and server.
   - `sync_policies.hpp` / `conversation_policy.hpp` / `remote_roster_policy.hpp` — pure,
     portable sync rules (snapshot interpolation, dedupe, wanted/radio/crash/conversation/
     seat/aim/roster policies). Must stay compilable by plain Linux g++.
@@ -50,6 +53,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     crash-free 8-stage Partner playback state machine. Wired into `WorldSync` through small
     callbacks (vehicle-net-id allocator, fade-regroup starter, notifier, Host probe) so it
     has no circular header dependency.
+  - `scripted_camera_sync.hpp` — relays the host's active mission camera and owns the partner's temporary view.
   - `script_env_sync.hpp` — reload-safe persistent native-table trampolines (IPLs,
     cutscene rooms, GXT/subtitles/mission titles, cash, doors, story building swaps,
     fires) + cutscene-skip lock patch.
@@ -63,7 +67,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `hud_menu.hpp` — F7 co-op menu, F6 studio menu, top status pill, toasts.
   - `net_client.hpp` — UDP client (connect, reliable sends, ping).
   - `config.hpp` — `GrandCoopIV.ini` load/save.
-- `tests/` — host unit tests: `test_sync_policies.cpp` (gates the build),
+- `tests/` — host unit tests: `test_sync_policies.cpp` and `session_policy_cases.hpp` (gate the build),
   `test_peer.cpp` (protocol test peer).
 
 ## Build & test

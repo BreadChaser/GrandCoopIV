@@ -1,8 +1,10 @@
 // Host unit tests for the pure sync policies in src/shared/sync_policies.hpp.
 // Exit code 0 = all checks pass, non-zero = at least one failure.
 
+#include "shared/cutscene_policy.hpp"
 #include "shared/sync_policies.hpp"
 #include "shared/protocol.hpp"
+#include "session_policy_cases.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -665,6 +667,25 @@ void TestVehicleVisualPolicy() {
 void TestRemoteAnimPolicy() {
     using gciv::policy::RemoteAnimPolicy;
 
+    gciv::PlayerStatePayload prev{};
+    gciv::PlayerStatePayload next{};
+    next.posX = 3.0f;
+    Check(!RemoteAnimPolicy::ShouldResetPlayerPose(prev, next, 18.0f), "remoteAnim.pose.keepSmoothMotion");
+    next.posX = 36.0f;
+    Check(RemoteAnimPolicy::ShouldResetPlayerPose(prev, next, 18.0f), "remoteAnim.pose.resetOnTeleport");
+    next.posX = 0.0f;
+    next.episode = 1;
+    Check(RemoteAnimPolicy::ShouldResetPlayerPose(prev, next, 18.0f), "remoteAnim.pose.resetOnEpisodeChange");
+    next.episode = 0;
+    prev.flags = gciv::PF_DEAD;
+    Check(RemoteAnimPolicy::ShouldResetPlayerPose(prev, next, 18.0f), "remoteAnim.pose.resetOnRespawn");
+
+    Check(!RemoteAnimPolicy::ShouldCancelCarEnter(0, -2, 2, -1), "remoteAnim.enter.noPendingTask");
+    Check(!RemoteAnimPolicy::ShouldCancelCarEnter(2, -1, 2, -1), "remoteAnim.enter.sameSeat");
+    Check(RemoteAnimPolicy::ShouldCancelCarEnter(2, -1, 2, 0), "remoteAnim.enter.seatChanged");
+    Check(RemoteAnimPolicy::ShouldCancelCarEnter(2, -1, 3, -1), "remoteAnim.enter.vehicleChanged");
+    Check(RemoteAnimPolicy::ShouldCancelCarEnter(2, -1, 0, -2), "remoteAnim.enter.cancelOnFoot");
+
     // Smooth enter: near, slow, no animation running yet.
     Check(RemoteAnimPolicy::ShouldUseSmoothCarEnter(3.0f, 1.0f, 0, 1000),
           "remoteAnim.enter.nearSlow");
@@ -723,6 +744,17 @@ void TestCutsceneStagePolicy() {
     Check(!CutsceneStagePolicy::ShouldAbortPreloadStage(2, false, false), "cutStage.abort.hostStillIn");
     Check(!CutsceneStagePolicy::ShouldAbortPreloadStage(2, true, true), "cutStage.abort.hasQueued");
 
+    Check(!CutsceneStagePolicy::ShouldQueueReplacement(2), "cutStage.replace.beforeNativeInit");
+    Check(CutsceneStagePolicy::ShouldQueueReplacement(3), "cutStage.queue.nativeLoading");
+    Check(CutsceneStagePolicy::ShouldQueueReplacement(4), "cutStage.queue.nativePlaying");
+    Check(!CutsceneStagePolicy::ShouldQueueReplacement(5), "cutStage.replace.standby");
+    Check(CutsceneStagePolicy::ShouldQueueReplacement(6), "cutStage.queue.pendingNativeClear");
+    Check(CutsceneStagePolicy::ShouldQueueReplacement(7), "cutStage.queue.afterNativeClear");
+    Check(CutsceneStagePolicy::ShouldQueueReplacement(8), "cutStage.queue.duringRestore");
+    Check(!CutsceneStagePolicy::CanClearNativeCutscene(true, false), "cutStage.noClear.activePlayback");
+    Check(CutsceneStagePolicy::CanClearNativeCutscene(true, true), "cutStage.clear.nativeFinished");
+    Check(CutsceneStagePolicy::CanClearNativeCutscene(false, false), "cutStage.clear.unplayedLoad");
+
     // Stage 6 teardown choice; regression: Host-ended during settle must go to 7, not 5.
     Check(CutsceneStagePolicy::NextStageAfterClear(false, false) == 5, "cutStage.next.waitHost");
     Check(CutsceneStagePolicy::NextStageAfterClear(true, false) == 7, "cutStage.next.hostEndedRace");
@@ -739,6 +771,29 @@ void TestCutsceneStagePolicy() {
           "cutStage.fallback.wrapUnder");
     Check(CutsceneStagePolicy::ShouldFallbackUnlockFromHostFlag(flagMs, 1500),
           "cutStage.fallback.wrapAtEdge");
+
+    gciv::policy::LatestSequence cutsceneOrder;
+    Check(cutsceneOrder.Accept(101) && !cutsceneOrder.Accept(100),
+          "cutStage.order.newHostStartOutranksLateRoleUpdate");
+    cutsceneOrder = {};
+    Check(cutsceneOrder.Accept(100) && !cutsceneOrder.Accept(99) && cutsceneOrder.Accept(101),
+          "cutStage.order.roleUpdateRejectsOldHostStart");
+}
+
+void TestCutsceneRoomPolicy() {
+    using gciv::policy::CutsceneRoomPolicy;
+    Check(CutsceneRoomPolicy::IsNearScene(-391.4f, -1501.9f, 27.4f, -341.0f, -1493.0f, 24.0f),
+          "cutRoom.acceptShipintroRoomForIntroCamera");
+    Check(!CutsceneRoomPolicy::IsNearScene(772.5f, -208.4f, 5.9f, -341.0f, -1493.0f, 24.0f),
+          "cutRoom.rejectShipintroRoomForRomanMission");
+    Check(CutsceneRoomPolicy::IsNearScene(600.0f, -500.0f, 20.0f, 750.0f, -500.0f, 20.0f),
+          "cutRoom.acceptDistanceBoundary");
+    Check(!CutsceneRoomPolicy::IsNearScene(600.0f, -500.0f, 20.0f, 750.5f, -500.0f, 20.0f),
+          "cutRoom.rejectOutsideDistance");
+    Check(!CutsceneRoomPolicy::IsNearScene(0.0f, 0.0f, 0.0f, 60.0f, 60.0f, 20.0f),
+          "cutRoom.rejectMissingSceneAnchor");
+    Check(!CutsceneRoomPolicy::IsNearScene(60.0f, 60.0f, 20.0f, 0.0f, 0.0f, 0.0f),
+          "cutRoom.rejectUnsetRoom");
 }
 
 void TestCutsceneNamePolicy() {
@@ -1026,6 +1081,25 @@ void TestDriverSeatArbitrationPolicy() {
     Check(DriverSeatArbitrationPolicy::CooldownElapsed(0xFFFFFF00u, 0x00000100u, 400u), "drv.cd_wrap");
 }
 
+static void TestHotReloadRidePolicy() {
+    using Ride = gciv::policy::HotReloadRidePolicy;
+    constexpr uint32_t model = 0xC703DB5Fu;
+    Check(Ride::CanRestoreHostRide(true, true, true, model, model), "hotReloadRide.sameHostStillInRide");
+    Check(!Ride::CanRestoreHostRide(false, true, true, model, model), "hotReloadRide.promotedPartner");
+    Check(!Ride::CanRestoreHostRide(true, false, true, model, model), "hotReloadRide.formerHostRejoinsAsPartner");
+    Check(!Ride::CanRestoreHostRide(true, true, false, model, model), "hotReloadRide.playerExitedRide");
+    Check(!Ride::CanRestoreHostRide(true, true, true, model, model + 1), "hotReloadRide.handleReusedForOtherModel");
+    Check(Ride::CanReserveHostRideNetId(648u, false), "hotReloadRide.preserveRomanTaxiNetId");
+    Check(!Ride::CanReserveHostRideNetId(648u, true), "hotReloadRide.rejectConflictingNetMapping");
+    Check(!Ride::CanReserveHostRideNetId(0u, false), "hotReloadRide.rejectMissingNetId");
+    Check(!Ride::CanReserveHostRideNetId(0x81000007u, false), "hotReloadRide.rejectPartnerOriginNetId");
+    Check(Ride::NextHostNetIdAfterReload(100u, 724u, 648u) == 724u, "hotReloadRide.keepAllocatorWatermark");
+    Check(Ride::NextHostNetIdAfterReload(100u, 0u, 648u) == 649u, "hotReloadRide.legacyReservedRideIsNotReallocated");
+    Check(Ride::NextHostNetIdAfterReload(725u, 724u, 648u) == 725u, "hotReloadRide.neverRewindAllocator");
+    Check(Ride::NextHostNetIdAfterReload(100u, 0x81000008u, 0x81000007u) == 100u,
+          "hotReloadRide.ignorePartnerAllocatorRange");
+}
+
 static void TestVehicleOverrideLifecyclePolicy() {
     using gciv::policy::VehicleOverrideLifecyclePolicy;
     using Action = VehicleOverrideLifecyclePolicy::ExpiryAction;
@@ -1289,6 +1363,8 @@ static void TestRemoteRosterPolicy() {
     // Authoritative host resolution
     Check(RRP::ResolveIsHost(3u, 3u, false), "rrp.auth_overrides_false");
     Check(!RRP::ResolveIsHost(4u, 3u, true), "rrp.auth_overrides_true");
+    Check(!RRP::ResolveIsHost(3u, 5u, true) && RRP::ResolveIsHost(5u, 5u, false),
+          "rrp.lateJoinCannotReplaceAuthoritativeHost");
     Check(RRP::ResolveIsHost(3u, 0u, true), "rrp.fallback_current_true");
     Check(!RRP::ResolveIsHost(3u, 0u, false), "rrp.fallback_current_false");
     Check(!RRP::ResolveIsHost(0u, 0u, true), "rrp.zero_id_false");
@@ -1317,9 +1393,44 @@ static void TestRemoteRosterPolicy() {
     Check(RRP::SelectHostPlayerId(3u, false, 0u, false, 4u) == 0u, "rrp.select_auth_missing_no_wrong_peer");
 }
 
+void TestLocalGameplaySafetyPolicy() {
+    using LGS = gciv::policy::LocalGameplaySafetyPolicy;
+    // Exact fresh-game intro / black-screen CDrawPlayerDC (0x008DBF46) regression
+    Check(LGS::CanSwapLocalPlayerModel(true, false, false, false, false, true, true), "lgs.all_safe_allows");
+    Check(!LGS::CanSwapLocalPlayerModel(false, false, false, false, false, true, true), "lgs.no_ped_blocks");
+    Check(!LGS::CanSwapLocalPlayerModel(true, true, false, false, false, true, true), "lgs.dead_blocks");
+    Check(!LGS::CanSwapLocalPlayerModel(true, false, true, false, false, true, true), "lgs.in_car_blocks");
+    Check(!LGS::CanSwapLocalPlayerModel(true, false, false, true, false, true, true), "lgs.cutscene_blocks");
+    Check(!LGS::CanSwapLocalPlayerModel(true, false, false, false, true, true, true), "lgs.loadscreen_blocks");
+    Check(!LGS::CanSwapLocalPlayerModel(true, false, false, false, false, false, true), "lgs.faded_out_blocks");
+    Check(!LGS::CanSwapLocalPlayerModel(true, false, false, false, false, true, false), "lgs.no_ctrl_blocks");
+
+    Check(LGS::ShouldPausePartnerWorldSync(true, true, false), "lgs.cutscene_pauses_when_faded_in");
+    Check(LGS::ShouldPausePartnerWorldSync(false, false, false), "lgs.faded_out_pauses");
+    Check(!LGS::ShouldPausePartnerWorldSync(false, false, true), "lgs.fade_regroup_not_paused");
+    Check(LGS::ShouldPausePartnerWorldSync(true, false, true), "lgs.cutscene_pauses_during_regroup");
+    Check(!LGS::ShouldPausePartnerWorldSync(false, true, false), "lgs.normal_gameplay_not_paused");
+
+    // Exact 0xFEE13299 GET_CHAR_IN_CAR_PASSENGER_SEAT empty-seat negative handle regression
+    Check(!LGS::IsPoolHandleInBounds(static_cast<int32_t>(0xFEE13299u), 150), "lgs.reject_neg_wrapped_handle");
+    Check(!LGS::IsPoolHandleInBounds(0, 150), "lgs.reject_zero_handle");
+    Check(!LGS::IsPoolHandleInBounds(-1, 150), "lgs.reject_minus_one");
+    Check(!LGS::IsPoolHandleInBounds((150 << 8) | 0x01, 150), "lgs.reject_idx_eq_count");
+    Check(!LGS::IsPoolHandleInBounds((10 << 8) | 0x80, 150), "lgs.reject_free_slot_bit");
+    Check(LGS::IsPoolHandleInBounds((10 << 8) | 0x05, 150), "lgs.accept_valid_handle");
+
+    // IS_CHAR_IN_CAR receives a stale ped even when the paired vehicle is valid.
+    const int32_t pedHandle = (10 << 8) | 0x05;
+    Check(!LGS::PoolHandleGenerationMatches(pedHandle, 0x85), "lgs.carQuery.rejectFreedPedSlot");
+    Check(!LGS::PoolHandleGenerationMatches(pedHandle, 0x06), "lgs.carQuery.rejectReusedPedSlot");
+    Check(LGS::PoolHandleGenerationMatches(pedHandle, 0x05), "lgs.carQuery.allowCurrentPedSlot");
+}
+
 } // namespace
 
 int main() {
+    gciv::tests::TestDeferredGameplayPackets(Check);
+    gciv::tests::TestPlayerStateSequence(Check);
     TestRingBasics();
     TestRingCapacityOverflow();
     TestRingInterpolation();
@@ -1343,18 +1454,23 @@ int main() {
     TestWeaponSyncPolicy();
     TestPedVerticalAndBlipPolicies();
     TestDriverSeatArbitrationPolicy();
+    TestHotReloadRidePolicy();
     TestVehicleOverrideLifecyclePolicy();
     TestConversationAssembly();
     TestPassengerEntryPolicy();
     TestVehiclePedSeatPolicy();
     TestAimShootAnimPolicy();
+    gciv::tests::TestHostRoleAuthority(Check);
+    gciv::tests::TestScriptedCameraPolicy(Check);
     TestRemoteRosterPolicy();
+    TestLocalGameplaySafetyPolicy();
     TestWardrobeCodec();
     TestVehicleWheelDrivePolicy();
     TestScriptObjectSyncPolicy();
     TestVehicleVisualPolicy();
     TestRemoteAnimPolicy();
     TestCutsceneStagePolicy();
+    TestCutsceneRoomPolicy();
     TestCutsceneNamePolicy();
     TestWireSanitizer();
     TestCutsceneNameExhaustiveBytes();

@@ -29,6 +29,7 @@ public:
         }
         pendingWingmanSpawns_.clear();
         pendingSeat_.active = false;
+        deferredPassEntry_  = {};
         lastFullVehHintMs_  = 0;
     }
 
@@ -514,6 +515,8 @@ public:
     void Tick(uint32_t nowMs, NetClient& net, WorldSync& world) {
         if (!net.IsConnected()) return;
 
+        TickDeferredPassengerEntry();
+
         if (net.IsHost()) {
             TickHostWingmanSpawns(nowMs, net, world);
         } else {
@@ -717,6 +720,36 @@ private:
         }
     }
 
+    struct DeferredPassengerEntry {
+        iv::Vehicle veh            = 0;
+        uint32_t    seat           = 0;
+        uint8_t     reassertFrames = 0;
+    };
+
+    void TickDeferredPassengerEntry() {
+        if (deferredPassEntry_.reassertFrames == 0) return;
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me) || iv::IsCharDead(me) ||
+            !iv::DoesVehicleExist(deferredPassEntry_.veh) ||
+            iv::IsCharInCar(me, deferredPassEntry_.veh)) {
+            deferredPassEntry_ = {};
+            return;
+        }
+        // Re-assert after frame 0 so GTA IV's native INPUT_ENTER handler (which runs later
+        // on the same tick and tries to jack driver or enter another nearby car) cannot clobber us.
+        iv::Vehicle usingVeh = 0;
+        iv::GetCarCharIsUsing(me, &usingVeh);
+        if (deferredPassEntry_.reassertFrames == 3u || usingVeh != deferredPassEntry_.veh) {
+            iv::LockCarDoors(deferredPassEntry_.veh, 1);
+            iv::ClearCharTasks(me);
+            iv::TaskEnterCarAsPassenger(me, deferredPassEntry_.veh, 10000u, deferredPassEntry_.seat);
+        }
+        --deferredPassEntry_.reassertFrames;
+        if (deferredPassEntry_.reassertFrames == 0) {
+            deferredPassEntry_.veh = 0;
+        }
+    }
+
     void StartPassengerEntry(iv::Ped me, iv::Vehicle veh, int seat, uint32_t nowMs, bool fromEnterKey) {
         iv::LockCarDoors(veh, 1);
         float speed = 0.0f;
@@ -727,11 +760,17 @@ private:
         lastPassEnterMs_  = (nowMs != 0u) ? nowMs : 1u;
 
         if (snap) {
+            deferredPassEntry_ = {};
             iv::WarpCharIntoCarAsPassenger(me, veh, static_cast<uint32_t>(seat));
             Notify("Seated in passenger seat.");
         } else {
             iv::ClearCharTasks(me);
             iv::TaskEnterCarAsPassenger(me, veh, 10000u, static_cast<uint32_t>(seat));
+            if (fromEnterKey) {
+                deferredPassEntry_.veh            = veh;
+                deferredPassEntry_.seat           = static_cast<uint32_t>(seat);
+                deferredPassEntry_.reassertFrames = 3u;
+            }
             Notify(fromEnterKey
                        ? "Entering teammate's car... (press F/G again to snap in)"
                        : "Entering passenger seat... (tap G again to snap in)");
@@ -745,6 +784,7 @@ private:
     ToastFn toastFn_;
     std::vector<PendingWingmanSpawn> pendingWingmanSpawns_;
     PendingWingmanSeat               pendingSeat_{};
+    DeferredPassengerEntry           deferredPassEntry_{};
     uint32_t                         lastFullVehHintMs_ = 0;
     iv::Vehicle                      lastPassEnterVeh_  = 0;
     uint32_t                         lastPassEnterMs_   = 0;

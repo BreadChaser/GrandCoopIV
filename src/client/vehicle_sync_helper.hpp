@@ -99,6 +99,15 @@ public:
         return id;
     }
 
+    bool RestoreHostVehNetId(iv::Vehicle veh, uint32_t id) {
+        const bool collides = hostVehHandleToNet_.count(veh) != 0 ||
+                              hostVehNetToHandle_.count(id) != 0 || partnerVehicles_.count(id) != 0;
+        if (!policy::HotReloadRidePolicy::CanReserveHostRideNetId(id, collides)) return false;
+        hostVehHandleToNet_.emplace(veh, id);
+        hostVehNetToHandle_.emplace(id, veh);
+        return true;
+    }
+
     // Register a Host-spawned Wingman vehicle so it gets prioritized in VehicleBatch.
     // Releases any previous Wingman vehicle owned by the same player (if unoccupied by Host)
     // so repeated F8 summons never accumulate permanently pinned Mission Cars.

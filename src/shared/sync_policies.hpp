@@ -31,6 +31,48 @@ inline int32_t TimeDiffMs(uint32_t a, uint32_t b) {
     return static_cast<int32_t>(a - b);
 }
 
+// Keep a tracker per stream and connection so out-of-order datagrams
+// cannot undo a more recent state change.
+class LatestSequence {
+public:
+    bool Accept(uint32_t seq) {
+        if (seen_ && static_cast<int32_t>(seq - latest_) <= 0) return false;
+        latest_ = seq;
+        seen_ = true;
+        return true;
+    }
+
+private:
+    uint32_t latest_ = 0;
+    bool seen_ = false;
+};
+
+// A Welcome completes the handshake even if a newer role packet arrived first.
+class HostRoleAuthority {
+public:
+    bool AcceptRole(uint32_t seq, uint32_t hostPlayerId) {
+        if (!sequence_.Accept(seq)) return false;
+        hostPlayerId_ = hostPlayerId;
+        return true;
+    }
+
+    void NormalizeWelcome(uint32_t seq, WelcomePayload& welcome) {
+        AcceptRole(seq, welcome.hostPlayerId);
+        welcome.hostPlayerId = hostPlayerId_;
+        welcome.isHost = IsHost(welcome.playerId) ? 1 : 0;
+    }
+
+    uint32_t HostPlayerId() const { return hostPlayerId_; }
+
+    bool IsHost(uint32_t playerId) const {
+        return playerId != 0 && playerId == hostPlayerId_;
+    }
+
+private:
+    LatestSequence sequence_;
+    uint32_t hostPlayerId_ = 0;
+};
+
 inline float Clamp01(float v) {
     return (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
 }
@@ -573,6 +615,20 @@ struct RemoteAnimPolicy {
     static constexpr uint32_t kEnterTimeoutMs      = 1800u;
     static constexpr uint32_t kExitTimeoutMs       = 1400u;
 
+    static bool ShouldResetPlayerPose(const PlayerStatePayload& prev, const PlayerStatePayload& next,
+                                      float teleportSnapDist) {
+        const bool respawned = (prev.flags & PF_DEAD) != 0 && (next.flags & PF_DEAD) == 0;
+        return respawned || prev.episode != next.episode ||
+               ShouldTeleportSnap(next.posX - prev.posX, next.posY - prev.posY, next.posZ - prev.posZ,
+                                  teleportSnapDist);
+    }
+
+    static bool ShouldCancelCarEnter(int32_t pendingVehicle, int8_t pendingSeat,
+                                     int32_t desiredVehicle, int8_t desiredSeat) {
+        return pendingVehicle != 0 &&
+               (pendingVehicle != desiredVehicle || pendingSeat != desiredSeat);
+    }
+
     static bool ShouldUseSmoothCarEnter(float pedToCarDistM, float carSpeedMps,
                                         uint32_t animStartMs, uint32_t nowMs) {
         if (!(pedToCarDistM <= kSmoothEnterMaxDistM && carSpeedMps <= kSmoothCarMaxSpeedMps)) {
@@ -594,28 +650,6 @@ struct RemoteAnimPolicy {
 };
 
 // ---------------------------------------------------------------------------
-// CutsceneStagePolicy: pure rules for the crash-free 8-stage partner cutscene
-// state machine (abort preload, choose the post-teardown stage, and the
-// wrap-safe Host-flag fallback unlock).
-// ---------------------------------------------------------------------------
-struct CutsceneStagePolicy {
-    static bool ShouldAbortPreloadStage(int stage, bool hostEnded, bool hasQueuedNext) {
-        return (stage == 1 || stage == 2 || stage == 3) && hostEnded && !hasQueuedNext;
-    }
-
-    // Stage 5 = hold for Host, Stage 7 = restore MP / start queued cutscene.
-    static int NextStageAfterClear(bool hostEnded, bool hasQueuedNext) {
-        return (!hostEnded && !hasQueuedNext) ? 5 : 7;
-    }
-
-    static bool ShouldFallbackUnlockFromHostFlag(uint32_t hostNotInCutSinceMs, uint32_t nowMs,
-                                                 uint32_t thresholdMs = 2500u) {
-        if (hostNotInCutSinceMs == 0) return false;
-        return TimeDiffMs(nowMs, hostNotInCutSinceMs) >= static_cast<int32_t>(thresholdMs);
-    }
-};
-
-// ---------------------------------------------------------------------------
 // VehicleDoorOpenPolicy: 6-bit door open mask (0..5 = FL, FR, RL, RR, hood,
 // trunk) diffing so the Host only relays doors that actually changed. Portable
 // and wire-free: the mask travels inside an existing @SYS:VDO: toast string.
@@ -629,27 +663,6 @@ struct VehicleDoorOpenPolicy {
 
     static uint8_t DiffToShut(uint8_t prevMask, uint8_t curMask) {
         return static_cast<uint8_t>((prevMask & static_cast<uint8_t>(~curMask)) & kDoorMask);
-    }
-};
-
-// ---------------------------------------------------------------------------
-// CutsceneNamePolicy: rejects malformed/non-printable cutscene names from
-// wire packets before they can ever reach GTA IV's native cutscene loader.
-// ---------------------------------------------------------------------------
-struct CutsceneNamePolicy {
-    static constexpr size_t kMaxNameLen = 47;
-
-    static bool IsValidCutsceneName(const char* name) {
-        if (!name || name[0] == '\0') return false;
-        size_t len = 0;
-        for (; name[len] != '\0'; ++len) {
-            if (len >= kMaxNameLen) return false;
-            unsigned char ch = static_cast<unsigned char>(name[len]);
-            if (ch < 0x21u || ch > 0x7Eu) return false; // printable non-space ASCII only
-            if (ch == '/' || ch == '\\') return false;  // reject path traversal
-            if (ch == '.' && len > 0 && name[len - 1] == '.') return false;
-        }
-        return len > 0;
     }
 };
 
@@ -1231,6 +1244,31 @@ struct DriverSeatArbitrationPolicy {
     static bool CooldownElapsed(uint32_t lastMs, uint32_t nowMs, uint32_t cooldownMs) {
         if (lastMs == 0u) return true;
         return TimeDiffMs(nowMs, lastMs) >= static_cast<int32_t>(cooldownMs);
+    }
+};
+
+struct HotReloadRidePolicy {
+    static constexpr uint32_t kFirstHostNetId = 100u;
+
+    static bool IsHostNetId(uint32_t netId) {
+        return netId >= kFirstHostNetId && !DriverSeatArbitrationPolicy::IsPartnerOriginatedNetId(netId);
+    }
+
+    static bool CanRestoreHostRide(bool wasHost, bool isHost, bool stillOccupied,
+                                   uint32_t savedModel, uint32_t currentModel) {
+        return wasHost && isHost && stillOccupied && savedModel != 0 && savedModel == currentModel;
+    }
+
+    static bool CanReserveHostRideNetId(uint32_t netId, bool collides) {
+        return IsHostNetId(netId) && !collides;
+    }
+
+    static uint32_t NextHostNetIdAfterReload(uint32_t current, uint32_t savedNext, uint32_t savedRide) {
+        if (IsHostNetId(savedNext)) current = std::max(current, savedNext);
+        if (IsHostNetId(savedRide) && IsHostNetId(savedRide + 1u)) {
+            current = std::max(current, savedRide + 1u);
+        }
+        return current;
     }
 };
 
