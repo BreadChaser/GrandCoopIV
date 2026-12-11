@@ -2,6 +2,7 @@
 
 #include "iv_natives.hpp"
 #include "net_client.hpp"
+#include "weapon_sync_helper.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
 
@@ -147,9 +148,50 @@ public:
     void OnDisconnected() {
         remoteProfiles_.clear();
         remoteProfileVersions_.clear();
-        pendingModelHash_ = 0;
+        if (pendingModelHash_ != 0) {
+            iv::MarkModelAsNoLongerNeeded(pendingModelHash_);
+            pendingModelHash_ = 0;
+        }
         pendingApplyVariations_ = false;
+        modelRetryAfterMs_ = 0;
         cutsceneLocked_ = false;
+        needsProfileBroadcast_ = false;
+        needsHostWardrobeBroadcast_ = false;
+        hasHostWardrobe_ = false;
+        lastHostWardrobePollMs_ = 0;
+    }
+
+    void OnPeerJoined(bool isHost) {
+        if (isHost) {
+            needsHostWardrobeBroadcast_ = true;
+        } else if (localProfile_.enabled) {
+            needsProfileBroadcast_ = true;
+        }
+    }
+
+    void ApplyHostWardrobeHex(const char* hex) {
+        uint8_t draw[policy::WardrobeCodec::kCompCount]{};
+        uint8_t tex[policy::WardrobeCodec::kCompCount]{};
+        if (!policy::WardrobeCodec::DecodeHex(hex, draw, tex)) return;
+        std::memcpy(hostWardrobe_.compDraw, draw, sizeof(draw));
+        std::memcpy(hostWardrobe_.compTex,  tex,  sizeof(tex));
+        hostWardrobe_.enabled = 1;
+        for (int p = 0; p < 3; ++p) hostWardrobe_.propDraw[p] = -1;
+        hasHostWardrobe_ = true;
+    }
+
+    void ApplyHostWardrobeToLocalPed() const {
+        if (!hasHostWardrobe_) return;
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me)) return;
+        for (uint32_t comp = 0; comp < 11; ++comp) {
+            uint32_t maxDraw = iv::GetNumberOfCharDrawableVariations(me, comp);
+            if (maxDraw == 0) continue;
+            uint32_t d = static_cast<uint32_t>(hostWardrobe_.compDraw[comp]) % maxDraw;
+            uint32_t maxTex = iv::GetNumberOfCharTextureVariations(me, comp, d);
+            uint32_t t = (maxTex > 0) ? (static_cast<uint32_t>(hostWardrobe_.compTex[comp]) % maxTex) : 0;
+            iv::SetCharComponentVariation(me, comp, d, t);
+        }
     }
 
     // Automatically enforces Story Protagonist on Partner -> Host and restores custom MP on Host -> Partner
@@ -177,6 +219,9 @@ public:
             if (!isHost && localProfile_.enabled) {
                 int32_t ep = IVHooks::Instance().GetCurrentEpisodeMemory();
                 QueueLocalModelChange(ModelHashForProfile(localProfile_, ep), true);
+                // Re-broadcast our loaded profile so already-connected Host/peers immediately
+                // see our saved clothes without requiring a manual F6 Save & Sync.
+                needsProfileBroadcast_ = true;
             }
         } else {
             remoteProfiles_[payload.playerId] = payload;
@@ -330,7 +375,46 @@ public:
     }
 
     // Per-frame non-blocking model streaming + Host protagonist enforcement
-    void Tick(uint32_t nowMs, bool isConnected, bool isHost, bool cutsceneActive = false) {
+    void Tick(uint32_t nowMs, bool isConnected, bool isHost, bool cutsceneActive = false, NetClient* net = nullptr) {
+        // Partner: automatically broadcast saved custom MP outfit on load / peer join
+        if (isConnected && !isHost && net && needsProfileBroadcast_ && localProfile_.enabled) {
+            needsProfileBroadcast_ = false;
+            CharProfilePayload out = localProfile_;
+            out.playerId = 0;
+            net->SendReliable(MsgType::CharProfileSave, out);
+        }
+
+        // Host: poll Story Protagonist's actual wardrobe (11 components) and sync to Partners
+        // so Partner sees Niko wearing Host's exact outfit during synced story cutscenes.
+        if (isConnected && isHost && net &&
+            (needsHostWardrobeBroadcast_ || lastHostWardrobePollMs_ == 0 || (nowMs - lastHostWardrobePollMs_) >= 1500u)) {
+            lastHostWardrobePollMs_ = nowMs;
+            iv::Ped me = iv::GetLocalPlayerPed();
+            if (iv::DoesCharExist(me) && !iv::IsCharDead(me)) {
+                uint8_t draw[policy::WardrobeCodec::kCompCount]{};
+                uint8_t tex[policy::WardrobeCodec::kCompCount]{};
+                for (uint32_t c = 0; c < policy::WardrobeCodec::kCompCount; ++c) {
+                    draw[c] = static_cast<uint8_t>(iv::GetCharDrawableVariation(me, c) & 0xFFu);
+                    tex[c]  = static_cast<uint8_t>(iv::GetCharTextureVariation(me, c) & 0xFFu);
+                }
+                bool changed = !hasHostWardrobe_ ||
+                               std::memcmp(hostWardrobe_.compDraw, draw, sizeof(draw)) != 0 ||
+                               std::memcmp(hostWardrobe_.compTex,  tex,  sizeof(tex))  != 0;
+                if (changed || needsHostWardrobeBroadcast_) {
+                    std::memcpy(hostWardrobe_.compDraw, draw, sizeof(draw));
+                    std::memcpy(hostWardrobe_.compTex,  tex,  sizeof(tex));
+                    hasHostWardrobe_ = true;
+                    needsHostWardrobeBroadcast_ = false;
+                    char hex[policy::WardrobeCodec::kHexLen + 1]{};
+                    policy::WardrobeCodec::EncodeHex(draw, tex, hex);
+                    CoopCmdPayload cmd{};
+                    cmd.kind = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
+                    std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:HWRD:%s", hex);
+                    net->SendReliable(MsgType::CoopCmd, cmd);
+                }
+            }
+        }
+
         if (cutsceneLocked_) return;
         if (isConnected) {
             OnRoleChanged(isHost);
@@ -350,48 +434,71 @@ public:
             }
         }
 
+        // Partner safety audit: if Partner reverted to story protagonist (e.g. after cutscene
+        // restore timed out under ped-pool pressure), retry restoring their co-op character!
+        if (isConnected && !isHost && !cutsceneActive && localProfile_.enabled &&
+            pendingModelHash_ == 0 &&
+            (modelRetryAfterMs_ == 0 || static_cast<int32_t>(nowMs - modelRetryAfterMs_) >= 0) &&
+            (nowMs - lastPartnerAuditMs_ >= 3000u)) {
+            lastPartnerAuditMs_ = nowMs;
+            iv::Ped me = iv::GetLocalPlayerPed();
+            if (iv::DoesCharExist(me) && !iv::IsCharDead(me) && !iv::IsCharInAnyCar(me)) {
+                uint32_t cur = 0;
+                iv::GetCharModel(me, &cur);
+                int32_t ep = IVHooks::Instance().GetCurrentEpisodeMemory();
+                uint32_t targetModel = ModelHashForProfile(localProfile_, ep);
+                if (targetModel != 0 && cur != targetModel) {
+                    QueueLocalModelChange(targetModel, true);
+                }
+            }
+        }
+
         if (pendingModelHash_ == 0) return;
 
-        // Avoid swapping player model while inside a vehicle, dead or in a cutscene
+        // Avoid swapping player model while inside a vehicle, dead or in a cutscene;
+        // release the streaming ref immediately so m_y_multiplayer isn't pinned for the
+        // entire drive/cutscene (the 1.5s profile check re-queues once back on foot).
         iv::Ped me = iv::GetLocalPlayerPed();
-        if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) return;
-        if (iv::IsCharInAnyCar(me)) return;
-        if (cutsceneActive) return;
+        if (!iv::DoesCharExist(me) || iv::IsCharDead(me) || iv::IsCharInAnyCar(me) || cutsceneActive) {
+            iv::MarkModelAsNoLongerNeeded(pendingModelHash_);
+            pendingModelHash_ = 0;
+            return;
+        }
 
         if (!iv::IsModelInCdimage(pendingModelHash_)) {
             GCIV_LOG("CharStudio: Model 0x%08X not in CD image", pendingModelHash_);
+            iv::MarkModelAsNoLongerNeeded(pendingModelHash_);
             pendingModelHash_ = 0;
             return;
         }
 
         if (!iv::HasModelLoaded(pendingModelHash_)) {
-            if (nowMs >= modelRequestMs_ && (nowMs - modelRequestMs_ > 5000)) {
-                GCIV_LOG("CharStudio: Model 0x%08X load timed out", pendingModelHash_);
+            if (static_cast<int32_t>(nowMs - modelRequestMs_) > 15000) {
+                GCIV_LOG("CharStudio: Model 0x%08X load timed out (15s) -> scheduling retry in 4s", pendingModelHash_);
                 iv::MarkModelAsNoLongerNeeded(pendingModelHash_);
                 pendingModelHash_ = 0;
+                modelRetryAfterMs_ = nowMs + 4000u;
                 return;
             }
-            iv::RequestModel(pendingModelHash_);
+            // Do NOT re-call RequestModel in a loop: GTA IV registers a CScriptEntities ref per
+            // active .sco thread, which leaks STRFLAG_MISSION_REQUIRED across script switches.
             return;
         }
 
         uint32_t curModel = 0;
         iv::GetCharModel(me, &curModel);
         if (curModel != pendingModelHash_) {
-            // Preserve current weapon & armor across model swap
-            uint32_t curWeapon = 0;
+            // Preserve all 8 weapon slots + active weapon + armor across model swap
+            PedWeaponSnapshot wepSnap{};
+            SnapshotPedWeapons(me, wepSnap);
             uint32_t curArmour = 0;
-            iv::GetCurrentCharWeapon(me, &curWeapon);
             iv::GetCharArmour(me, &curArmour);
 
             iv::ChangePlayerModel(iv::GetPlayerId(), pendingModelHash_);
             me = iv::GetLocalPlayerPed();
             if (iv::DoesCharExist(me)) {
                 if (curArmour > 0) iv::AddArmourToChar(me, curArmour);
-                if (policy::IsValidGiveableWeapon(curWeapon)) {
-                    iv::GiveWeaponToChar(me, curWeapon, 120, false);
-                    iv::SetCurrentCharWeapon(me, curWeapon, true);
-                }
+                RestorePedWeapons(me, wepSnap);
             }
         }
 
@@ -402,16 +509,26 @@ public:
         iv::MarkModelAsNoLongerNeeded(pendingModelHash_);
         pendingModelHash_ = 0;
         pendingApplyVariations_ = false;
+        modelRetryAfterMs_ = 0;
     }
 
+    bool HasPendingModelLoad() const { return pendingModelHash_ != 0; }
     const CharProfilePayload& GetLocalProfile() const { return localProfile_; }
 
 private:
     void QueueLocalModelChange(uint32_t modelHash, bool applyVariations) {
         if (modelHash == 0) return;
+        if (pendingModelHash_ == modelHash) {
+            pendingApplyVariations_ = pendingApplyVariations_ || applyVariations;
+            return;
+        }
+        if (pendingModelHash_ != 0) {
+            iv::MarkModelAsNoLongerNeeded(pendingModelHash_);
+        }
+        uint32_t now = GetTickCount();
         pendingModelHash_       = modelHash;
         pendingApplyVariations_ = applyVariations;
-        modelRequestMs_         = GetTickCount();
+        modelRequestMs_         = now;
         iv::RequestModel(modelHash);
     }
 
@@ -436,12 +553,19 @@ private:
 
     ToastFn toastFn_;
     CharProfilePayload localProfile_{};
-    bool     lastKnownIsHost_        = false;
-    bool     cutsceneLocked_         = false;
-    uint32_t pendingModelHash_       = 0;
-    bool     pendingApplyVariations_ = false;
-    uint32_t modelRequestMs_         = 0;
-    uint32_t lastHostAuditMs_        = 0;
+    CharProfilePayload hostWardrobe_{};
+    bool     lastKnownIsHost_            = false;
+    bool     cutsceneLocked_             = false;
+    bool     needsProfileBroadcast_      = false;
+    bool     needsHostWardrobeBroadcast_ = false;
+    bool     hasHostWardrobe_            = false;
+    uint32_t lastHostWardrobePollMs_     = 0;
+    uint32_t pendingModelHash_           = 0;
+    bool     pendingApplyVariations_     = false;
+    uint32_t modelRequestMs_             = 0;
+    uint32_t modelRetryAfterMs_          = 0;
+    uint32_t lastHostAuditMs_            = 0;
+    uint32_t lastPartnerAuditMs_         = 0;
 
     std::unordered_map<uint32_t, CharProfilePayload> remoteProfiles_;
     std::unordered_map<uint32_t, uint32_t>           remoteProfileVersions_;

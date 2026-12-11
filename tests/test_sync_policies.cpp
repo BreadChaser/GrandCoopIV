@@ -536,6 +536,74 @@ void TestWeaponPolicy() {
     Check(!IsValidGiveableWeapon(U32_MAX_V), "weapon.rejectSentinel");
 }
 
+void TestWardrobeCodec() {
+    using gciv::policy::WardrobeCodec;
+    uint8_t draw[11] = { 0, 1, 2, 3, 4, 5, 10, 15, 25, 128, 255 };
+    uint8_t tex[11]  = { 0, 2, 0, 1, 7, 3, 9,  14, 0,  42,  254 };
+    char hex[WardrobeCodec::kHexLen + 1]{};
+    WardrobeCodec::EncodeHex(draw, tex, hex);
+    Check(std::strlen(hex) == WardrobeCodec::kHexLen, "wardrobe.hexLen");
+    uint8_t outD[11]{}, outT[11]{};
+    Check(WardrobeCodec::DecodeHex(hex, outD, outT), "wardrobe.decodeOk");
+    for (int i = 0; i < 11; ++i) {
+        Check(outD[i] == draw[i] && outT[i] == tex[i], "wardrobe.roundtrip");
+    }
+    Check(!WardrobeCodec::DecodeHex("SHORT", outD, outT), "wardrobe.rejectShort");
+    Check(!WardrobeCodec::DecodeHex("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ", outD, outT), "wardrobe.rejectNonHex");
+    Check(!WardrobeCodec::DecodeHex(nullptr, outD, outT), "wardrobe.rejectNull");
+}
+
+void TestVehicleWheelDrivePolicy() {
+    using gciv::policy::VehicleWheelDrivePolicy;
+
+    // QuatForwardXY: pure CCW yaw around +Z (0 = North/+Y, 90 = West/-X, 180 = South/-Y)
+    float qFwdX = 0.0f, qFwdY = 0.0f;
+    VehicleWheelDrivePolicy::QuatForwardXY(0.0f, 0.0f, 0.0f, 1.0f, qFwdX, qFwdY);
+    CheckNear(qFwdX, 0.0f, "wheel.yaw0FwdX", 0.001f);
+    CheckNear(qFwdY, 1.0f, "wheel.yaw0FwdY", 0.001f);
+
+    const float kInvSqrt2 = 0.70710678f; // sin(45 deg) = cos(45 deg) -> pure 90 deg CCW yaw
+    VehicleWheelDrivePolicy::QuatForwardXY(0.0f, 0.0f, kInvSqrt2, kInvSqrt2, qFwdX, qFwdY);
+    CheckNear(qFwdX, -1.0f, "wheel.yaw90FwdX", 0.001f);
+    CheckNear(qFwdY,  0.0f, "wheel.yaw90FwdY", 0.001f);
+
+    VehicleWheelDrivePolicy::QuatForwardXY(0.0f, 0.0f, 1.0f, 0.0f, qFwdX, qFwdY);
+    CheckNear(qFwdX,  0.0f, "wheel.yaw180FwdX", 0.001f);
+    CheckNear(qFwdY, -1.0f, "wheel.yaw180FwdY", 0.001f);
+
+    // ComputeForwardAndLateralError: car facing +Y, target ahead -> all along
+    float fwdX = 0.0f, fwdY = 1.0f;
+    float alongErr = 0.0f, latErr = 0.0f;
+    VehicleWheelDrivePolicy::ComputeForwardAndLateralError(fwdX, fwdY, 0.0f, 10.0f, alongErr, latErr);
+    CheckNear(alongErr, 10.0f, "wheel.alignedAhead", 0.01f);
+    CheckNear(latErr, 0.0f, "wheel.alignedNoLateral", 0.01f);
+
+    // Car facing +Y, target to the right (+X) -> all lateral
+    VehicleWheelDrivePolicy::ComputeForwardAndLateralError(fwdX, fwdY, 5.0f, 0.0f, alongErr, latErr);
+    CheckNear(alongErr, 0.0f, "wheel.perpendicularNoAlong", 0.01f);
+    CheckNear(latErr, -5.0f, "wheel.perpendicularAllLateral", 0.01f);
+
+    // Zero-length guard: fwdX=fwdY=0 -> 0/0
+    VehicleWheelDrivePolicy::ComputeForwardAndLateralError(0.0f, 0.0f, 1.0f, 1.0f, alongErr, latErr);
+    CheckNear(alongErr, 0.0f, "wheel.zeroGuardAlong", 0.01f);
+    CheckNear(latErr, 0.0f, "wheel.zeroGuardLat", 0.01f);
+
+    // ShouldUseVelocityDrive: fast enough, moving forward, close, low lateral error, small dz
+    Check(VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 5.0f, 1.0f, 0.5f, 0.3f), "wheel.shouldDriveFastClose");
+    Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(0.5f, 0.5f, 1.0f, 0.5f, 0.3f), "wheel.rejectSlow");
+    Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, -5.0f, 1.0f, 0.5f, 0.3f), "wheel.rejectReverse");
+    Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 0.3f, 1.0f, 0.5f, 0.3f), "wheel.rejectSidewaysDrift");
+    Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 5.0f, 5.0f, 0.5f, 0.3f), "wheel.rejectFar");
+    Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 5.0f, 1.0f, 2.0f, 0.3f), "wheel.rejectLateral");
+    Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 5.0f, 1.0f, 0.5f, 1.0f), "wheel.rejectDz");
+
+    // ComputeCorrectedForwardSpeed: clamp to [0, 55], floor at 0.2 when fwdSpeed >= 0.8
+    CheckNear(VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(5.0f, 0.0f), 5.0f, "wheel.speedNeutral", 0.01f);
+    CheckNear(VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(5.0f, 10.0f), 35.0f, "wheel.speedPositiveErr", 0.01f);
+    Check(VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(5.0f, -100.0f) >= 0.2f, "wheel.speedFloorApplied");
+    Check(VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(100.0f, 0.0f) <= 55.0f, "wheel.speedClampMax");
+}
+
 void TestScriptObjectSyncPolicy() {
     using gciv::policy::ScriptObjectSyncPolicy;
     Check(!ScriptObjectSyncPolicy::ShouldReplicateObject(0u, 100.f, 100.f, 10.f, 100.f, 100.f, 10.f, true),
@@ -793,6 +861,462 @@ void TestProtocolWireSizes() {
     Check(sizeof(CoopCmdPayload) == 88, "wire.coopCmd.size");
 }
 
+void TestWeaponSyncPolicy() {
+    using namespace gciv::policy;
+    // Unsafe projectile/unused/turret IDs rejected
+    Check(!IsValidGiveableWeapon(6u), "wep.reject.rocket");
+    Check(!IsValidGiveableWeapon(8u), "wep.reject.unused0");
+    Check(!IsValidGiveableWeapon(19u), "wep.reject.fthrower");
+    Check(!IsValidGiveableWeapon(20u), "wep.reject.minigun");
+    Check(!IsValidGiveableWeapon(23u), "wep.reject.ep3");
+    Check(!IsValidGiveableWeapon(25u), "wep.reject.ep5");
+    Check(IsValidGiveableWeapon(7u), "wep.accept.pistol");
+    Check(IsValidGiveableWeapon(29u), "wep.accept.tbogt44");
+    Check(IsValidGiveableWeapon(36u), "wep.accept.sticky");
+
+    // Slot mapping
+    Check(WeaponSyncPolicy::SlotForWeapon(1u) == 1u, "wep.slot.bat");
+    Check(WeaponSyncPolicy::SlotForWeapon(7u) == 2u, "wep.slot.pistol");
+    Check(WeaponSyncPolicy::SlotForWeapon(10u) == 3u, "wep.slot.shotgun");
+    Check(WeaponSyncPolicy::SlotForWeapon(12u) == 4u, "wep.slot.smg");
+    Check(WeaponSyncPolicy::SlotForWeapon(14u) == 5u, "wep.slot.ak");
+    Check(WeaponSyncPolicy::SlotForWeapon(16u) == 6u, "wep.slot.sniper");
+    Check(WeaponSyncPolicy::SlotForWeapon(18u) == 7u, "wep.slot.rpg");
+    Check(WeaponSyncPolicy::SlotForWeapon(4u) == 8u, "wep.slot.grenade");
+    Check(WeaponSyncPolicy::SlotForWeapon(6u) == 0u, "wep.slot.invalid");
+
+    // Codec round-trip & fuzz rejection
+    char buf[48]{};
+    Check(WeaponSyncPolicy::FormatSysBody(7u, 50u, true, buf, sizeof(buf)), "wep.fmt.pistol");
+    WeaponSyncPolicy::WeaponGrantMsg parsed{};
+    Check(WeaponSyncPolicy::ParseSysBody(buf, parsed), "wep.parse.pistol");
+    Check(parsed.weaponId == 7u && parsed.ammo == 50u && parsed.notify, "wep.parse.pistol.vals");
+
+    Check(WeaponSyncPolicy::FormatSysBody(18u, 50000u, false, buf, sizeof(buf)), "wep.fmt.clamp");
+    Check(WeaponSyncPolicy::ParseSysBody(buf, parsed), "wep.parse.clamp");
+    Check(parsed.ammo == 9999u && !parsed.notify, "wep.parse.clamp.vals");
+
+    Check(WeaponSyncPolicy::ParseSysBody("WPN:7:50", parsed) && parsed.notify, "wep.parse.2arg");
+    Check(WeaponSyncPolicy::ParseSysBody("WPN:1:0:1", parsed) && parsed.ammo == 1u, "wep.parse.melee0");
+    Check(!WeaponSyncPolicy::ParseSysBody("WPN:7:0:1", parsed), "wep.reject.firearm0");
+    Check(!WeaponSyncPolicy::ParseSysBody("WPN:6:5:1", parsed), "wep.reject.wire6");
+    Check(!WeaponSyncPolicy::ParseSysBody("WPN:7:50:2", parsed), "wep.reject.badflag");
+    Check(!WeaponSyncPolicy::ParseSysBody("WPN:7:50extra", parsed), "wep.reject.trailing");
+    Check(!WeaponSyncPolicy::ParseSysBody("VDO:1:F", parsed), "wep.reject.wrongprefix");
+
+    // WeaponInventoryDiff
+    WeaponInventoryDiff diff;
+    WeaponSyncPolicy::SlotSnapshot snap[WeaponSyncPolicy::kSlotCount]{};
+    WeaponSyncPolicy::WeaponGrantMsg ev[WeaponSyncPolicy::kSlotCount]{};
+    // Invalid poll doesn't arm baseline
+    Check(diff.UpdateAndDiff(snap, false, ev) == 0u && !diff.IsBaselineReady(), "wep.diff.invalid");
+    // First valid poll arms baseline silently
+    snap[0] = {1u, 1u};
+    Check(diff.UpdateAndDiff(snap, true, ev) == 0u && diff.IsBaselineReady(), "wep.diff.baseline");
+    // Host acquires Pistol (ROMAN6) -> live notify=true
+    snap[1] = {7u, 50u};
+    size_t n = diff.UpdateAndDiff(snap, true, ev);
+    Check(n == 1u && ev[0].weaponId == 7u && ev[0].ammo == 50u && ev[0].notify, "wep.diff.acquire");
+    // Small ammo gain (+14) ignored, +15 emits notify=false
+    snap[1] = {7u, 64u};
+    Check(diff.UpdateAndDiff(snap, true, ev) == 0u, "wep.diff.smallammo");
+    snap[1] = {7u, 65u};
+    n = diff.UpdateAndDiff(snap, true, ev);
+    Check(n == 1u && ev[0].ammo == 65u && !ev[0].notify, "wep.diff.ammo15");
+    // Thrown (+1) emits immediately
+    snap[7] = {4u, 3u};
+    Check(diff.UpdateAndDiff(snap, true, ev) == 1u, "wep.diff.grenade");
+    snap[7] = {4u, 4u};
+    n = diff.UpdateAndDiff(snap, true, ev);
+    Check(n == 1u && ev[0].weaponId == 4u && ev[0].ammo == 4u && !ev[0].notify, "wep.diff.grenade+1");
+    // Host loses weapon on arrest -> 0 events, never strips Partner
+    snap[1] = {0u, 0u};
+    Check(diff.UpdateAndDiff(snap, true, ev) == 0u, "wep.diff.loss");
+
+    // Partner apply decisions
+    uint32_t targetAmmo = 0;
+    Check(WeaponSyncPolicy::DecidePartnerApply(7u, 50u, false, 0u, 0u, false, targetAmmo) ==
+          WeaponSyncPolicy::PartnerWeaponAction::GiveNewWeapon && targetAmmo == 50u, "wep.apply.new");
+    Check(WeaponSyncPolicy::DecidePartnerApply(7u, 80u, true, 7u, 50u, false, targetAmmo) ==
+          WeaponSyncPolicy::PartnerWeaponAction::UpgradeAmmoOnly && targetAmmo == 80u, "wep.apply.upgrade");
+    Check(WeaponSyncPolicy::DecidePartnerApply(7u, 40u, true, 7u, 50u, false, targetAmmo) ==
+          WeaponSyncPolicy::PartnerWeaponAction::None, "wep.apply.no_downgrade");
+    Check(WeaponSyncPolicy::DecidePartnerApply(7u, 50u, false, 9u, 30u, false, targetAmmo) ==
+          WeaponSyncPolicy::PartnerWeaponAction::None, "wep.apply.join_preserve_slot");
+    Check(WeaponSyncPolicy::DecidePartnerApply(7u, 50u, false, 9u, 30u, true, targetAmmo) ==
+          WeaponSyncPolicy::PartnerWeaponAction::GiveNewWeapon, "wep.apply.live_replace");
+}
+
+void TestPedVerticalAndBlipPolicies() {
+    using namespace gciv::policy;
+    // PedVerticalSyncPolicy
+    Check(std::fabs(PedVerticalSyncPolicy::CenterZToFeetZ(33.9f) - 32.9f) < 1e-4f, "pedz.normal");
+    Check(PedVerticalSyncPolicy::CenterZToFeetZ(-99.6f) > -100.0f, "pedz.sentinel_guard");
+    Check(PedVerticalSyncPolicy::ShouldDeferVehiclePedSpawn(true, 100u, false), "pedz.defer_veh_ped");
+    Check(!PedVerticalSyncPolicy::ShouldDeferVehiclePedSpawn(true, 100u, true), "pedz.ready_veh_ped");
+    Check(PedVerticalSyncPolicy::ShouldSnapVerticalDrift(34.9f, 33.6f, 0.2f, false, false, false), "pedz.snap_float");
+    Check(!PedVerticalSyncPolicy::ShouldSnapVerticalDrift(34.5f, 33.6f, 6.0f, false, false, false), "pedz.hill_ok");
+    Check(!PedVerticalSyncPolicy::ShouldSnapVerticalDrift(35.0f, 33.6f, 0.5f, true, false, false), "pedz.dead_small");
+    Check(PedVerticalSyncPolicy::ShouldSnapVerticalDrift(42.3f, 33.7f, 3.4f, true, false, false), "pedz.dead_roof");
+    Check(PedVerticalSyncPolicy::CanApplyVerticalSnap(0xFFFFFF00u, 0x00000300u), "pedz.wrap_cooldown");
+    Check(PedVerticalSyncPolicy::ShouldWakeSpawnPhysics(0xFFFFFF80u, false, 0x00000050u), "pedz.wrap_wake");
+
+    // BlipColourPolicy (inverse of GTA IV 0x00904FD0)
+    Check(BlipColourPolicy::HudColourToBlipColour(0) == 0, "blip.hud0");
+    Check(BlipColourPolicy::HudColourToBlipColour(4) == 1, "blip.red");
+    Check(BlipColourPolicy::HudColourToBlipColour(18) == 2, "blip.green");
+    Check(BlipColourPolicy::HudColourToBlipColour(9) == 3, "blip.blue");
+    Check(BlipColourPolicy::HudColourToBlipColour(3) == 4, "blip.white2");
+    Check(BlipColourPolicy::HudColourToBlipColour(10) == 5, "blip.yellow");
+    Check(BlipColourPolicy::HudColourToBlipColour(26) == 6, "blip.shift26");
+    Check(BlipColourPolicy::HudColourToBlipColour(30) == 10, "blip.shift30");
+    Check(BlipColourPolicy::HudColourToBlipColour(57) == 37, "blip.shift57");
+    Check(BlipColourPolicy::HudColourToBlipColour(6) == 49, "blip.hud6");
+    Check(BlipColourPolicy::HudColourToBlipColour(7) == 50, "blip.hud7");
+
+    // Mission ped priority beats closer ambient ped
+    float sMission = EntityPriorityRanker::ScorePed(40.0f, false, false, false, false, true);
+    float sAmbient = EntityPriorityRanker::ScorePed(5.0f, false, false, false, false, false);
+    Check(sMission < sAmbient, "ranker.mission_beats_ambient");
+}
+
+void TestDriverSeatArbitrationPolicy() {
+    using namespace gciv::policy;
+    // Host authoritative driver detection
+    Check(DriverSeatArbitrationPolicy::IsHostAuthoritativeDriver(637u, true, true, 637u, -1, 950u, 1000u), "drv.host_auth");
+    Check(!DriverSeatArbitrationPolicy::IsHostAuthoritativeDriver(637u, true, true, 637u, 0, 950u, 1000u), "drv.host_pass");
+    Check(!DriverSeatArbitrationPolicy::IsHostAuthoritativeDriver(637u, true, true, 638u, -1, 950u, 1000u), "drv.diff_veh");
+    Check(!DriverSeatArbitrationPolicy::IsHostAuthoritativeDriver(637u, true, false, 637u, -1, 950u, 1000u), "drv.host_foot");
+    Check(!DriverSeatArbitrationPolicy::IsHostAuthoritativeDriver(637u, false, true, 637u, -1, 950u, 1000u), "drv.no_state");
+    Check(!DriverSeatArbitrationPolicy::IsHostAuthoritativeDriver(0u, true, true, 0u, -1, 950u, 1000u), "drv.net0");
+    Check(!DriverSeatArbitrationPolicy::IsHostAuthoritativeDriver(637u, true, true, 637u, -1, 1000u, 5000u), "drv.stale");
+    Check(DriverSeatArbitrationPolicy::IsHostAuthoritativeDriver(637u, true, true, 637u, -1, 0xFFFFFF80u, 0x00000020u), "drv.wrap_fresh");
+    Check(!DriverSeatArbitrationPolicy::IsHostAuthoritativeDriver(637u, true, true, 637u, -1, 0xFFFFF000u, 0x00000100u), "drv.wrap_stale");
+
+    // EvaluatePartnerInDriverSeat
+    Check(DriverSeatArbitrationPolicy::EvaluatePartnerInDriverSeat(637u, true, true, 637u, -1, 950u, 1000u) ==
+          DriverSeatArbitrationPolicy::PartnerDriverAction::YieldToPassenger, "drv.yield");
+    Check(DriverSeatArbitrationPolicy::EvaluatePartnerInDriverSeat(637u, true, true, 637u, 0, 950u, 1000u) ==
+          DriverSeatArbitrationPolicy::PartnerDriverAction::AllowLocalDrive, "drv.allow_when_host_pass");
+    Check(DriverSeatArbitrationPolicy::EvaluatePartnerInDriverSeat(637u, true, true, 638u, -1, 950u, 1000u) ==
+          DriverSeatArbitrationPolicy::PartnerDriverAction::AllowLocalDrive, "drv.allow_diff_veh");
+
+    // Enter release & send & host accept guards
+    Check(DriverSeatArbitrationPolicy::ShouldPartnerReleaseKinematicsOnEnter(false, true, false, false, false), "drv.enter_ok");
+    Check(!DriverSeatArbitrationPolicy::ShouldPartnerReleaseKinematicsOnEnter(false, true, false, false, true), "drv.enter_host_auth");
+    Check(!DriverSeatArbitrationPolicy::ShouldPartnerReleaseKinematicsOnEnter(false, true, false, true, false), "drv.enter_rem_drv");
+    Check(!DriverSeatArbitrationPolicy::ShouldPartnerReleaseKinematicsOnEnter(false, true, true, false, false), "drv.enter_already_in");
+    Check(!DriverSeatArbitrationPolicy::ShouldPartnerReleaseKinematicsOnEnter(true, true, false, false, false), "drv.enter_is_host");
+
+    Check(DriverSeatArbitrationPolicy::ShouldPartnerSendVehicleUpdate(637u, true, false), "drv.send_ok");
+    Check(!DriverSeatArbitrationPolicy::ShouldPartnerSendVehicleUpdate(637u, true, true), "drv.send_blocked");
+    Check(!DriverSeatArbitrationPolicy::ShouldPartnerSendVehicleUpdate(637u, false, false), "drv.send_not_drv");
+    Check(DriverSeatArbitrationPolicy::ShouldPartnerSendVehicleUpdate(0u, true, true), "drv.send_unsynced_ok");
+
+    Check(!DriverSeatArbitrationPolicy::ShouldHostAcceptPartnerVehicleUpdate(true, true), "drv.host_reject");
+    Check(DriverSeatArbitrationPolicy::ShouldHostAcceptPartnerVehicleUpdate(true, false), "drv.host_accept_pass");
+    Check(DriverSeatArbitrationPolicy::ShouldHostAcceptPartnerVehicleUpdate(false, false), "drv.host_accept_pcar");
+
+    Check(!DriverSeatArbitrationPolicy::CanRemotePedEnterDriverSeat(true), "drv.rem_block_local_drv");
+    Check(DriverSeatArbitrationPolicy::CanRemotePedEnterDriverSeat(false), "drv.rem_allow");
+    Check(DriverSeatArbitrationPolicy::IsPartnerOriginatedNetId(0x80010001u), "drv.partner_origin");
+    Check(!DriverSeatArbitrationPolicy::IsPartnerOriginatedNetId(637u), "drv.host_origin");
+    Check(DriverSeatArbitrationPolicy::CooldownElapsed(0u, 100u, 400u), "drv.cd_init");
+    Check(!DriverSeatArbitrationPolicy::CooldownElapsed(1000u, 1200u, 400u), "drv.cd_wait");
+    Check(DriverSeatArbitrationPolicy::CooldownElapsed(0xFFFFFF00u, 0x00000100u, 400u), "drv.cd_wrap");
+}
+
+static void TestVehicleOverrideLifecyclePolicy() {
+    using gciv::policy::VehicleOverrideLifecyclePolicy;
+    using Action = VehicleOverrideLifecyclePolicy::ExpiryAction;
+
+    // Fresh entry always keeps driving kinematics
+    Check(VehicleOverrideLifecyclePolicy::DecideExpiry(true, false, false, false, true) == Action::KeepAndDriveKinematics,
+          "vol.fresh_host");
+    Check(VehicleOverrideLifecyclePolicy::DecideExpiry(false, false, false, false, true) == Action::KeepAndDriveKinematics,
+          "vol.fresh_partner");
+
+    // Exact Tony F10 regression (car 637): Host-origin car stale while protectLocal=true
+    // MUST release Host override only (never DeleteCar, never leave stale entry to snap back on exit)
+    Check(VehicleOverrideLifecyclePolicy::DecideExpiry(true, false, true, false, true) == Action::ReleaseHostOverrideOnly,
+          "vol.host_origin_stale_protected");
+    Check(VehicleOverrideLifecyclePolicy::DecideExpiry(true, false, true, false, false) == Action::ReleaseHostOverrideOnly,
+          "vol.host_origin_stale_unprotected");
+
+    // Partner-origin car on Host: protected -> promote/release override; unprotected -> delete
+    Check(VehicleOverrideLifecyclePolicy::DecideExpiry(true, true, true, false, true) == Action::ReleaseHostOverrideOnly,
+          "vol.partner_origin_host_stale_protected");
+    Check(VehicleOverrideLifecyclePolicy::DecideExpiry(true, true, true, false, false) == Action::DeleteAndErase,
+          "vol.partner_origin_host_stale_unprotected");
+
+    // Partner side: stale while protectLocal -> keep car alive WITHOUT stale snap-back kinematics
+    Check(VehicleOverrideLifecyclePolicy::DecideExpiry(false, false, true, false, true) == Action::KeepProtectedNoKinematics,
+          "vol.partner_stale_protected");
+    Check(VehicleOverrideLifecyclePolicy::DecideExpiry(false, false, true, true, true) == Action::KeepProtectedNoKinematics,
+          "vol.partner_stale_far_protected");
+    Check(VehicleOverrideLifecyclePolicy::DecideExpiry(false, false, false, true, true) == Action::KeepAndDriveKinematics,
+          "vol.partner_fresh_far_protected");
+    Check(VehicleOverrideLifecyclePolicy::DecideExpiry(false, false, true, false, false) == Action::DeleteAndErase,
+          "vol.partner_stale_unprotected");
+    Check(VehicleOverrideLifecyclePolicy::DecideExpiry(false, false, false, true, false) == Action::DeleteAndErase,
+          "vol.partner_far_unprotected");
+
+    // Expiry durations: Host-origin override expires fast (1500ms); nearby Partner stays 12000ms
+    Check(VehicleOverrideLifecyclePolicy::ExpiryMs(true, false, 5.0f, true) == 1500u,
+          "vol.exp_host_origin");
+    Check(VehicleOverrideLifecyclePolicy::ExpiryMs(true, true, 5.0f, false) == 12000u,
+          "vol.exp_partner_origin_near");
+    Check(VehicleOverrideLifecyclePolicy::ExpiryMs(false, false, 10.0f, false) == 12000u,
+          "vol.exp_partner_near");
+    Check(VehicleOverrideLifecyclePolicy::ExpiryMs(false, false, 50.0f, true) == 5000u,
+          "vol.exp_partner_important");
+    Check(VehicleOverrideLifecyclePolicy::ExpiryMs(false, false, 50.0f, false) == 3500u,
+          "vol.exp_partner_ambient");
+}
+
+static void TestConversationAssembly() {
+    using gciv::policy::ConversationAssembly;
+
+    // 1. Out-of-order phone call reassembly: L1 -> K1 -> L0 -> S1 -> H -> S0
+    ConversationAssembly a{};
+    Check(!a.IsComplete(), "cnv.empty_not_complete");
+    Check(a.OnLine(7u, 1u, 1u, 0, 5u | ConversationAssembly::kSplitSubKeyFlag,
+                   "RP8_LONG_AUDIO_REF_01", nullptr, 1000u),
+          "cnv.ooo_line1");
+    Check(a.needSubKey[1], "cnv.needs_split_subkey");
+    Check(a.OnSubKey(7u, 1u, "RP8_SUB_01", 1010u), "cnv.ooo_subkey1");
+    Check(!a.needSubKey[1], "cnv.split_subkey_satisfied");
+    Check(a.OnLine(7u, 0u, 0u, 2, 1u, "RP8_AA", "RP8_AA", 1020u), "cnv.ooo_line0");
+    Check(a.OnSpeaker(7u, 1u, "ROMAN", 1030u), "cnv.ooo_spk1");
+    Check(!a.IsComplete(), "cnv.not_complete_before_header");
+    Check(a.OnHeader(7u, true, true, true, 2u, 2u, 1040u), "cnv.ooo_header");
+    Check(!a.IsComplete(), "cnv.not_complete_missing_spk0");
+    Check(a.OnSpeaker(7u, 0u, "NIKO", 1050u), "cnv.ooo_spk0");
+    Check(a.IsComplete(), "cnv.ooo_complete");
+    Check(a.isPhone && a.displaySub && a.addToBrief, "cnv.header_flags");
+    Check(a.lines[1].flag == 5u && a.lines[1].listener == 0, "cnv.phone_earpiece_flag");
+    Check(std::strcmp(a.lines[1].subKey, "RP8_SUB_01") == 0, "cnv.split_subkey_value");
+
+    // 2. CNV2:K arriving BEFORE CNV2:L (reverse split order)
+    ConversationAssembly b{};
+    Check(b.OnHeader(10u, false, true, false, 1u, 1u, 2000u), "cnv.rev_hdr");
+    Check(b.OnSpeaker(10u, 0u, "NIKO", 2005u), "cnv.rev_spk");
+    Check(b.OnSubKey(10u, 0u, "SUB_FIRST", 2010u), "cnv.rev_subkey_first");
+    Check(!b.IsComplete(), "cnv.rev_needs_line");
+    Check(b.OnLine(10u, 0u, 0u, 9, 0u | ConversationAssembly::kSplitSubKeyFlag,
+                   "AUDIO_SECOND", nullptr, 2015u),
+          "cnv.rev_line_second");
+    Check(b.IsComplete(), "cnv.rev_complete");
+    Check(std::strcmp(b.lines[0].subKey, "SUB_FIRST") == 0, "cnv.rev_subkey_preserved");
+
+    // 3. Stale convId rejected; newer convId preempts cleanly; OOB speaker/line rejected
+    Check(!b.OnHeader(9u, false, true, false, 1u, 1u, 2020u), "cnv.reject_stale_convid");
+    Check(!b.OnSpeaker(10u, 9u, "OOB", 2020u), "cnv.reject_oob_speaker");
+    Check(!b.OnLine(10u, 50u, 0u, 9, 0u, "OOB", nullptr, 2020u), "cnv.reject_oob_line");
+    Check(b.OnHeader(11u, false, true, false, 1u, 1u, 2100u), "cnv.preempt_newer");
+    Check(b.convId == 11u && !b.IsComplete(), "cnv.preempt_reset_state");
+    Check(!b.IsStale(7099u), "cnv.not_stale_at_4999ms");
+    Check(b.IsStale(7100u), "cnv.stale_at_5000ms");
+
+    // 4. Early abort vs normal completion
+    Check(ConversationAssembly::ShouldAbortHostEarly(0, 4u), "cnv.abort_early_line0_of_4");
+    Check(ConversationAssembly::ShouldAbortHostEarly(2, 4u), "cnv.abort_early_line2_of_4");
+    Check(!ConversationAssembly::ShouldAbortHostEarly(3, 4u), "cnv.no_abort_on_last_line");
+    Check(!ConversationAssembly::ShouldAbortHostEarly(-1, 4u), "cnv.no_abort_when_unstarted");
+
+    // 5. ClearPrints suppression guard
+    Check(ConversationAssembly::ShouldSuppressClearPrints(true, 0u, 5000u), "cnv.clrp_block_active");
+    Check(ConversationAssembly::ShouldSuppressClearPrints(false, 4500u, 5000u), "cnv.clrp_block_grace");
+    Check(!ConversationAssembly::ShouldSuppressClearPrints(false, 4000u, 5000u), "cnv.clrp_allow_after_grace");
+    Check(!ConversationAssembly::ShouldSuppressClearPrints(false, 0u, 5000u), "cnv.clrp_allow_idle");
+}
+
+static void TestPassengerEntryPolicy() {
+    using gciv::policy::PassengerEntryPolicy;
+
+    // Teammate target selection
+    Check(PassengerEntryPolicy::IsTeammateVehicleBestEnterTarget(1.3f, -1.0f), "pe.only_team");
+    Check(PassengerEntryPolicy::IsTeammateVehicleBestEnterTarget(2.0f, 5.0f), "pe.team_closer");
+    Check(PassengerEntryPolicy::IsTeammateVehicleBestEnterTarget(2.5f, 2.0f), "pe.within_tie_margin");
+    Check(!PassengerEntryPolicy::IsTeammateVehicleBestEnterTarget(4.5f, 1.2f), "pe.other_closer");
+    Check(!PassengerEntryPolicy::IsTeammateVehicleBestEnterTarget(7.0f, -1.0f), "pe.out_of_range");
+    Check(!PassengerEntryPolicy::IsTeammateVehicleBestEnterTarget(std::numeric_limits<float>::quiet_NaN(), 2.0f), "pe.nan");
+
+    // Redirect gating
+    Check(PassengerEntryPolicy::ShouldRedirectEnterToPassenger(true, false, true, false, true, true, true), "pe.redir_ok");
+    Check(!PassengerEntryPolicy::ShouldRedirectEnterToPassenger(false, false, true, false, true, true, true), "pe.redir_disc");
+    Check(!PassengerEntryPolicy::ShouldRedirectEnterToPassenger(true, true, true, false, true, true, true), "pe.redir_inveh");
+    Check(!PassengerEntryPolicy::ShouldRedirectEnterToPassenger(true, false, false, false, true, true, true), "pe.redir_noctrl");
+    Check(!PassengerEntryPolicy::ShouldRedirectEnterToPassenger(true, false, true, true, true, true, true), "pe.redir_menu");
+    Check(!PassengerEntryPolicy::ShouldRedirectEnterToPassenger(true, false, true, false, false, true, true), "pe.redir_nopress");
+    Check(!PassengerEntryPolicy::ShouldRedirectEnterToPassenger(true, false, true, false, true, false, true), "pe.redir_notbest");
+    Check(!PassengerEntryPolicy::ShouldRedirectEnterToPassenger(true, false, true, false, true, true, false), "pe.redir_full");
+
+    // Double-tap / moving snap
+    Check(!PassengerEntryPolicy::ShouldWarpIntoPassengerSeat(false, 0u, 1000u, 0.0f), "pe.first_tap_walk");
+    Check(PassengerEntryPolicy::ShouldWarpIntoPassengerSeat(true, 1000u, 2000u, 0.0f), "pe.double_tap_warp");
+    Check(!PassengerEntryPolicy::ShouldWarpIntoPassengerSeat(true, 1000u, 3600u, 0.0f), "pe.late_tap_walk");
+    Check(!PassengerEntryPolicy::ShouldWarpIntoPassengerSeat(false, 1000u, 1500u, 0.0f), "pe.diff_veh_walk");
+    Check(PassengerEntryPolicy::ShouldWarpIntoPassengerSeat(false, 0u, 1000u, 5.0f), "pe.moving_warp");
+    Check(PassengerEntryPolicy::ShouldWarpIntoPassengerSeat(true, 0xFFFFF800u, 0x00000100u, 0.0f), "pe.wrap_warp");
+
+    // Synced ped seat reservation freshness + ambient vacate
+    Check(PassengerEntryPolicy::IsSyncedPedReservingSeat(true, false, 737u, 0, 737u, 0u, 1000u, 2000u, true, false), "pe.res_mission");
+    Check(!PassengerEntryPolicy::IsSyncedPedReservingSeat(true, true, 737u, 0, 737u, 0u, 1000u, 2000u, true, true), "pe.res_dead");
+    Check(!PassengerEntryPolicy::IsSyncedPedReservingSeat(true, false, 737u, 0, 737u, 0u, 1000u, 5000u, true, true), "pe.res_stale");
+    Check(!PassengerEntryPolicy::IsSyncedPedReservingSeat(true, false, 737u, 0, 737u, 0u, 1000u, 2000u, false, false), "pe.res_ambient_vacated");
+    Check(PassengerEntryPolicy::IsSyncedPedReservingSeat(true, false, 737u, 0, 737u, 0u, 1000u, 2000u, false, true), "pe.res_ambient_inveh");
+
+    // Safe seat preference
+    Check(PassengerEntryPolicy::ChooseSafePassengerSeat(1u, 0x1u, true, false) == 0, "pe.2door_mission");
+    Check(PassengerEntryPolicy::ChooseSafePassengerSeat(3u, 0x7u, true, false) == 2, "pe.4door_mission_rr");
+    Check(PassengerEntryPolicy::ChooseSafePassengerSeat(3u, 0x3u, true, false) == 1, "pe.4door_mission_rl");
+    Check(PassengerEntryPolicy::ChooseSafePassengerSeat(3u, 0x1u, true, false) == 0, "pe.4door_mission_fr_fallback");
+    Check(PassengerEntryPolicy::ChooseSafePassengerSeat(3u, 0x7u, false, false) == 0, "pe.freeroam_fr");
+    Check(PassengerEntryPolicy::ChooseSafePassengerSeat(3u, 0x7u, false, true) == 2, "pe.freeroam_front_res_rr");
+    Check(PassengerEntryPolicy::ChooseSafePassengerSeat(3u, 0x7u, true, false, 1) == 1, "pe.requested_seat");
+    Check(PassengerEntryPolicy::ChooseSafePassengerSeat(0u, 0x0u, false, false) == -1, "pe.no_seats");
+}
+
+static void TestVehiclePedSeatPolicy() {
+    using gciv::policy::VehiclePedSeatPolicy;
+    using Act = VehiclePedSeatPolicy::PartnerVehiclePedAction;
+
+    // Seat keys
+    Check(VehiclePedSeatPolicy::MakeSeatKey(0u, -1) == 0ull, "vps.key_zero_veh");
+    Check(VehiclePedSeatPolicy::MakeSeatKey(7021u, -2) == 0ull, "vps.key_onfoot");
+    Check(VehiclePedSeatPolicy::MakeSeatKey(7021u, 8) == 0ull, "vps.key_oob");
+    uint64_t kDrv = VehiclePedSeatPolicy::MakeSeatKey(7021u, -1);
+    uint64_t kP0  = VehiclePedSeatPolicy::MakeSeatKey(7021u, 0);
+    uint64_t kOth = VehiclePedSeatPolicy::MakeSeatKey(7022u, -1);
+    Check(kDrv != 0ull && kP0 != 0ull && kDrv != kP0 && kDrv != kOth, "vps.key_distinct");
+
+    // Host ambient driver netId reuse across 70-95m churn
+    Check(VehiclePedSeatPolicy::ShouldHostReuseSeatNetId(false, 7021u, -1, 7297u, false), "vps.host_reuse_ambient");
+    Check(!VehiclePedSeatPolicy::ShouldHostReuseSeatNetId(false, 7021u, -1, 7297u, true), "vps.host_no_steal_alive");
+    Check(!VehiclePedSeatPolicy::ShouldHostReuseSeatNetId(true, 7021u, -1, 7297u, false), "vps.host_no_reuse_mission");
+    Check(!VehiclePedSeatPolicy::ShouldHostReuseSeatNetId(false, 7021u, -2, 7297u, false), "vps.host_no_reuse_onfoot");
+    Check(!VehiclePedSeatPolicy::ShouldHostReuseSeatNetId(false, 0u, -1, 7297u, false), "vps.host_no_reuse_zero_veh");
+
+    // Partner seat winner deduplication
+    Check(VehiclePedSeatPolicy::ShouldCandidateReplaceSeatWinner(2000u, false, 10u, 1500u, true, 99u), "vps.win_newer");
+    Check(!VehiclePedSeatPolicy::ShouldCandidateReplaceSeatWinner(1500u, true, 99u, 2000u, false, 10u), "vps.win_older_loses");
+    Check(VehiclePedSeatPolicy::ShouldCandidateReplaceSeatWinner(0x00000050u, false, 10u, 0xFFFFFFF0u, false, 99u), "vps.win_wrap");
+    Check(VehiclePedSeatPolicy::ShouldCandidateReplaceSeatWinner(2000u, true, 10u, 2000u, false, 99u), "vps.win_high_prio_tie");
+    Check(VehiclePedSeatPolicy::ShouldCandidateReplaceSeatWinner(2000u, false, 50u, 2000u, false, 49u), "vps.win_higher_netid_tie");
+
+    // Partner Pass 3 vehicle ped verification
+    Check(VehiclePedSeatPolicy::DecidePartnerVehiclePedAction(false, false, false, false) == Act::NotVehiclePed, "vps.act_onfoot");
+    Check(VehiclePedSeatPolicy::DecidePartnerVehiclePedAction(true, false, false, false) == Act::DeleteAndDefer, "vps.act_missing_car");
+    Check(VehiclePedSeatPolicy::DecidePartnerVehiclePedAction(true, true, false, true) == Act::DeleteAndDefer, "vps.act_human_blocked");
+    Check(VehiclePedSeatPolicy::DecidePartnerVehiclePedAction(true, true, false, false) == Act::AttemptWarp, "vps.act_attempt_warp");
+    Check(VehiclePedSeatPolicy::DecidePartnerVehiclePedAction(true, true, true, false) == Act::KeepInVehicle, "vps.act_keep_in_car");
+
+    // Aligned Partner ped expiry (ambient vehicle ped < 3500ms car expiry!)
+    Check(VehiclePedSeatPolicy::PartnerPedExpiryMs(false, false, true, true, 5.0f, 20u) == 1500u, "vps.exp_unspawned");
+    Check(VehiclePedSeatPolicy::PartnerPedExpiryMs(true, true, false, false, 5.0f, 52u) == 1500u, "vps.exp_dead_pressure");
+    Check(VehiclePedSeatPolicy::PartnerPedExpiryMs(true, true, false, false, 5.0f, 20u) == 7000u, "vps.exp_dead_normal");
+    Check(VehiclePedSeatPolicy::PartnerPedExpiryMs(true, false, false, true, 5.0f, 20u) == 2500u, "vps.exp_ambient_veh");
+    Check(VehiclePedSeatPolicy::PartnerPedExpiryMs(true, false, true, true, 5.0f, 20u) == 12000u, "vps.exp_mission_near");
+    Check(VehiclePedSeatPolicy::PartnerPedExpiryMs(true, false, true, true, 40.0f, 20u) == 6000u, "vps.exp_mission_far");
+    Check(VehiclePedSeatPolicy::PartnerPedExpiryMs(true, false, false, false, 10.0f, 20u) == 4500u, "vps.exp_ambient_foot_near");
+    Check(VehiclePedSeatPolicy::PartnerPedExpiryMs(true, false, false, false, 40.0f, 20u) == 3500u, "vps.exp_ambient_foot_far");
+}
+
+static void TestAimShootAnimPolicy() {
+    using ASP = gciv::policy::AimShootAnimPolicy;
+
+    // Weapon classification
+    Check(ASP::IsRangedFirearm(7u) && ASP::IsRangedFirearm(10u) && ASP::IsRangedFirearm(13u) &&
+          ASP::IsRangedFirearm(14u) && ASP::IsRangedFirearm(16u) && ASP::IsRangedFirearm(18u), "asp.ranged_valid");
+    Check(!ASP::IsRangedFirearm(0u) && !ASP::IsRangedFirearm(3u) && !ASP::IsRangedFirearm(4u) &&
+          !ASP::IsRangedFirearm(6u) && !ASP::IsRangedFirearm(19u) && !ASP::IsRangedFirearm(46u), "asp.ranged_reject");
+    Check(ASP::IsDriveByWeapon(7u) && ASP::IsDriveByWeapon(9u) && ASP::IsDriveByWeapon(12u) &&
+          ASP::IsDriveByWeapon(13u) && ASP::IsDriveByWeapon(26u) && ASP::IsDriveByWeapon(27u), "asp.driveby_valid");
+    Check(!ASP::IsDriveByWeapon(14u) && !ASP::IsDriveByWeapon(16u) && !ASP::IsDriveByWeapon(18u) &&
+          !ASP::IsDriveByWeapon(3u), "asp.driveby_reject");
+
+    // Shot latch + wraparound
+    Check(!ASP::IsShotLatched(0u, 1000u), "asp.latch_zero");
+    Check(ASP::IsShotLatched(1000u, 1200u), "asp.latch_active");
+    Check(!ASP::IsShotLatched(1000u, 1320u), "asp.latch_expired");
+    Check(ASP::IsShotLatched(0xFFFFFF80u, 0x00000040u), "asp.latch_wrap");
+
+    // DesiredMode
+    Check(ASP::DesiredMode(false, true, false, 7u) == ASP::Mode::Aim, "asp.mode_aim");
+    Check(ASP::DesiredMode(false, true, true, 7u) == ASP::Mode::Shoot, "asp.mode_shoot");
+    Check(ASP::DesiredMode(false, true, true, 3u) == ASP::Mode::Idle, "asp.mode_melee_idle");
+    Check(ASP::DesiredMode(true, true, false, 13u) == ASP::Mode::DriveByAim, "asp.mode_db_aim");
+    Check(ASP::DesiredMode(true, true, true, 13u) == ASP::Mode::DriveByShoot, "asp.mode_db_shoot");
+    Check(ASP::DesiredMode(true, true, true, 14u) == ASP::Mode::Idle, "asp.mode_db_rifle_idle");
+
+    // Direction shift detection
+    Check(!ASP::AimDirectionShifted(0, 0, 0, 0, 20, 0, 2, 20, 0), "asp.dir_small");
+    Check(ASP::AimDirectionShifted(0, 0, 0, 0, 20, 0, 10, 20, 0), "asp.dir_large");
+    Check(ASP::AimDirectionShifted(0, 0, 0, 0, 0.1f, 0, 0, 20, 0), "asp.dir_degen");
+
+    // Decide transitions & throttling (no task-spam restarts!)
+    Check(ASP::Decide(ASP::Mode::Idle, ASP::Mode::Aim, true, 0u, 1000u, false) == ASP::Action::IssueAim, "asp.dec_idle_aim");
+    Check(ASP::Decide(ASP::Mode::Aim, ASP::Mode::Aim, false, 1000u, 1100u, false) == ASP::Action::Keep, "asp.dec_aim_keep");
+    Check(ASP::Decide(ASP::Mode::Aim, ASP::Mode::Aim, false, 1000u, 1200u, true) == ASP::Action::Keep, "asp.dec_aim_turn_throttle");
+    Check(ASP::Decide(ASP::Mode::Aim, ASP::Mode::Aim, false, 1000u, 1500u, true) == ASP::Action::IssueAim, "asp.dec_aim_turn_fire");
+    Check(ASP::Decide(ASP::Mode::Aim, ASP::Mode::Aim, false, 1000u, 2750u, false) == ASP::Action::IssueAim, "asp.dec_aim_refresh");
+    Check(ASP::Decide(ASP::Mode::Aim, ASP::Mode::Aim, true, 1000u, 1100u, false) == ASP::Action::IssueAim, "asp.dec_aim_finished");
+    Check(ASP::Decide(ASP::Mode::Aim, ASP::Mode::Shoot, false, 1000u, 1050u, false) == ASP::Action::IssueShoot, "asp.dec_aim_to_shoot");
+    Check(ASP::Decide(ASP::Mode::Shoot, ASP::Mode::Idle, false, 1050u, 1200u, false) == ASP::Action::ClearToIdle, "asp.dec_shoot_to_idle");
+    Check(ASP::Decide(ASP::Mode::Idle, ASP::Mode::Idle, true, 0u, 1200u, false) == ASP::Action::Keep, "asp.dec_idle_keep");
+    Check(ASP::Decide(ASP::Mode::DriveByShoot, ASP::Mode::DriveByShoot, false, 1000u, 1850u, false) == ASP::Action::IssueDriveByShoot, "asp.dec_db_refresh");
+    Check(ASP::Decide(ASP::Mode::DriveByAim, ASP::Mode::Idle, false, 1000u, 1200u, false) == ASP::Action::ClearToIdle, "asp.dec_db_clear");
+
+    // Critical GTAIV.exe 1.2.0.59 invariants
+    Check(ASP::kShootModeFullAuto == 5u, "asp.shoot_mode_5");
+    Check(ASP::kDriveByFireRateAim >= 1u && ASP::kDriveByFireRateShot == 100u, "asp.db_rate_nonzero");
+
+    // SanitizeAimPoint
+    float ax = 0.0f, ay = 0.0f, az = 0.0f;
+    Check(!ASP::SanitizeAimPoint(100.0f, 200.0f, 15.0f, 0.0f, ax, ay, az), "asp.san_zero");
+    CheckNear(ax, 100.0f, "asp.san_proj_x", 0.05f);
+    CheckNear(ay, 225.0f, "asp.san_proj_y", 0.05f);
+    CheckNear(az, 15.45f, "asp.san_proj_z", 0.05f);
+    ax = 130.0f; ay = 240.0f; az = 18.0f;
+    Check(ASP::SanitizeAimPoint(100.0f, 200.0f, 15.0f, 0.0f, ax, ay, az), "asp.san_valid_keep");
+}
+
+static void TestRemoteRosterPolicy() {
+    using RRP = gciv::policy::RemoteRosterPolicy;
+    using Act = RRP::StaleAction;
+
+    // Authoritative host resolution
+    Check(RRP::ResolveIsHost(3u, 3u, false), "rrp.auth_overrides_false");
+    Check(!RRP::ResolveIsHost(4u, 3u, true), "rrp.auth_overrides_true");
+    Check(RRP::ResolveIsHost(3u, 0u, true), "rrp.fallback_current_true");
+    Check(!RRP::ResolveIsHost(3u, 0u, false), "rrp.fallback_current_false");
+    Check(!RRP::ResolveIsHost(0u, 0u, true), "rrp.zero_id_false");
+
+    // Stale action: exact Tony VLAD3 29,964ms fade regression — Host is NEVER evicted!
+    Check(RRP::DecideStaleAction(false, true, true, 1000u, 30964u) == Act::DespawnVisualsOnly, "rrp.host_30s_no_evict");
+    Check(RRP::DecideStaleAction(false, true, true, 1000u, 121000u) == Act::DespawnVisualsOnly, "rrp.host_120s_no_evict");
+    Check(RRP::DecideStaleAction(false, true, true, 1000u, 25000u) == Act::Keep, "rrp.host_24s_keep");
+    // Non-host ghost eviction (>60s)
+    Check(RRP::DecideStaleAction(false, true, false, 1000u, 25999u) == Act::Keep, "rrp.peer_24999_keep");
+    Check(RRP::DecideStaleAction(false, true, false, 1000u, 26001u) == Act::DespawnVisualsOnly, "rrp.peer_25001_despawn");
+    Check(RRP::DecideStaleAction(false, true, false, 1000u, 60999u) == Act::DespawnVisualsOnly, "rrp.peer_59999_despawn");
+    Check(RRP::DecideStaleAction(false, true, false, 1000u, 61001u) == Act::EvictEntry, "rrp.peer_60001_evict");
+    // Cutscene or !hasState always Keep
+    Check(RRP::DecideStaleAction(true, true, false, 1000u, 999999u) == Act::Keep, "rrp.cutscene_keep");
+    Check(RRP::DecideStaleAction(false, false, false, 1000u, 999999u) == Act::Keep, "rrp.nostate_keep");
+    // 32-bit wraparound
+    Check(RRP::DecideStaleAction(false, true, true, 0xFFFFFF00u, 0x00000100u) == Act::Keep, "rrp.wrap_keep");
+    Check(RRP::DecideStaleAction(false, true, true, 0xFFFFFF00u, 0x00007000u) == Act::DespawnVisualsOnly, "rrp.wrap_despawn");
+
+    // SelectHostPlayerId
+    Check(RRP::SelectHostPlayerId(3u, true, 0u, false, 3u) == 3u, "rrp.select_auth_even_unflagged");
+    Check(RRP::SelectHostPlayerId(3u, true, 3u, true, 4u) == 0u, "rrp.select_local_is_host");
+    Check(RRP::SelectHostPlayerId(0u, false, 3u, false, 3u) == 3u, "rrp.select_flagged_fallback");
+    Check(RRP::SelectHostPlayerId(0u, false, 0u, false, 3u) == 3u, "rrp.select_sole_remote_fallback");
+    Check(RRP::SelectHostPlayerId(3u, false, 0u, false, 4u) == 0u, "rrp.select_auth_missing_no_wrong_peer");
+}
+
 } // namespace
 
 int main() {
@@ -816,6 +1340,17 @@ int main() {
     TestVehicleDoorOpenPolicy();
     TestVehicleWindowPolicy();
     TestWeaponPolicy();
+    TestWeaponSyncPolicy();
+    TestPedVerticalAndBlipPolicies();
+    TestDriverSeatArbitrationPolicy();
+    TestVehicleOverrideLifecyclePolicy();
+    TestConversationAssembly();
+    TestPassengerEntryPolicy();
+    TestVehiclePedSeatPolicy();
+    TestAimShootAnimPolicy();
+    TestRemoteRosterPolicy();
+    TestWardrobeCodec();
+    TestVehicleWheelDrivePolicy();
     TestScriptObjectSyncPolicy();
     TestVehicleVisualPolicy();
     TestRemoteAnimPolicy();

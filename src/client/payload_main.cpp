@@ -73,6 +73,7 @@ public:
         });
 
         initialized_ = true;
+        world_.LoadReloadRideHandoff(cfg_);
 
         keepaliveStop_.store(false);
         keepaliveThread_ = CreateThread(nullptr, 0, &GrandCoopIVPayload::KeepaliveThreadProc, this, 0, nullptr);
@@ -143,7 +144,7 @@ public:
 
         // Tick subsystems (skip HUD menu hotkeys/drawing while GTA pause menu is open)
         IVHooks::Instance().SetTickPhase("studio.Tick");
-        studio_.Tick(nowMs, isConn, net_.IsHost(), world_.IsCutsceneActive());
+        studio_.Tick(nowMs, isConn, net_.IsHost(), world_.IsCutsceneActive(), &net_);
         IVHooks::Instance().SetTickPhase("world.Tick");
         world_.Tick(nowMs, dt, net_, studio_, cfg_);
         IVHooks::Instance().SetTickPhase("ride.Tick");
@@ -172,6 +173,12 @@ public:
         ScriptEnvSync::Instance().Uninstall();
         TickCrashGuard::Instance().Unregister();
 
+        // Preserve local player's current vehicle across hot-reload BEFORE disconnecting/cleaning up
+        const bool wasHost = net_.IsHost();
+        if (!IVHooks::Instance().IsLoadscreenShown()) {
+            world_.SaveReloadRideHandoff(hotReloadTriggered_, wasHost);
+        }
+
         // Send Disconnect packet & close UDP socket cleanly
         net_.Shutdown();
 
@@ -179,15 +186,19 @@ public:
         if (!IVHooks::Instance().IsLoadscreenShown()) {
             iv::Ped localPed = iv::GetLocalPlayerPed();
             if (iv::DoesCharExist(localPed)) {
-                world_.ResetAll();
+                world_.ResetAll(hotReloadTriggered_);
                 ride_.Reset();
                 studio_.OnDisconnected();
                 hud_.Shutdown();
-                iv::SetCarDensityMultiplier(1.0f);
-                iv::SetRandomCarDensityMultiplier(1.0f);
-                iv::SetParkedCarDensityMultiplier(1.0f);
-                iv::SetPedDensityMultiplier(1.0f);
-                iv::SetScenarioPedDensityMultiplier(1.0f, 1.0f);
+                // Keep Clean World density suppressed across a Partner hot-reload so GTA IV
+                // doesn't spawn an ambient traffic/ped wave during the 1s reconnect window.
+                if (!hotReloadTriggered_ || !cfg_.cleanWorld || wasHost) {
+                    iv::SetCarDensityMultiplier(1.0f);
+                    iv::SetRandomCarDensityMultiplier(1.0f);
+                    iv::SetParkedCarDensityMultiplier(1.0f);
+                    iv::SetPedDensityMultiplier(1.0f);
+                    iv::SetScenarioPedDensityMultiplier(1.0f, 1.0f);
+                }
                 if (!iv::IsScreenFadedIn()) {
                     iv::DoScreenFadeIn(250);
                     iv::SetPlayerControl(iv::GetPlayerId(), true);
@@ -229,6 +240,7 @@ private:
                 std::memcpy(srv, w.serverName, 48);
                 std::string role = (w.isHost != 0 || w.playerId == w.hostPlayerId) ? "Mission Host" : "Co-op Partner";
                 hud_.PushToast(std::string("Connected to ") + (srv[0] ? srv : "Grand Coop IV") + " as " + role);
+                world_.OnWelcome(w.hostPlayerId, w.playerId);
                 studio_.OnConnected(net_);
                 break;
             }
@@ -237,8 +249,12 @@ private:
                 PlayerJoinPayload p{};
                 std::memcpy(&p, data, sizeof(p));
                 world_.OnPlayerJoin(p, localId);
-                if (net_.IsHost() && p.playerId != localId) {
-                    ScriptEnvSync::Instance().ReplayToPartners(net_, p.playerId);
+                if (p.playerId != localId) {
+                    studio_.OnPeerJoined(net_.IsHost());
+                    if (net_.IsHost()) {
+                        ScriptEnvSync::Instance().ReplayToPartners(net_, p.playerId);
+                        world_.ReplayWeaponsToPartner(net_, p.playerId);
+                    }
                 }
                 break;
             }
@@ -256,7 +272,7 @@ private:
                 std::memcpy(&r, data, sizeof(r));
                 char hname[33] = {};
                 std::memcpy(hname, r.hostUsername, 32);
-                world_.OnRoleUpdate(r.hostPlayerId);
+                world_.OnRoleUpdate(r.hostPlayerId, localId);
                 studio_.OnRoleChanged(r.hostPlayerId == localId);
                 if (r.hostPlayerId == localId) {
                     hud_.PushToast("You are now the Mission Host!");
@@ -269,7 +285,7 @@ private:
                 if (len < sizeof(PlayerStatePayload)) break;
                 PlayerStatePayload ps{};
                 std::memcpy(&ps, data, sizeof(ps));
-                world_.OnPlayerState(ps, localId, nowMs);
+                world_.OnPlayerState(ps, localId, nowMs, net_.GetHostPlayerId());
                 break;
             }
             case MsgType::WorldState: {
@@ -311,6 +327,11 @@ private:
                 if (len < sizeof(CoopCmdPayload)) break;
                 CoopCmdPayload cmd{};
                 std::memcpy(&cmd, data, sizeof(cmd));
+                if (!isHost && cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
+                    std::strncmp(cmd.text, "@SYS:HWRD:", 10) == 0) {
+                    studio_.ApplyHostWardrobeHex(cmd.text + 10);
+                    break;
+                }
                 ride_.OnCoopCmd(cmd, hdr.senderId, net_, world_, nowMs);
                 break;
             }

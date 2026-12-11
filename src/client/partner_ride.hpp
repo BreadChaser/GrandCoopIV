@@ -22,6 +22,11 @@ public:
     void SetToastCallback(ToastFn fn) { toastFn_ = std::move(fn); }
 
     void Reset() {
+        for (const auto& req : pendingWingmanSpawns_) {
+            if (req.modelHash != 0) {
+                iv::MarkModelAsNoLongerNeeded(req.modelHash);
+            }
+        }
         pendingWingmanSpawns_.clear();
         pendingSeat_.active = false;
         lastFullVehHintMs_  = 0;
@@ -69,13 +74,14 @@ public:
                     Notify("Already riding with Mission Host!");
                     return;
                 }
-                int freeSeat = FindFreePassengerSeat(hostVeh);
+                int freeSeat = world.FindSafePassengerSeat(hostVeh, host->state.vehNetId);
                 if (freeSeat >= 0) {
                     iv::LockCarDoors(hostVeh, 1);
                     if (iv::IsCharInAnyCar(me)) {
                         float hx = 0, hy = 0, hz = 0;
                         iv::GetCarCoordinates(hostVeh, &hx, &hy, &hz);
-                        iv::WarpCharFromCarToCoord(me, hx + 2.0f, hy, hz + 0.5f);
+                        iv::WarpCharFromCarToCoord(me, hx + 2.0f, hy,
+                            policy::PedVerticalSyncPolicy::CenterZToFeetZ(hz + 0.3f));
                     }
                     iv::WarpCharIntoCarAsPassenger(me, hostVeh, static_cast<uint32_t>(freeSeat));
                     if (iv::IsCharInCar(me, hostVeh)) {
@@ -111,22 +117,17 @@ public:
         int bestSeat = -1;
         float bestDist = 11.0f;
 
-        // 1. Prefer teammate/Host vehicle if within 14m and has an open passenger seat
+        // 1. Prefer any teammate-driven vehicle (Host or Partner) within 14m with an open passenger seat
         if (net.IsConnected()) {
-            const RemotePlayer* host = world.GetHostRemotePlayer();
-            if (!net.IsHost() && host && host->hasState &&
-                (host->state.flags & PF_IN_VEHICLE) != 0 && host->state.vehNetId != 0) {
-                iv::Vehicle hv = world.GetLocalVehicleByNetId(host->state.vehNetId, false);
-                if (iv::DoesVehicleExist(hv) && !iv::IsCarDead(hv)) {
-                    float vx = 0, vy = 0, vz = 0;
-                    iv::GetCarCoordinates(hv, &vx, &vy, &vz);
-                    float d = Math::Dist3D(lx, ly, lz, vx, vy, vz);
-                    int s = FindFreePassengerSeat(hv);
-                    if (d <= 14.0f && s >= 0) {
-                        bestVeh  = hv;
-                        bestSeat = s;
-                        bestDist = d;
-                    }
+            iv::Vehicle tv = 0;
+            uint32_t tNet = 0;
+            float tDist = 0.0f;
+            if (world.FindNearestTeammateDrivenVehicle(lx, ly, lz, 14.0f, net.IsHost(), tv, tNet, tDist)) {
+                int s = world.FindSafePassengerSeat(tv, tNet);
+                if (s >= 0) {
+                    bestVeh  = tv;
+                    bestSeat = s;
+                    bestDist = tDist;
                 }
             }
         }
@@ -141,7 +142,7 @@ public:
                 iv::GetCarCoordinates(v, &vx, &vy, &vz);
                 float d = Math::Dist3D(lx, ly, lz, vx, vy, vz);
                 if (d < bestDist) {
-                    int s = FindFreePassengerSeat(v);
+                    int s = world.FindSafePassengerSeat(v, world.GetNetIdForLocalVehicle(v, net.IsHost()));
                     if (s >= 0) {
                         bestVeh  = v;
                         bestSeat = s;
@@ -156,20 +157,51 @@ public:
             return;
         }
 
-        iv::LockCarDoors(bestVeh, 1);
-        float speed = 0.0f;
-        iv::GetCarSpeed(bestVeh, &speed);
-        bool doubleTap = (lastPassEnterVeh_ == bestVeh && (nowMs - lastPassEnterMs_) < 2500u);
-        lastPassEnterVeh_ = bestVeh;
-        lastPassEnterMs_  = nowMs;
+        StartPassengerEntry(me, bestVeh, bestSeat, nowMs, false);
+    }
 
-        if (doubleTap || speed > 3.5f) {
-            iv::WarpCharIntoCarAsPassenger(me, bestVeh, static_cast<uint32_t>(bestSeat));
-            Notify("Seated in passenger seat.");
-        } else {
-            iv::ClearCharTasks(me);
-            iv::TaskEnterCarAsPassenger(me, bestVeh, 10000u, static_cast<uint32_t>(bestSeat));
-            Notify("Entering passenger seat... (tap G again to snap in)");
+    // Intercept normal Enter Vehicle (F / Enter / Controller Y) when beside a teammate-driven car
+    // so players smoothly enter a free passenger seat instead of hitting GTA IV's jack-abort block.
+    void TryEnterTeammateVehicleAsPassenger(NetClient& net, WorldSync& world, uint32_t nowMs) {
+        if (!net.IsConnected()) return;
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me) || iv::IsCharDead(me) || iv::IsCharInAnyCar(me)) return;
+        if (!iv::IsPlayerControlOn(iv::GetPlayerId())) return;
+
+        float lx = 0, ly = 0, lz = 0;
+        iv::GetCharCoordinates(me, &lx, &ly, &lz);
+
+        iv::Vehicle teamVeh = 0;
+        uint32_t teamNetId = 0;
+        float teamDist = 0.0f;
+        if (!world.FindNearestTeammateDrivenVehicle(
+                lx, ly, lz, policy::PassengerEntryPolicy::kAutoPassengerMaxDistM,
+                net.IsHost(), teamVeh, teamNetId, teamDist)) {
+            return;
+        }
+
+        float closestOtherDist = -1.0f;
+        std::vector<iv::Vehicle> vehs;
+        iv::GetAllVehicleHandles(vehs);
+        for (iv::Vehicle v : vehs) {
+            if (v == teamVeh || !iv::DoesVehicleExist(v) || iv::IsCarDead(v)) continue;
+            float vx = 0, vy = 0, vz = 0;
+            iv::GetCarCoordinates(v, &vx, &vy, &vz);
+            float d = Math::Dist3D(lx, ly, lz, vx, vy, vz);
+            if (closestOtherDist < 0.0f || d < closestOtherDist) closestOtherDist = d;
+        }
+
+        const bool bestTarget = policy::PassengerEntryPolicy::IsTeammateVehicleBestEnterTarget(
+            teamDist, closestOtherDist);
+        if (!bestTarget) return;
+
+        int seat = world.FindSafePassengerSeat(teamVeh, teamNetId);
+        if (policy::PassengerEntryPolicy::ShouldRedirectEnterToPassenger(
+                true, false, true, false, true, bestTarget, seat >= 0)) {
+            StartPassengerEntry(me, teamVeh, seat, nowMs, true);
+        } else if (seat < 0 && !net.IsHost() && (nowMs - lastFullVehHintMs_) >= 5000u) {
+            lastFullVehHintMs_ = nowMs;
+            Notify("Host's vehicle is full - press F8 for a synced Wingman ride");
         }
     }
 
@@ -202,7 +234,7 @@ public:
             vehNet = target->state.vehNetId;
             iv::Vehicle v = world.GetLocalVehicleByNetId(vehNet, net.IsHost());
             if (iv::DoesVehicleExist(v)) {
-                int s = FindFreePassengerSeat(v);
+                int s = world.FindSafePassengerSeat(v, vehNet);
                 if (s >= 0) freeSeat = static_cast<int8_t>(s);
             }
         }
@@ -329,7 +361,7 @@ public:
             if (iv::DoesVehicleExist(v)) {
                 cmd.flag  = 1;
                 cmd.netId = world.GetNetIdForLocalVehicle(v, net.IsHost());
-                int s = FindFreePassengerSeat(v);
+                int s = world.FindSafePassengerSeat(v, cmd.netId);
                 if (s >= 0) cmd.seatIndex = static_cast<int8_t>(s);
             }
         }
@@ -549,11 +581,11 @@ private:
 
         for (auto it = pendingWingmanSpawns_.begin(); it != pendingWingmanSpawns_.end();) {
             if (nowMs - it->startMs > 5000) {
+                iv::MarkModelAsNoLongerNeeded(it->modelHash);
                 it = pendingWingmanSpawns_.erase(it);
                 continue;
             }
             if (!iv::HasModelLoaded(it->modelHash)) {
-                iv::RequestModel(it->modelHash);
                 ++it;
                 continue;
             }
@@ -631,10 +663,11 @@ private:
             if (d > 80.0f && !pendingSeat_.warpedNear) {
                 pendingSeat_.warpedNear = true;
                 iv::RequestCollisionAtPosn(pendingSeat_.x, pendingSeat_.y, pendingSeat_.z);
+                const float feetZ = policy::PedVerticalSyncPolicy::CenterZToFeetZ(pendingSeat_.z + 0.3f);
                 if (iv::IsCharInAnyCar(me)) {
-                    iv::WarpCharFromCarToCoord(me, pendingSeat_.x + 2.5f, pendingSeat_.y, pendingSeat_.z + 0.5f);
+                    iv::WarpCharFromCarToCoord(me, pendingSeat_.x + 2.5f, pendingSeat_.y, feetZ);
                 } else {
-                    iv::SetCharCoordinates(me, pendingSeat_.x + 2.5f, pendingSeat_.y, pendingSeat_.z + 0.5f);
+                    iv::SetCharCoordinates(me, pendingSeat_.x + 2.5f, pendingSeat_.y, feetZ);
                 }
                 pendingSeat_.lastColReqMs = nowMs;
             } else if (pendingSeat_.lastColReqMs == 0 || (nowMs - pendingSeat_.lastColReqMs >= 1000)) {
@@ -650,7 +683,8 @@ private:
             iv::Vehicle cur = 0;
             iv::StoreCarCharIsInNoSave(me, &cur);
             if (cur != v) {
-                iv::WarpCharFromCarToCoord(me, pendingSeat_.x + 2.0f, pendingSeat_.y, pendingSeat_.z + 0.5f);
+                iv::WarpCharFromCarToCoord(me, pendingSeat_.x + 2.0f, pendingSeat_.y,
+                    policy::PedVerticalSyncPolicy::CenterZToFeetZ(pendingSeat_.z + 0.3f));
             }
         }
         iv::WarpCharIntoCar(me, v);
@@ -680,6 +714,27 @@ private:
         if (FindFreePassengerSeat(hostVeh) < 0) {
             lastFullVehHintMs_ = nowMs;
             Notify("Host's vehicle is full - press F8 for a synced Wingman ride");
+        }
+    }
+
+    void StartPassengerEntry(iv::Ped me, iv::Vehicle veh, int seat, uint32_t nowMs, bool fromEnterKey) {
+        iv::LockCarDoors(veh, 1);
+        float speed = 0.0f;
+        iv::GetCarSpeed(veh, &speed);
+        bool snap = policy::PassengerEntryPolicy::ShouldWarpIntoPassengerSeat(
+            lastPassEnterVeh_ == veh, lastPassEnterMs_, nowMs, speed);
+        lastPassEnterVeh_ = veh;
+        lastPassEnterMs_  = (nowMs != 0u) ? nowMs : 1u;
+
+        if (snap) {
+            iv::WarpCharIntoCarAsPassenger(me, veh, static_cast<uint32_t>(seat));
+            Notify("Seated in passenger seat.");
+        } else {
+            iv::ClearCharTasks(me);
+            iv::TaskEnterCarAsPassenger(me, veh, 10000u, static_cast<uint32_t>(seat));
+            Notify(fromEnterKey
+                       ? "Entering teammate's car... (press F/G again to snap in)"
+                       : "Entering passenger seat... (tap G again to snap in)");
         }
     }
 

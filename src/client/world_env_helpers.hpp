@@ -121,13 +121,13 @@ public:
             iv::Blip b = 0;
             iv::AddBlipForCoord(bd.x, bd.y, bd.z, &b);
             if (iv::DoesBlipExist(b)) {
-                iv::ChangeBlipColour(b, bd.color);
                 if (bd.sprite != 0) iv::ChangeBlipSprite(b, bd.sprite);
                 iv::SetBlipAsShortRange(b, false);
                 if (!routeAssigned && (bd.isMission != 0 || bd.sprite == 8)) {
                     iv::SetRoute(b, true);
                     routeAssigned = true;
                 }
+                iv::ChangeBlipColour(b, bd.color);
                 blips_.push_back(b);
             }
         }
@@ -156,6 +156,7 @@ private:
 class FadeRegroupController {
 public:
     using VehicleLookup = std::function<iv::Vehicle(uint32_t netId)>;
+    using SeatPicker    = std::function<int(iv::Vehicle veh, uint32_t netId, int requestedSeat)>;
 
     struct State {
         bool     active        = false;
@@ -176,10 +177,12 @@ public:
         state_.z         = z;
         state_.vehNetId  = vehNetId;
         state_.seatIndex = seatIdx;
+        iv::RequestCollisionAtPosn(x, y, z);
         iv::DoScreenFadeOut(250);
     }
 
-    void Tick(uint32_t nowMs, iv::Ped localPed, const VehicleLookup& lookup) {
+    void Tick(uint32_t nowMs, iv::Ped localPed, const VehicleLookup& lookup,
+              const SeatPicker& pickSeat = nullptr) {
         if (!state_.active) return;
 
         // Hard 2.5s safety timeout: NEVER leave the player stuck faded out!
@@ -190,6 +193,17 @@ public:
             return;
         }
 
+        auto chooseSeat = [&](iv::Vehicle v, int req) -> int {
+            if (pickSeat) return pickSeat(v, state_.vehNetId, req);
+            if (req >= 0 && iv::IsCarPassengerSeatFree(v, static_cast<uint32_t>(req))) return req;
+            uint32_t maxP = 0;
+            iv::GetMaximumNumberOfPassengers(v, &maxP);
+            for (uint32_t s = 0; s < std::min<uint32_t>(maxP, 8); ++s) {
+                if (iv::IsCarPassengerSeatFree(v, s)) return static_cast<int>(s);
+            }
+            return -1;
+        };
+
         if (state_.stage == 0) {
             if (iv::IsScreenFadedOut() || (nowMs - state_.startMs >= 400)) {
                 iv::RequestCollisionAtPosn(state_.x, state_.y, state_.z);
@@ -197,15 +211,7 @@ public:
                 if (state_.vehNetId != 0 && state_.seatIndex >= 0) {
                     iv::Vehicle v = lookup(state_.vehNetId);
                     if (iv::DoesVehicleExist(v)) {
-                        int useSeat = state_.seatIndex;
-                        if (!iv::IsCarPassengerSeatFree(v, static_cast<uint32_t>(useSeat))) {
-                            useSeat = -1;
-                            uint32_t maxP = 0;
-                            iv::GetMaximumNumberOfPassengers(v, &maxP);
-                            for (uint32_t s = 0; s < std::min<uint32_t>(maxP, 8); ++s) {
-                                if (iv::IsCarPassengerSeatFree(v, s)) { useSeat = static_cast<int>(s); break; }
-                            }
-                        }
+                        int useSeat = chooseSeat(v, state_.seatIndex);
                         if (useSeat >= 0) {
                             iv::LockCarDoors(v, 1);
                             iv::WarpCharIntoCarAsPassenger(localPed, v, static_cast<uint32_t>(useSeat));
@@ -214,10 +220,11 @@ public:
                     }
                 }
                 if (!seated) {
+                    const float feetZ = policy::PedVerticalSyncPolicy::CenterZToFeetZ(state_.z + 0.3f);
                     if (iv::IsCharInAnyCar(localPed)) {
-                        iv::WarpCharFromCarToCoord(localPed, state_.x + 1.8f, state_.y + 1.8f, state_.z + 0.3f);
+                        iv::WarpCharFromCarToCoord(localPed, state_.x + 1.8f, state_.y + 1.8f, feetZ);
                     } else {
-                        iv::SetCharCoordinates(localPed, state_.x + 1.8f, state_.y + 1.8f, state_.z + 0.3f);
+                        iv::SetCharCoordinates(localPed, state_.x + 1.8f, state_.y + 1.8f, feetZ);
                     }
                 }
                 iv::DoScreenFadeIn(350);
@@ -225,17 +232,13 @@ public:
                 state_.fadeInStartMs = nowMs;
             }
         } else if (state_.stage == 2) {
-            // Vehicle may still be streaming in after a long warp -> seat into a free seat once it spawns
+            // Vehicle may still be streaming in after a long warp -> seat into a free unreserved seat
             iv::Vehicle v = lookup(state_.vehNetId);
             if (iv::DoesVehicleExist(v)) {
-                uint32_t maxP = 0;
-                iv::GetMaximumNumberOfPassengers(v, &maxP);
-                for (uint32_t s = 0; s < std::min<uint32_t>(maxP, 8); ++s) {
-                    if (iv::IsCarPassengerSeatFree(v, s)) {
-                        iv::LockCarDoors(v, 1);
-                        iv::WarpCharIntoCarAsPassenger(localPed, v, s);
-                        break;
-                    }
+                int useSeat = chooseSeat(v, -1);
+                if (useSeat >= 0) {
+                    iv::LockCarDoors(v, 1);
+                    iv::WarpCharIntoCarAsPassenger(localPed, v, static_cast<uint32_t>(useSeat));
                 }
                 iv::SetPlayerControl(iv::GetPlayerId(), true);
                 state_.active = false;
@@ -292,39 +295,103 @@ public:
         if (lastCar != 0) keepVehs.insert(lastCar);
         if (hooks.collectKeepVehicles) hooks.collectKeepVehicles(keepVehs);
 
-        // Prune ONLY pure ambient population peds on foot (never touch peds inside vehicles
-        // or script/mission peds).
+        // Prune pure ambient population peds on foot + orphaned dead/leaked non-keep peds on Partner
         IVHooks::Instance().SetTickPhase("world.PrunePeds");
         float plx = 0, ply = 0, plz = 0;
         iv::GetCharCoordinates(localPed, &plx, &ply, &plz);
+        uint32_t localInterior = 0;
+        iv::GetInteriorFromChar(localPed, &localInterior);
+        const bool partnerNoMission = !iv::GetMissionFlag();
         iv::GetAllPedHandles(tmpPeds);
+        const int pedBudget = (tmpPeds.size() > 50) ? 16 : 12;
         int removedPeds = 0;
         for (iv::Ped p : tmpPeds) {
-            if (removedPeds >= 4) break;
+            if (removedPeds >= pedBudget) break;
             if (keepPeds.count(p)) continue;
-            if (!IVHooks::Instance().IsPedAmbient(p)) continue;
-            if (iv::IsCharInAnyCar(p)) continue;
-            iv::Ped copy = p;
-            iv::DeleteChar(&copy);
-            ++removedPeds;
+            bool isAmbient = IVHooks::Instance().IsPedAmbient(p);
+            if (isAmbient) {
+                if (iv::IsCharInAnyCar(p)) continue;
+                iv::Ped copy = p;
+                iv::DeleteChar(&copy);
+                ++removedPeds;
+                continue;
+            }
+            if (!partnerNoMission) continue;
+            // Orphaned dead corpse (e.g. leaked mission ped from earlier hot-reload/fight)
+            if (iv::IsCharDead(p)) {
+                if (iv::IsCharInAnyCar(p)) {
+                    float px = 0, py = 0, pz = 0;
+                    iv::GetCharCoordinates(p, &px, &py, &pz);
+                    iv::WarpCharFromCarToCoord(p, px, py, pz + 1.0f);
+                }
+                iv::Ped copy = p;
+                iv::DeleteChar(&copy);
+                ++removedPeds;
+                continue;
+            }
+            // Under pool pressure (>52), reap distant orphaned mission-flagged peds outside local interior
+            if (tmpPeds.size() > 52 && !iv::IsCharInAnyCar(p)) {
+                float px = 0, py = 0, pz = 0;
+                iv::GetCharCoordinates(p, &px, &py, &pz);
+                if (Math::Dist3D(plx, ply, plz, px, py, pz) > 50.0f) {
+                    uint32_t pedInt = 0;
+                    iv::GetInteriorFromChar(p, &pedInt);
+                    if (pedInt == 0 || pedInt != localInterior) {
+                        iv::Ped copy = p;
+                        iv::DeleteChar(&copy);
+                        ++removedPeds;
+                    }
+                }
+            }
         }
 
-        // Prune un-synced unoccupied ambient cars > 14m away (protecting mission/synced/occupied cars)
+        // Prune un-synced ambient cars > 28m away (and ambient-only occupied traffic cars > 38m away)
         IVHooks::Instance().SetTickPhase("world.PruneVehs");
         iv::GetAllVehicleHandles(tmpVehs);
         int removedVehs = 0;
         for (iv::Vehicle v : tmpVehs) {
-            if (removedVehs >= 3) break;
+            if (removedVehs >= 4) break;
             if (keepVehs.count(v)) continue;
             if (iv::IsCarAMissionCar(v)) continue;
             float vx = 0, vy = 0, vz = 0;
             iv::GetCarCoordinates(v, &vx, &vy, &vz);
-            if (Math::Dist3D(plx, ply, plz, vx, vy, vz) < 14.0f) continue;
+            float dist = Math::Dist3D(plx, ply, plz, vx, vy, vz);
+            if (dist < 28.0f) continue;
             iv::Ped drv = 0;
             iv::GetDriverOfCar(v, &drv);
             uint32_t numPass = 0;
             iv::GetNumberOfPassengers(v, &numPass);
-            if (iv::DoesCharExist(drv) || numPass > 0) continue;
+            if (iv::DoesCharExist(drv) || numPass > 0) {
+                if (dist < 38.0f) continue;
+                // Break the ambient car/driver deadlock: only reap if ALL occupants are non-keep ambient peds
+                bool allAmbient = true;
+                std::vector<iv::Ped> occs;
+                if (iv::DoesCharExist(drv)) {
+                    if (keepPeds.count(drv) || !IVHooks::Instance().IsPedAmbient(drv)) allAmbient = false;
+                    else occs.push_back(drv);
+                }
+                if (allAmbient && numPass > 0) {
+                    uint32_t maxSeats = 0;
+                    iv::GetMaximumNumberOfPassengers(v, &maxSeats);
+                    if (maxSeats > 8) maxSeats = 8;
+                    for (uint32_t s = 0; s < maxSeats; ++s) {
+                        iv::Ped occ = 0;
+                        iv::GetCharInCarPassengerSeat(v, s, &occ);
+                        if (!iv::DoesCharExist(occ)) continue;
+                        if (keepPeds.count(occ) || !IVHooks::Instance().IsPedAmbient(occ)) {
+                            allAmbient = false;
+                            break;
+                        }
+                        occs.push_back(occ);
+                    }
+                }
+                if (!allAmbient) continue;
+                for (iv::Ped occ : occs) {
+                    iv::WarpCharFromCarToCoord(occ, vx, vy, vz + 1.5f);
+                    iv::Ped copyP = occ;
+                    iv::DeleteChar(&copyP);
+                }
+            }
             iv::Vehicle copy = v;
             iv::DeleteCar(&copy);
             ++removedVehs;

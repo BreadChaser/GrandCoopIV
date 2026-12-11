@@ -42,8 +42,15 @@ struct RemotePlayer {
     uint32_t           spawnedModel = 0;
     uint32_t           streamingModel = 0;
     uint32_t           streamStartMs = 0;
+    uint32_t           lastStreamNudgeMs = 0;
     uint32_t           nextSpawnTryMs = 0;
     bool               fallbackToMp = false;
+    uint32_t           fallbackUntilMs = 0;
+    uint32_t           upgradeStreamModel = 0;
+    uint32_t           upgradeStreamStartMs = 0;
+    uint32_t           upgradeLastNudgeMs = 0;
+    uint8_t            upgradeFailCount = 0;
+    bool               loadCollisionActive = false;
     bool               loggedFirstState = false;
     uint32_t           lastDiagLogMs = 0;
     uint32_t           appliedProfileVer = 0;
@@ -55,6 +62,20 @@ struct RemotePlayer {
     uint32_t           carEnterAnimStartMs = 0;
     uint32_t           carExitAnimStartMs  = 0;
     bool               lastClimbing        = false;
+    uint32_t           lastWalkTaskMs      = 0;
+    uint32_t           lastWalkMode        = 0;
+    float              lastWalkGoalX       = 0.0f;
+    float              lastWalkGoalY       = 0.0f;
+    float              lastWalkGoalZ       = 0.0f;
+    uint32_t           spawnMs             = 0;
+    bool               physicsWoken        = false;
+    uint32_t           lastVertSnapMs      = 0;
+    uint32_t           lastAmmoTopUpMs     = 0;
+    uint32_t           lastBulletShotMs    = 0;
+    policy::AimShootAnimPolicy::Mode lastAimMode = policy::AimShootAnimPolicy::Mode::Idle;
+    float              lastAimX            = 0.0f;
+    float              lastAimY            = 0.0f;
+    float              lastAimZ            = 0.0f;
 };
 
 class RemotePlayerSync {
@@ -62,25 +83,61 @@ public:
     struct Hooks {
         std::function<iv::Vehicle(uint32_t netId, bool isHost)> getLocalVehicleByNetId;
         std::function<bool()> cutsceneActive;
+        std::function<bool()> freePedPoolSlot;
         telem::DeepCounters* deepCounters = nullptr;
     };
+
+    bool HasPendingModelLoad() const {
+        for (const auto& kv : players_) {
+            if (kv.second.streamingModel != 0 || kv.second.upgradeStreamModel != 0) return true;
+        }
+        return false;
+    }
 
     void Configure(Hooks hooks) { hooks_ = std::move(hooks); }
 
     std::unordered_map<uint32_t, RemotePlayer>& Players() { return players_; }
     const std::unordered_map<uint32_t, RemotePlayer>& Players() const { return players_; }
 
-    const RemotePlayer* GetHost() const {
-        for (const auto& kv : players_) {
-            if (kv.second.isHost) return &kv.second;
+    void SetHostPlayerId(uint32_t hostId) {
+        hostPlayerId_ = hostId;
+        for (auto& kv : players_) {
+            kv.second.isHost = policy::RemoteRosterPolicy::ResolveIsHost(
+                kv.first, hostPlayerId_, kv.second.isHost);
+            if (iv::DoesBlipExist(kv.second.blip)) {
+                iv::ChangeBlipColour(kv.second.blip, kv.second.isHost ? 5 : 3);
+            }
+            if (iv::DoesBlipExist(kv.second.coordBlip)) {
+                iv::ChangeBlipColour(kv.second.coordBlip, kv.second.isHost ? 5 : 3);
+            }
         }
-        return nullptr;
+    }
+
+    uint32_t HostPlayerId() const { return hostPlayerId_; }
+
+    const RemotePlayer* GetHost(bool localIsHost = false) const {
+        const bool hasAuth = (hostPlayerId_ != 0u && players_.find(hostPlayerId_) != players_.end());
+        uint32_t flaggedId = 0u;
+        uint32_t soleId = (players_.size() == 1u && players_.begin()->second.hasState)
+                              ? players_.begin()->first : 0u;
+        for (const auto& kv : players_) {
+            if (kv.second.isHost) { flaggedId = kv.first; break; }
+        }
+        uint32_t chosen = policy::RemoteRosterPolicy::SelectHostPlayerId(
+            hostPlayerId_, hasAuth, flaggedId, localIsHost, soleId);
+        if (chosen == 0u) return nullptr;
+        auto it = players_.find(chosen);
+        return (it != players_.end()) ? &it->second : nullptr;
     }
 
     void DestroyVisuals(RemotePlayer& rp) {
         if (rp.streamingModel != 0) {
             iv::MarkModelAsNoLongerNeeded(rp.streamingModel);
             rp.streamingModel = 0;
+        }
+        if (rp.upgradeStreamModel != 0) {
+            iv::MarkModelAsNoLongerNeeded(rp.upgradeStreamModel);
+            rp.upgradeStreamModel = 0;
         }
         if (iv::DoesBlipExist(rp.blip)) {
             iv::RemoveBlip(rp.blip);
@@ -90,11 +147,25 @@ public:
             iv::RemoveBlip(rp.coordBlip);
             rp.coordBlip = 0;
         }
-        if (iv::DoesCharExist(rp.ped)) {
+        if (rp.ped != 0) {
+            if (iv::DoesCharExist(rp.ped)) {
+                if (rp.loadCollisionActive) {
+                    iv::SetLoadCollisionForCharFlag(rp.ped, false);
+                    rp.loadCollisionActive = false;
+                }
+                if (iv::IsCharInAnyCar(rp.ped)) {
+                    float px = 0, py = 0, pz = 0;
+                    iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
+                    iv::WarpCharFromCarToCoord(rp.ped, px, py, pz + 1.0f);
+                }
+            }
+            // Always call DeleteChar even if !DoesCharExist so CScriptEntities (0x012BD0C4)
+            // reclaims the stale script-entity slot instead of leaking it!
             iv::Ped copy = rp.ped;
             iv::DeleteChar(&copy);
             rp.ped = 0;
         }
+        rp.loadCollisionActive = false;
         rp.spawnedModel = 0;
     }
 
@@ -103,6 +174,7 @@ public:
             DestroyVisuals(kv.second);
         }
         players_.clear();
+        hostPlayerId_ = 0;
     }
 
     // --- Remote Player Spawning, Smooth Interpolation & Nametags ---
@@ -112,24 +184,44 @@ public:
         float lx = 0, ly = 0, lz = 0;
         iv::GetCharCoordinates(localPed, &lx, &ly, &lz);
 
-        // Evict any ghost remote player whose PlayerLeave packet was dropped while paused/loading
-        if (!cutsceneActive) {
-            for (auto it = players_.begin(); it != players_.end(); ) {
-                RemotePlayer& rp = it->second;
-                if (rp.hasState && nowMs > rp.lastStateMs && (nowMs - rp.lastStateMs) > 25000) {
-                    GCIV_LOG("WorldSync: Evicting stale ghost remote id=%u '%s' (no state for %ums)",
-                             rp.playerId, rp.username.c_str(), nowMs - rp.lastStateMs);
+        const uint32_t netHostId = net.GetHostPlayerId();
+        if (netHostId != 0u && netHostId != hostPlayerId_) {
+            SetHostPlayerId(netHostId);
+        }
+
+        // Handle stale peers safely: despawn visuals after 25s silence, ONLY evict
+        // non-host ghosts after 60s; NEVER erase the active Mission Host during a load fade!
+        for (auto it = players_.begin(); it != players_.end(); ) {
+            RemotePlayer& rp = it->second;
+            const bool rpIsHost = rp.isHost || (hostPlayerId_ != 0u && rp.playerId == hostPlayerId_);
+            const auto action = policy::RemoteRosterPolicy::DecideStaleAction(
+                cutsceneActive, rp.hasState, rpIsHost, rp.lastStateMs, nowMs);
+            if (action == policy::RemoteRosterPolicy::StaleAction::EvictEntry) {
+                GCIV_LOG("WorldSync: Evicting stale ghost remote id=%u '%s' (no state for %dms)",
+                         rp.playerId, rp.username.c_str(),
+                         policy::RemoteRosterPolicy::WrapDiffMs(nowMs, rp.lastStateMs));
+                DestroyVisuals(rp);
+                it = players_.erase(it);
+                continue;
+            }
+            if (action == policy::RemoteRosterPolicy::StaleAction::DespawnVisualsOnly) {
+                if (rp.ped != 0 || rp.blip != 0 || rp.coordBlip != 0 ||
+                    rp.streamingModel != 0 || rp.upgradeStreamModel != 0) {
                     DestroyVisuals(rp);
-                    it = players_.erase(it);
-                } else {
-                    ++it;
                 }
             }
+            ++it;
         }
 
         for (auto& kv : players_) {
             RemotePlayer& rp = kv.second;
             if (!rp.hasState) continue;
+            const bool rpIsHost = rp.isHost || (hostPlayerId_ != 0u && rp.playerId == hostPlayerId_);
+            if (policy::RemoteRosterPolicy::DecideStaleAction(
+                    cutsceneActive, rp.hasState, rpIsHost, rp.lastStateMs, nowMs) ==
+                policy::RemoteRosterPolicy::StaleAction::DespawnVisualsOnly) {
+                continue;
+            }
 
             // Desired model: custom MP character if Partner has enabled profile, else state.modelHash.
             // IMPORTANT: Never pass "player" (0x6F0783F5) to CreateChar for a remote ped: GTA IV's
@@ -158,6 +250,18 @@ public:
             if (desiredModel == 0 || !iv::IsModelInCdimage(desiredModel) || !iv::IsThisModelAPed(desiredModel)) {
                 desiredModel = iv::Models::MultiplayerMale();
             }
+            const uint32_t realDesiredModel = desiredModel;
+            const bool screenFadedIn = iv::IsScreenFadedIn();
+            // Wine's GlobalMemoryStatusEx over-reports free 32-bit VAS by ~450MB (misses Linux mmap/NVIDIA);
+            // 1450MB reported ~= ~1000MB real free VAS.
+            const bool hostLowBudget = isHost && (iv::GetMissionFlag() || telem::GetAvailVirtualMB() < 1450u);
+            if (!rp.fallbackToMp && !iv::DoesCharExist(rp.ped) && hostLowBudget &&
+                (desiredModel == iv::Models::MultiplayerMale() || desiredModel == iv::Models::MultiplayerFemale())) {
+                // On Host during missions or tight 32-bit RAM, spawn a lightweight ped immediately
+                // instead of forcing 44-variation M_Y_Multiplayer into CStreaming mid-mission!
+                rp.fallbackToMp    = true;
+                rp.fallbackUntilMs = nowMs + 15000u;
+            }
             if (rp.fallbackToMp) {
                 uint32_t lightPed = iv::Joaat("m_m_business_02");
                 if (desiredModel == iv::Models::MultiplayerMale() &&
@@ -170,10 +274,54 @@ public:
 
             float distToState = Math::Dist3D(lx, ly, lz, rp.state.posX, rp.state.posY, rp.state.posZ);
 
-            // If partner is far away (>220m), avoid pinning a mission ped in an unstreamed chunk;
+            // Background fallback -> real model upgrade: strictly gated on faded-in, non-cutscene,
+            // comfortable 32-bit RAM, <= 2 attempts, ZERO 2s RequestModel re-calls (prevents
+            // CScriptEntities multi-thread refcount pinning!), and ALWAYS released if preconditions fail.
+            const bool upgradeSafe = !cutsceneActive && screenFadedIn &&
+                (!isHost || (!iv::GetMissionFlag() && telem::GetAvailVirtualMB() >= 1450u));
+            const bool wantUpgrade = rp.fallbackToMp && realDesiredModel != desiredModel &&
+                iv::DoesCharExist(rp.ped) && upgradeSafe && distToState < 140.0f &&
+                rp.upgradeFailCount < 2u &&
+                (rp.fallbackUntilMs == 0 || static_cast<int32_t>(nowMs - rp.fallbackUntilMs) >= 0);
+            if (wantUpgrade) {
+                if (rp.upgradeStreamModel != realDesiredModel) {
+                    if (rp.upgradeStreamModel != 0) {
+                        iv::MarkModelAsNoLongerNeeded(rp.upgradeStreamModel);
+                    }
+                    rp.upgradeStreamModel   = realDesiredModel;
+                    rp.upgradeStreamStartMs = nowMs;
+                    iv::RequestModel(realDesiredModel);
+                }
+                if (iv::HasModelLoaded(realDesiredModel)) {
+                    GCIV_LOG("WorldSync: Upgraded remote id=%u '%s' from fallback to real model 0x%08X",
+                             rp.playerId, rp.username.c_str(), realDesiredModel);
+                    rp.fallbackToMp       = false;
+                    rp.fallbackUntilMs    = 0;
+                    rp.upgradeFailCount   = 0;
+                    rp.upgradeStreamModel = 0;
+                    DestroyVisuals(rp);
+                    rp.streamingModel     = realDesiredModel;
+                    rp.streamStartMs      = nowMs;
+                    desiredModel          = realDesiredModel;
+                } else if (static_cast<int32_t>(nowMs - rp.upgradeStreamStartMs) > 8000) {
+                    iv::MarkModelAsNoLongerNeeded(rp.upgradeStreamModel);
+                    rp.upgradeStreamModel = 0;
+                    ++rp.upgradeFailCount;
+                    rp.fallbackUntilMs    = nowMs + 60000u;
+                }
+            } else if (rp.upgradeStreamModel != 0) {
+                iv::MarkModelAsNoLongerNeeded(rp.upgradeStreamModel);
+                rp.upgradeStreamModel = 0;
+            }
+
+            // If partner is far away, avoid pinning a mission ped or in-flight RequestModel in an
+            // unstreamed chunk (Host uses 150m/180m hysteresis to stop boundary respawn thrashing);
             // keep a live coord blip on the minimap instead so they are always visible on radar.
-            if (distToState > 220.0f) {
-                if (iv::DoesCharExist(rp.ped)) {
+            const float farDespawnDist = isHost
+                ? (iv::DoesCharExist(rp.ped) ? 180.0f : 150.0f)
+                : 220.0f;
+            if (distToState > farDespawnDist) {
+                if (rp.ped != 0 || rp.streamingModel != 0 || rp.upgradeStreamModel != 0) {
                     DestroyVisuals(rp);
                 }
                 if (!iv::DoesBlipExist(rp.coordBlip) || (nowMs - rp.lastCoordBlipMs >= 750)) {
@@ -225,32 +373,51 @@ public:
                     continue;
                 }
 
+                // Never hold STRFLAG_MISSION_REQUIRED across a mission/cutscene fade!
+                if (!screenFadedIn || cutsceneActive) {
+                    if (rp.streamingModel != 0) {
+                        iv::MarkModelAsNoLongerNeeded(rp.streamingModel);
+                        rp.streamingModel = 0;
+                    }
+                    continue;
+                }
+
                 if (rp.streamingModel != desiredModel) {
                     if (rp.streamingModel != 0) {
                         iv::MarkModelAsNoLongerNeeded(rp.streamingModel);
                     }
-                    rp.streamingModel = desiredModel;
-                    rp.streamStartMs  = nowMs;
+                    rp.streamingModel    = desiredModel;
+                    rp.streamStartMs     = nowMs;
                     iv::RequestModel(desiredModel);
                 }
                 if (!iv::HasModelLoaded(desiredModel)) {
-                    if (nowMs >= rp.streamStartMs && (nowMs - rp.streamStartMs > 10000)) {
+                    const int32_t timeoutMs = 8000;
+                    if (static_cast<int32_t>(nowMs - rp.streamStartMs) > timeoutMs) {
                         Dc().modelTimeouts++;
-                        GCIV_LOG("WorldSync: Remote model 0x%08X timed out (10s) for id=%u '%s' -> falling back to lightweight ped",
-                                 desiredModel, rp.playerId, rp.username.c_str());
+                        GCIV_LOG("WorldSync: Remote model 0x%08X timed out (%ds) for id=%u '%s' -> temporary fallback (retry in 60s)",
+                                 desiredModel, timeoutMs / 1000, rp.playerId, rp.username.c_str());
                         telem::EmitEvent(net, lx, ly, lz, "REM_MODEL_TO id=%u m=%08X", rp.playerId, desiredModel);
                         iv::MarkModelAsNoLongerNeeded(desiredModel);
-                        rp.streamingModel = 0;
-                        rp.fallbackToMp   = true;
-                        rp.nextSpawnTryMs = nowMs + 500;
+                        rp.streamingModel  = 0;
+                        rp.fallbackToMp    = true;
+                        rp.fallbackUntilMs = nowMs + 60000u;
+                        rp.nextSpawnTryMs  = nowMs + 500;
                     }
                     continue;
                 }
                 iv::Ped ped = 0;
-                iv::CreateChar(4, rp.streamingModel, rp.state.posX, rp.state.posY, rp.state.posZ, &ped, true);
+                const float spawnFeetZ = policy::PedVerticalSyncPolicy::CenterZToFeetZ(rp.state.posZ);
+                if (distToState < 60.0f) {
+                    iv::RequestCollisionAtPosn(rp.state.posX, rp.state.posY, rp.state.posZ);
+                }
+                iv::CreateChar(4, rp.streamingModel, rp.state.posX, rp.state.posY, spawnFeetZ, &ped, true);
+                if (!iv::DoesCharExist(ped) && !isHost && hooks_.freePedPoolSlot && hooks_.freePedPoolSlot()) {
+                    iv::CreateChar(4, rp.streamingModel, rp.state.posX, rp.state.posY, spawnFeetZ, &ped, true);
+                }
                 if (!iv::DoesCharExist(ped)) {
                     // Fallback: spawn in local loaded area then immediately move to target coords
-                    iv::CreateChar(4, rp.streamingModel, lx + 1.5f, ly + 1.5f, lz + 0.5f, &ped, true);
+                    const float localFeetZ = policy::PedVerticalSyncPolicy::CenterZToFeetZ(lz);
+                    iv::CreateChar(4, rp.streamingModel, lx + 1.5f, ly + 1.5f, localFeetZ, &ped, true);
                     if (iv::DoesCharExist(ped)) {
                         iv::SetCharCoordinatesNoOffset(ped, rp.state.posX, rp.state.posY, rp.state.posZ);
                     }
@@ -307,6 +474,17 @@ public:
                 iv::SetCharDropsWeaponsWhenDead(ped, false);
                 iv::SetCharCantBeDraggedOut(ped, true);
                 iv::SetCharRelationshipGroup(ped, 0);
+                iv::SetCharAccuracy(ped, 80u);
+                iv::SetCharShootRate(ped, 100u);
+                const bool pinColOnSpawn = (!isHost || distToState < 45.0f) && !cutsceneActive;
+                if (pinColOnSpawn) {
+                    iv::SetLoadCollisionForCharFlag(ped, true);
+                }
+                rp.loadCollisionActive = pinColOnSpawn;
+                iv::SetCharCollision(ped, true);
+                IVHooks::Instance().ClearPedWaitingForCollision(ped);
+                iv::FreezeCharPosition(ped, false);
+                iv::SetCharCoordinatesNoOffset(ped, rp.state.posX, rp.state.posY, rp.state.posZ);
 
                 rp.ped               = ped;
                 rp.spawnedModel      = desiredModel;
@@ -317,6 +495,15 @@ public:
                 rp.carEnterAnimStartMs = 0;
                 rp.carExitAnimStartMs  = 0;
                 rp.lastClimbing        = false;
+                rp.spawnMs             = (nowMs != 0) ? nowMs : 1u;
+                rp.physicsWoken        = false;
+                rp.lastVertSnapMs      = 0;
+                rp.lastAmmoTopUpMs     = 0;
+                rp.lastBulletShotMs    = 0;
+                rp.lastAimMode         = policy::AimShootAnimPolicy::Mode::Idle;
+                rp.lastAimX            = 0.0f;
+                rp.lastAimY            = 0.0f;
+                rp.lastAimZ            = 0.0f;
 
                 iv::Blip b = 0;
                 iv::AddBlipForChar(ped, &b);
@@ -330,24 +517,40 @@ public:
                 }
             }
 
+            // One-shot post-spawn physics wake once CLoadCollision clears bit 0x8
+            if (policy::PedVerticalSyncPolicy::ShouldWakeSpawnPhysics(rp.spawnMs, rp.physicsWoken, nowMs)) {
+                IVHooks::Instance().ClearPedWaitingForCollision(rp.ped);
+                iv::FreezeCharPosition(rp.ped, false);
+                rp.physicsWoken = true;
+            }
+
             // Dirty-checked custom character variations
             if (useProfile && rp.appliedProfileVer != profVer) {
                 CharStudio::ApplyProfileToPed(rp.ped, *prof);
                 rp.appliedProfileVer = profVer;
             }
 
-            // Weapon sync (GTA IV unarmed is 0 or 46/0x2E; valid weapons are 1..36 incl. EFLC)
-            uint32_t desiredRemWep = (rp.state.weaponHash >= 1u && rp.state.weaponHash <= 36u) ? rp.state.weaponHash : 0u;
-            if (desiredRemWep != rp.lastWeapon) {
+            // Weapon & ammo hygiene (sanitize via policy, showNow=true, re-equip if holstered, top up ammo)
+            const uint32_t desiredRemWep = policy::IsValidGiveableWeapon(rp.state.weaponHash) ? rp.state.weaponHash : 0u;
+            uint32_t curRemWep = 0;
+            if (desiredRemWep != 0u) iv::GetCurrentCharWeapon(rp.ped, &curRemWep);
+            if (desiredRemWep != rp.lastWeapon || (desiredRemWep != 0u && curRemWep != desiredRemWep)) {
                 if (desiredRemWep == 0u) {
                     iv::SetCurrentCharWeapon(rp.ped, 0, true);
                 } else {
                     if (!iv::HasCharGotWeapon(rp.ped, desiredRemWep)) {
-                        iv::GiveWeaponToChar(rp.ped, desiredRemWep, 999, false);
+                        iv::GiveWeaponToChar(rp.ped, desiredRemWep, 9999u, true);
                     }
                     iv::SetCurrentCharWeapon(rp.ped, desiredRemWep, true);
                 }
                 rp.lastWeapon = desiredRemWep;
+            }
+            const bool wantRemShoot = ((rp.state.flags & PF_SHOOTING) != 0) ||
+                policy::AimShootAnimPolicy::IsShotLatched(rp.lastBulletShotMs, nowMs);
+            const bool wantRemAim = ((rp.state.flags & PF_AIMING) != 0) || wantRemShoot;
+            if (desiredRemWep != 0u && wantRemShoot && (nowMs - rp.lastAmmoTopUpMs) >= 5000u) {
+                rp.lastAmmoTopUpMs = nowMs;
+                iv::SetCharAmmo(rp.ped, desiredRemWep, 9999u);
             }
 
             // Vehicle vs on-foot sync
@@ -357,37 +560,97 @@ public:
                 if (iv::DoesVehicleExist(v)) {
                     seatedInSyncedVeh = true;
                     if (!iv::IsCharInCar(rp.ped, v)) {
-                        float px = 0, py = 0, pz = 0, vx = 0, vy = 0, vz = 0;
-                        iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
-                        iv::GetCarCoordinates(v, &vx, &vy, &vz);
-                        float pedToCar = Math::Dist3D(px, py, pz, vx, vy, vz);
-                        float carSpd = 0.0f;
-                        iv::GetCarSpeed(v, &carSpd);
-                        if (policy::RemoteAnimPolicy::ShouldUseSmoothCarEnter(
-                                pedToCar, carSpd, rp.carEnterAnimStartMs, nowMs)) {
-                            if (rp.carEnterAnimStartMs == 0) {
-                                rp.carEnterAnimStartMs = nowMs;
+                        bool seatOccupiedByLocal = false;
+                        if (rp.state.seatIndex < 0) {
+                            iv::Ped drv = 0;
+                            iv::GetDriverOfCar(v, &drv);
+                            seatOccupiedByLocal = !policy::DriverSeatArbitrationPolicy::CanRemotePedEnterDriverSeat(drv == localPed);
+                        } else {
+                            iv::Ped occ = 0;
+                            iv::GetCharInCarPassengerSeat(v, static_cast<uint32_t>(rp.state.seatIndex), &occ);
+                            seatOccupiedByLocal = (occ == localPed);
+                        }
+                        if (seatOccupiedByLocal) {
+                            rp.carEnterAnimStartMs = 0;
+                        } else {
+                            float px = 0, py = 0, pz = 0, vx = 0, vy = 0, vz = 0;
+                            iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
+                            iv::GetCarCoordinates(v, &vx, &vy, &vz);
+                            float pedToCar = Math::Dist3D(px, py, pz, vx, vy, vz);
+                            float carSpd = 0.0f;
+                            iv::GetCarSpeed(v, &carSpd);
+                            if (policy::RemoteAnimPolicy::ShouldUseSmoothCarEnter(
+                                    pedToCar, carSpd, rp.carEnterAnimStartMs, nowMs)) {
+                                if (rp.carEnterAnimStartMs == 0) {
+                                    rp.carEnterAnimStartMs = nowMs;
+                                    if (rp.state.seatIndex < 0) {
+                                        iv::TaskEnterCarAsDriver(rp.ped, v, 3000u);
+                                    } else {
+                                        iv::TaskEnterCarAsPassenger(rp.ped, v, 3000u,
+                                            static_cast<uint32_t>(rp.state.seatIndex));
+                                    }
+                                }
+                                // Let the natural enter animation play; do not warp yet.
+                            } else {
+                                rp.carEnterAnimStartMs = 0;
                                 if (rp.state.seatIndex < 0) {
-                                    iv::TaskEnterCarAsDriver(rp.ped, v, 3000u);
+                                    iv::WarpCharIntoCar(rp.ped, v);
                                 } else {
-                                    iv::TaskEnterCarAsPassenger(rp.ped, v, 3000u,
+                                    iv::WarpCharIntoCarAsPassenger(rp.ped, v,
                                         static_cast<uint32_t>(rp.state.seatIndex));
                                 }
                             }
-                            // Let the natural enter animation play; do not warp yet.
-                        } else {
-                            rp.carEnterAnimStartMs = 0;
-                            if (rp.state.seatIndex < 0) {
-                                iv::WarpCharIntoCar(rp.ped, v);
-                            } else {
-                                iv::WarpCharIntoCarAsPassenger(rp.ped, v,
-                                    static_cast<uint32_t>(rp.state.seatIndex));
-                            }
                         }
                     } else {
-                        // Seated: clear pending enter/exit animation timers.
+                        // Seated: clear pending enter/exit animation timers, AND handle in-car
+                        // seat slides (e.g. entering passenger door then sliding over to driver).
                         rp.carEnterAnimStartMs = 0;
                         rp.carExitAnimStartMs  = 0;
+                        if (rp.state.seatIndex < 0) {
+                            iv::Ped drv = 0;
+                            iv::GetDriverOfCar(v, &drv);
+                            if (drv != rp.ped && drv != localPed) {
+                                iv::WarpCharIntoCar(rp.ped, v);
+                            }
+                        } else {
+                            uint32_t wantSeat = static_cast<uint32_t>(rp.state.seatIndex);
+                            iv::Ped occ = 0;
+                            iv::GetCharInCarPassengerSeat(v, wantSeat, &occ);
+                            if (occ != rp.ped && occ != localPed) {
+                                iv::WarpCharIntoCarAsPassenger(rp.ped, v, wantSeat);
+                            }
+                        }
+
+                        // In-vehicle drive-by aiming & shooting animation (TaskDriveBy)
+                        {
+                            using ASP = policy::AimShootAnimPolicy;
+                            const auto wantMode = ASP::DesiredMode(true, wantRemAim, wantRemShoot, desiredRemWep);
+                            float px = 0, py = 0, pz = 0;
+                            iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
+                            float ax = rp.state.aimX, ay = rp.state.aimY, az = rp.state.aimZ;
+                            ASP::SanitizeAimPoint(px, py, pz, rp.state.heading, ax, ay, az);
+                            int32_t st = 7;
+                            if (rp.lastAimMode == ASP::Mode::DriveByAim || rp.lastAimMode == ASP::Mode::DriveByShoot) {
+                                iv::GetScriptTaskStatus(rp.ped, 0x34u, &st);
+                            }
+                            const bool taskDone = (st != 0 && st != 1);
+                            const bool shifted  = ASP::AimDirectionShifted(px, py, pz, rp.lastAimX, rp.lastAimY, rp.lastAimZ, ax, ay, az);
+                            const auto act = ASP::Decide(rp.lastAimMode, wantMode, taskDone, rp.lastTaskMs, nowMs, shifted);
+                            if (act == ASP::Action::IssueDriveByShoot) {
+                                iv::TaskDriveBy(rp.ped, 0, 0, ax, ay, az, 150.0f, 8u, true, ASP::kDriveByFireRateShot);
+                                rp.lastTaskMs  = (nowMs != 0u) ? nowMs : 1u;
+                                rp.lastAimMode = ASP::Mode::DriveByShoot;
+                                rp.lastAimX = ax; rp.lastAimY = ay; rp.lastAimZ = az;
+                            } else if (act == ASP::Action::IssueDriveByAim) {
+                                iv::TaskDriveBy(rp.ped, 0, 0, ax, ay, az, 150.0f, 8u, true, ASP::kDriveByFireRateAim);
+                                rp.lastTaskMs  = (nowMs != 0u) ? nowMs : 1u;
+                                rp.lastAimMode = ASP::Mode::DriveByAim;
+                                rp.lastAimX = ax; rp.lastAimY = ay; rp.lastAimZ = az;
+                            } else if (act == ASP::Action::ClearToIdle) {
+                                iv::ClearCharTasks(rp.ped); // safe in vehicle, keeps ped seated
+                                rp.lastAimMode = ASP::Mode::Idle;
+                            }
+                        }
                     }
                 }
             }
@@ -409,7 +672,8 @@ public:
                         smoothCarExit = true;
                     } else {
                         rp.carExitAnimStartMs = 0;
-                        iv::WarpCharFromCarToCoord(rp.ped, rp.state.posX, rp.state.posY, rp.state.posZ);
+                        iv::WarpCharFromCarToCoord(rp.ped, rp.state.posX, rp.state.posY,
+                            policy::PedVerticalSyncPolicy::CenterZToFeetZ(rp.state.posZ));
                     }
                 } else {
                     rp.carExitAnimStartMs = 0;
@@ -435,7 +699,11 @@ public:
                     float d = Math::Dist3D(cx, cy, cz, target.posX, target.posY, target.posZ);
                     float dz = std::fabs(cz - target.posZ);
                     float speed = std::sqrt(rp.state.velX * rp.state.velX + rp.state.velY * rp.state.velY);
-                    bool combatStance = (rp.state.flags & (PF_SHOOTING | PF_AIMING | PF_MELEE)) != 0;
+                    using ASP = policy::AimShootAnimPolicy;
+                    const auto wantAimMode = ASP::DesiredMode(false, wantRemAim, wantRemShoot, desiredRemWep);
+                    const bool gunCombat   = (wantAimMode != ASP::Mode::Idle);
+                    bool meleeCombat = (rp.state.flags & PF_MELEE) != 0;
+                    bool combatStance = gunCombat || meleeCombat;
                     bool inAir = (rp.state.flags & PF_JUMPING) != 0;
 
                     // Rising-edge jump trigger: replay the remote ped's takeoff once so its
@@ -453,66 +721,138 @@ public:
                     }
                     rp.lastClimbing = climbingNow;
 
+                    // CRITICAL for GTA IV animations: SetCharCoordinatesNoOffset resets active
+                    // locomotion/melee tasks into an A-pose and SetCharHeading fights CTaskComplexGun!
                     if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
-                                                   cz - target.posZ, rp.poses.teleportSnapDist)) {
+                                                   cz - target.posZ, rp.poses.teleportSnapDist) ||
+                        d > 7.5f || dz > 2.5f) {
                         iv::SetCharCoordinatesNoOffset(rp.ped, target.posX, target.posY, target.posZ);
                         iv::SetCharHeading(rp.ped, target.heading);
-                    } else if (combatStance || inAir || d > 2.4f || dz > 0.85f) {
-                        // Aiming/strafing, jumping/falling, stairs, or large drift: smooth kinematic track
-                        float a = 1.0f - std::exp((inAir ? -22.0f : -12.0f) * dt);
+                        rp.lastWalkTaskMs = 0;
+                        rp.lastAimMode    = ASP::Mode::Idle;
+                    } else if ((inAir && dz > 0.45f) || (gunCombat && d > 3.2f)) {
+                        float a = 1.0f - std::exp((inAir ? -18.0f : -10.0f) * dt);
                         iv::SetCharCoordinatesNoOffset(rp.ped,
                                                        Math::Lerp(cx, target.posX, a),
                                                        Math::Lerp(cy, target.posY, a),
                                                        Math::Lerp(cz, target.posZ, a));
-                        iv::SetCharHeading(rp.ped, Math::LerpAngleDeg(ch, target.heading, a));
-                    } else if (speed <= 0.45f && d <= 0.40f) {
-                        // Standing still: gently settle heading without breaking idle stance
+                        if (!gunCombat) {
+                            iv::SetCharHeading(rp.ped, Math::LerpAngleDeg(ch, target.heading, a));
+                        }
+                    } else if (!gunCombat && speed <= 0.35f && d <= 0.65f) {
+                        // Standing still (idle): gently settle heading without breaking aim/idle stance
                         float hd = target.heading - ch;
                         while (hd > 180.0f) hd -= 360.0f;
                         while (hd < -180.0f) hd += 360.0f;
-                        if (std::fabs(hd) > 8.0f) {
-                            float a = 1.0f - std::exp(-10.0f * dt);
+                        if (std::fabs(hd) > 12.0f) {
+                            float a = 1.0f - std::exp(-8.0f * dt);
                             iv::SetCharHeading(rp.ped, Math::LerpAngleDeg(ch, target.heading, a));
                         }
-                    } else if (speed <= 0.45f && d > 0.40f) {
-                        // Gently close small stop-offset
-                        float a = 1.0f - std::exp(-8.0f * dt);
-                        iv::SetCharCoordinatesNoOffset(rp.ped,
-                                                       Math::Lerp(cx, target.posX, a),
-                                                       Math::Lerp(cy, target.posY, a),
-                                                       Math::Lerp(cz, target.posZ, a));
-                        iv::SetCharHeading(rp.ped, Math::LerpAngleDeg(ch, target.heading, a));
                     }
-                    // Note: while walking/running/sprinting within 2.4m (normal on-foot movement),
-                    // let TaskGoStraightToCoord below drive natural GTA IV footwork animations!
 
-                    // Ducking & combat/locomotion tasks (throttled to avoid animation reset)
+                    // Ducking & combat/locomotion tasks (throttled so aim/shoot/walk cycles NEVER restart)
                     bool wantDuck = policy::ShouldRemotePedDuck(rp.state.flags);
                     if (iv::IsCharDucking(rp.ped) != wantDuck) {
                         iv::SetCharDucking(rp.ped, wantDuck);
                     }
 
-                    if (nowMs - rp.lastTaskMs >= 200) {
-                        rp.lastTaskMs = nowMs;
-                        if ((rp.state.flags & PF_SHOOTING) != 0) {
-                            iv::TaskShootAtCoord(rp.ped, rp.state.aimX, rp.state.aimY, rp.state.aimZ, 300, 3);
-                        } else if ((rp.state.flags & PF_AIMING) != 0) {
-                            iv::TaskAimGunAtCoord(rp.ped, rp.state.aimX, rp.state.aimY, rp.state.aimZ, 350);
-                        } else if (!inAir && (speed > 0.45f || d > 0.40f)) {
-                            uint32_t moveMode = (rp.state.flags & PF_ON_FOOT_SPRINT || speed > 5.0f) ? 4u
-                                              : ((rp.state.flags & PF_ON_FOOT_RUN || speed > 2.4f) ? 3u : 2u);
-                            iv::TaskGoStraightToCoord(rp.ped, target.posX + rp.state.velX * 0.35f,
-                                                      target.posY + rp.state.velY * 0.35f,
-                                                      target.posZ, moveMode, 600);
+                    float ax = rp.state.aimX, ay = rp.state.aimY, az = rp.state.aimZ;
+                    ASP::SanitizeAimPoint(cx, cy, cz, target.heading, ax, ay, az);
+                    int32_t aimSt = 7;
+                    if (rp.lastAimMode == ASP::Mode::Shoot) {
+                        iv::GetScriptTaskStatus(rp.ped, 0x24u, &aimSt);
+                    } else if (rp.lastAimMode == ASP::Mode::Aim) {
+                        iv::GetScriptTaskStatus(rp.ped, 0x23u, &aimSt);
+                    }
+                    const bool aimTaskDone = (aimSt != 0 && aimSt != 1);
+                    const bool aimShifted  = ASP::AimDirectionShifted(cx, cy, cz, rp.lastAimX, rp.lastAimY, rp.lastAimZ, ax, ay, az);
+                    const auto aimAct = ASP::Decide(rp.lastAimMode, wantAimMode, aimTaskDone, rp.lastTaskMs, nowMs, aimShifted);
+
+                    if (gunCombat) {
+                        if (aimAct == ASP::Action::IssueShoot) {
+                            rp.lastTaskMs     = (nowMs != 0u) ? nowMs : 1u;
+                            rp.lastWalkTaskMs = 0;
+                            rp.lastAimMode    = ASP::Mode::Shoot;
+                            rp.lastAimX = ax; rp.lastAimY = ay; rp.lastAimZ = az;
+                            iv::TaskShootAtCoord(rp.ped, ax, ay, az, ASP::kShootDurationMs, ASP::kShootModeFullAuto);
+                        } else if (aimAct == ASP::Action::IssueAim) {
+                            rp.lastTaskMs     = (nowMs != 0u) ? nowMs : 1u;
+                            rp.lastWalkTaskMs = 0;
+                            rp.lastAimMode    = ASP::Mode::Aim;
+                            rp.lastAimX = ax; rp.lastAimY = ay; rp.lastAimZ = az;
+                            iv::TaskAimGunAtCoord(rp.ped, ax, ay, az, ASP::kAimDurationMs);
+                        }
+                    } else {
+                        const bool willMove = (!meleeCombat && !inAir && (speed > 0.35f || d > 0.65f));
+                        if (aimAct == ASP::Action::ClearToIdle) {
+                            rp.lastAimMode = ASP::Mode::Idle;
+                            if (!meleeCombat && !willMove) {
+                                iv::ClearCharTasks(rp.ped);
+                            }
+                        }
+                        if (meleeCombat) {
+                            if (nowMs - rp.lastTaskMs >= 900u) {
+                                rp.lastTaskMs = nowMs;
+                                rp.lastWalkTaskMs = 0;
+                                std::vector<iv::Ped> nearPeds;
+                                iv::GetAllPedHandles(nearPeds);
+                                iv::Ped bestTarget = 0;
+                                float bestDist = 5.5f;
+                                for (iv::Ped cand : nearPeds) {
+                                    if (cand == rp.ped || cand == localPed || iv::IsCharDead(cand) || iv::IsCharInAnyCar(cand)) continue;
+                                    float tx = 0, ty = 0, tz = 0;
+                                    iv::GetCharCoordinates(cand, &tx, &ty, &tz);
+                                    float td = Math::Dist3D(cx, cy, cz, tx, ty, tz);
+                                    if (td < bestDist && (iv::IsPedInCombat(cand) || td < 2.8f)) {
+                                        bestDist = td;
+                                        bestTarget = cand;
+                                    }
+                                }
+                                if (bestTarget != 0) {
+                                    iv::TaskCombat(rp.ped, bestTarget);
+                                } else {
+                                    iv::TaskTurnCharToFaceCoord(rp.ped, ax, ay, az);
+                                }
+                            }
+                        } else if (willMove) {
+                            uint32_t moveMode = ((rp.state.flags & PF_ON_FOOT_SPRINT) != 0 || speed > 4.6f || d > 4.2f) ? 4u
+                                              : (((rp.state.flags & PF_ON_FOOT_RUN) != 0 || speed > 2.2f || d > 2.0f) ? 3u : 2u);
+                            float lead = (speed > 0.35f) ? 1.1f : 0.0f;
+                            float gx = target.posX + rp.state.velX * lead;
+                            float gy = target.posY + rp.state.velY * lead;
+                            float gz = target.posZ;
+                            float goalDelta = Math::Dist3D(gx, gy, gz, rp.lastWalkGoalX, rp.lastWalkGoalY, rp.lastWalkGoalZ);
+                            bool needTask = (rp.lastWalkTaskMs == 0) ||
+                                            (moveMode != rp.lastWalkMode) ||
+                                            (goalDelta > 1.6f && (nowMs - rp.lastWalkTaskMs) >= 350u) ||
+                                            ((nowMs - rp.lastWalkTaskMs) >= 1100u);
+                            if (needTask) {
+                                rp.lastWalkTaskMs = nowMs;
+                                rp.lastWalkMode   = moveMode;
+                                rp.lastWalkGoalX  = gx;
+                                rp.lastWalkGoalY  = gy;
+                                rp.lastWalkGoalZ  = gz;
+                                iv::TaskGoStraightToCoord(rp.ped, gx, gy, gz, moveMode, 3200u);
+                            }
                         }
                     }
                 }
             }
 
-            // Floating player nametag (within 80m)
+            // Floating player nametag (within 80m) & dynamic collision-sector pin management
             float px = 0, py = 0, pz = 0;
             iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
             float distToLocal = Math::Dist3D(lx, ly, lz, px, py, pz);
+            if (isHost) {
+                const bool inAnyCar = iv::IsCharInAnyCar(rp.ped);
+                if (!rp.loadCollisionActive && !cutsceneActive && !inAnyCar && distToLocal < 45.0f) {
+                    iv::SetLoadCollisionForCharFlag(rp.ped, true);
+                    rp.loadCollisionActive = true;
+                } else if (rp.loadCollisionActive && (distToLocal > 60.0f || cutsceneActive || inAnyCar)) {
+                    iv::SetLoadCollisionForCharFlag(rp.ped, false);
+                    rp.loadCollisionActive = false;
+                }
+            }
 
             // Close-range on-foot collision relax: stop remote peds shoving the
             // local player. Native call only on transitions; collision is always
@@ -568,6 +908,7 @@ private:
 
     Hooks hooks_;
     telem::DeepCounters fallbackCounters_{};
+    uint32_t hostPlayerId_ = 0;
     std::unordered_map<uint32_t, RemotePlayer> players_;
 };
 

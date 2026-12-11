@@ -205,7 +205,7 @@ public:
                     if (oldest->second.streamingModel != 0) {
                         iv::MarkModelAsNoLongerNeeded(oldest->second.streamingModel);
                     }
-                    if (iv::DoesObjectExist(oldest->second.handle)) {
+                    if (oldest->second.handle != 0) {
                         iv::Object copy = oldest->second.handle;
                         iv::DeleteObject(&copy);
                     }
@@ -351,7 +351,7 @@ private:
 
     static void DestroyPartnerObject(PartnerObjRecord& po) {
         if (po.streamingModel != 0) iv::MarkModelAsNoLongerNeeded(po.streamingModel);
-        if (iv::DoesObjectExist(po.handle)) {
+        if (po.handle != 0) {
             iv::Object copy = po.handle;
             iv::DeleteObject(&copy);
         }
@@ -384,7 +384,13 @@ private:
             PartnerObjRecord& po = kv.second;
             if (po.failed || iv::DoesObjectExist(po.handle)) continue;
             float dx = po.x - lx, dy = po.y - ly, dz = po.z - lz;
-            if ((dx * dx + dy * dy + dz * dz) > (kPartnerSpawnDistM * kPartnerSpawnDistM)) continue;
+            if ((dx * dx + dy * dy + dz * dz) > (kPartnerSpawnDistM * kPartnerSpawnDistM)) {
+                if (po.streamingModel != 0) {
+                    iv::MarkModelAsNoLongerNeeded(po.streamingModel);
+                    po.streamingModel = 0;
+                }
+                continue;
+            }
             if (!iv::IsModelInCdimage(po.model)) { po.failed = true; continue; }
             if (po.streamingModel == 0) {
                 po.streamingModel = po.model;
@@ -425,7 +431,13 @@ private:
             }
             if (pp.failed) continue;
             float dx = pp.x - lx, dy = pp.y - ly, dz = pp.z - lz;
-            if ((dx * dx + dy * dy + dz * dz) > (kPartnerSpawnDistM * kPartnerSpawnDistM)) continue;
+            if ((dx * dx + dy * dy + dz * dz) > (kPartnerSpawnDistM * kPartnerSpawnDistM)) {
+                if (pp.streamingModel != 0) {
+                    iv::MarkModelAsNoLongerNeeded(pp.streamingModel);
+                    pp.streamingModel = 0;
+                }
+                continue;
+            }
             if (!iv::IsModelInCdimage(pp.model)) { pp.failed = true; continue; }
             if (pp.streamingModel == 0) {
                 pp.streamingModel = pp.model;

@@ -9,8 +9,9 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `protocol.hpp` — packet structs (`PacketHeader`, `PlayerStatePayload`, ...). **Wire
     format is frozen; never break compatibility.**
   - `loader_api.hpp` — `LoaderHostApi` C ABI bridge + payload entry-point typedefs.
-  - `sync_policies.hpp` — pure, portable sync rules (snapshot interpolation, dedupe,
-    wanted/radio guards, crash-log throttle). Must stay compilable by plain Linux g++.
+  - `sync_policies.hpp` / `conversation_policy.hpp` / `remote_roster_policy.hpp` — pure,
+    portable sync rules (snapshot interpolation, dedupe, wanted/radio/crash/conversation/
+    seat/aim/roster policies). Must stay compilable by plain Linux g++.
 - `src/server/main.cpp` — standalone relay server (Linux + 32-bit Windows builds).
 - `src/client/` — game-side code, all headers are include-once-per-TU style:
   - `loader_main.cpp` — **GrandCoopIV.asi** (permanent loader): pattern-scans GTAIV.exe,
@@ -32,6 +33,9 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `ped_sync_helper.hpp` — `PedSyncHelper` + `SyncedPedEntry`: Host ped scanning /
     batch packing and Partner synced-ped spawning, interpolation, damage relay and
     cleanup. Wired into `WorldSync` through small hooks (zero circular include).
+  - `weapon_sync_helper.hpp` — `WeaponSyncHelper`, `SnapshotPedWeapons`,
+    `RestorePedWeapons`: Host -> Partner 8-slot weapon acquisition/ammo sync over
+    `@SYS:WPN:` and full-loadout preservation across model swaps/cutscenes.
   - `remote_player_sync.hpp` — remote player spawning, pose interpolation,
     smooth car enter/exit, jump/climb animations, collision relax & floating nametags.
   - `world_env_helpers.hpp` — shared math helpers, mission blip diffing, smooth fade
@@ -47,8 +51,10 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     callbacks (vehicle-net-id allocator, fade-regroup starter, notifier, Host probe) so it
     has no circular header dependency.
   - `script_env_sync.hpp` — reload-safe persistent native-table trampolines (IPLs,
-    cutscene rooms, GXT/subtitles/mission titles, dialogue/phone audio, cash, doors,
-    story building swaps, fires) + cutscene-skip lock patch.
+    cutscene rooms, GXT/subtitles/mission titles, cash, doors, story building swaps,
+    fires) + cutscene-skip lock patch.
+  - `conversation_sync.hpp` — direct `g_ScriptedConversation` (`exeBase+0xE84A60`) Host
+    capture and order-independent `CNV2` Partner reassembly for phone calls & world dialogue.
   - `script_obj_pickup_sync.hpp` — scripted mission object (pos + heading) & mission pickup
     (`CREATE_PICKUP`/`REMOVE_PICKUP`) replication owned by `ScriptEnvSync`.
   - `deep_telemetry.hpp` — compact F10 bug report & optional dev telemetry (`GCIV_DEV_TELEMETRY=1`).
@@ -69,7 +75,7 @@ nice -n 19 bash ./build.sh
 Builds Linux server, Windows server, both test binaries, the ASI and the payload DLL
 with `g++` / `i686-w64-mingw32-g++` (`-std=c++17 -Wall -Wextra`), runs
 `dist/tests/test_sync_policies` (exit code gates the build), then packages
-`dist/GrandCoopIV-v1_0_7.zip`. Pass `GCIV_DEV_TELEMETRY=1` for playtest deep telemetry.
+`dist/GrandCoopIV-v1_0_8.zip`. Pass `GCIV_DEV_TELEMETRY=1` for playtest deep telemetry.
 Zero warnings is a hard requirement on every target.
 
 ## Hot-reload architecture

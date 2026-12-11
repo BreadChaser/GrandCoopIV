@@ -152,6 +152,11 @@ public:
                 if (iv::DoesCharExist(me) && !iv::IsCharInAnyCar(me)) {
                     ride.EnterNearestPassengerSeat(net, world, nowMs);
                 }
+            } else if (activeMenu_ == ActiveMenu::None && net.IsConnected() &&
+                       iv::IsControlJustPressed(0u, iv::INPUT_ENTER)) {
+                // Redirect normal Enter Vehicle (F / Enter / Controller Y) into a free
+                // passenger seat when beside a teammate-driven vehicle.
+                ride.TryEnterTeammateVehicleAsPassenger(net, world, nowMs);
             }
         }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "conversation_sync.hpp"
 #include "deep_telemetry.hpp"
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
@@ -45,10 +46,6 @@ public:
         AdditionalText,
         PrintNow,
         PrintHelp,
-        ConvNew,
-        ConvSpeaker,
-        ConvLine,
-        ConvStart,
         DoorState,
         BuildingSwap,
         ScriptFire,
@@ -85,15 +82,10 @@ public:
         InstallOne(4,  0x6A9F01AFu, &HookRequestAdditionalText);
         InstallOne(5,  0x73B01573u, &HookPrintNow);
         InstallOne(6,  0x71076BBAu, &HookPrintHelp);
-        InstallOne(7,  0x6C213305u, &HookNewScriptedConversation);
-        InstallOne(8,  0x542D499Eu, &HookAddNewConversationSpeaker);
-        InstallOne(9,  0x13D44996u, &HookAddNewFrontendConversationSpeaker);
-        InstallOne(10, 0x416413F6u, &HookAddLineToScriptedConversation);
-        InstallOne(11, 0x75080482u, &HookAddLineToConversation);
-        InstallOne(12, 0x0BED1DDEu, &HookAddLineToMobilePhoneCall);
-        InstallOne(13, 0x288E50A3u, &HookStartScriptConversation);
+        // Slots 7-13 & 15 (conversation/phone natives) intentionally not hooked:
+        // ConversationSync polls g_ScriptedConversation directly so pre-loaded
+        // .sco scripts (spcellphone.sco, main.sco) are captured 100% reliably.
         InstallOne(14, 0x10974B70u, &HookSetStateOfClosestDoorOfType);
-        InstallOne(15, 0x7939764Fu, &HookStartMobilePhoneCall);
         InstallOne(16, 0x5E077484u, &HookSwapNearestBuildingModel);
         InstallOne(17, 0x24742BB9u, &HookStartScriptFire);
         InstallOne(18, 0x2C8A5404u, &HookPrintBig);
@@ -107,6 +99,7 @@ public:
         InstallOne(26, 0x2119007Fu, &HookRemovePickup);
 
         LocateCutsceneSkipPatchSite();
+        LocateFindBuildingFn();
 
         int ok = 0;
         for (int i = 0; i < kNumHooks; ++i) {
@@ -115,7 +108,7 @@ public:
         installed_ = (ok > 0);
         (void)hooks;
         GCIV_LOG("ScriptEnvSync: Installed %d/%d reload-safe native hooks (skipPatch=%d)",
-                 ok, kNumHooks, skipPatchAddr_ ? 1 : 0);
+                 ok, kActiveHooks, skipPatchAddr_ ? 1 : 0);
         return ok > 0;
     }
 
@@ -171,10 +164,16 @@ public:
         activeHostGxts_.clear();
         activeHostDoors_.clear();
         activeHostSwaps_.clear();
+        partnerSwaps_.clear();
+        pendingPartnerSwapLogs_.clear();
         objPickup_.Reset();
-        lastRelayedCash_ = -1;
-        lastCashPollMs_  = 0;
-        lastFirePollMs_  = 0;
+        convSync_.Reset();
+        lastRelayedCash_    = -1;
+        lastCashPollMs_     = 0;
+        lastGxtPollMs_      = 0;
+        lastLandmarkPollMs_ = 0;
+        lastPartnerSwapMs_  = 0;
+        lastFirePollMs_     = 0;
         lastFireRelayMs_ = 0;
         lastHostFireCount_ = 0;
         lastPrintKey_.clear();
@@ -298,37 +297,6 @@ public:
                     }
                     break;
                 }
-                case EvKind::ConvNew: {
-                    SendSysCmd(net, 0, "CNV:N", lx, ly, lz, 0, 0);
-                    break;
-                }
-                case EvKind::ConvSpeaker: {
-                    if (ev.name[0] == '\0' || ev.a > 15u) break;
-                    char buf[56];
-                    std::snprintf(buf, sizeof(buf), "CNV:S:%u:%.42s", ev.a, ev.name);
-                    SendSysCmd(net, 0, buf, lx, ly, lz, 0, ev.a);
-                    break;
-                }
-                case EvKind::ConvLine: {
-                    if (ev.name[0] == '\0' || ev.a > 15u) break;
-                    char buf[56];
-                    if (ev.name2[0] == '\0' || std::strcmp(ev.name, ev.name2) == 0) {
-                        std::snprintf(buf, sizeof(buf), "CNV:L:%u:%.44s", ev.a, ev.name);
-                    } else {
-                        std::snprintf(buf, sizeof(buf), "CNV:L:%u:%.22s|%.20s", ev.a, ev.name, ev.name2);
-                    }
-                    SendSysCmd(net, 0, buf, lx, ly, lz, 0, ev.a);
-                    break;
-                }
-                case EvKind::ConvStart: {
-                    char buf[32];
-                    std::snprintf(buf, sizeof(buf), "CNV:G:%u:%u", ev.a ? 1u : 0u, ev.b ? 1u : 0u);
-                    SendSysCmd(net, 0, buf, lx, ly, lz, 0, 0);
-                    GCIV_LOG("ScriptEnvSync: Host START_SCRIPT_CONVERSATION(sub=%u, brief=%u) -> relaying",
-                             ev.a ? 1u : 0u, ev.b ? 1u : 0u);
-                    telem::EmitEvent(net, lx, ly, lz, "SCR_CNV %u %u", ev.a ? 1u : 0u, ev.b ? 1u : 0u);
-                    break;
-                }
                 case EvKind::DoorState: {
                     if (ev.a == 0) break;
                     int qx = static_cast<int>(std::round(ev.x * 0.5f));
@@ -436,6 +404,21 @@ public:
         objPickup_.PollHostObjects(nowMs, net, lx, ly, lz);
         objPickup_.PollHostPickups(nowMs, net, lx, ly, lz);
 
+        // Directly poll GTA IV's live CText additional-GXT slot table (exeBase + 0xD6BFF0) every
+        // 400ms so Partner ALWAYS loads active mission/cutscene subtitle & dialogue GXT tables
+        // even when a pre-loaded script bypassed our REQUEST_ADDITIONAL_TEXT hook!
+        PollHostLoadedGxts(nowMs, net, lx, ly, lz, false);
+
+        // Directly poll g_ScriptedConversation (exeBase + 0xE84A60) every Host tick so 100% of
+        // phone calls (spcellphone.sco) & in-world conversations relay atomically with zero reordering.
+        convSync_.PollHost(nowMs, net, lx, ly, lz, [&]() {
+            PollHostLoadedGxts(nowMs, net, lx, ly, lz, true);
+        });
+
+        // Probe story-progression landmark buildings (Roman's cab depot & Hove Beach apartment)
+        // whenever Host is close enough for their interiors to be streamed in.
+        PollHostLandmarkBuildings(nowMs, net, lx, ly, lz);
+
         // Poll Host cash every 2s and sync changes to all Partners cleanly
         if (net.IsConnected() && (lastCashPollMs_ == 0 || (nowMs - lastCashPollMs_) >= 2000u)) {
             lastCashPollMs_ = nowMs;
@@ -486,6 +469,7 @@ public:
 
     // Replay all active IPLs, GXT tables, doors, cash & extra room pos to a newly joined Partner
     void ReplayToPartners(NetClient& net, uint32_t targetPlayerId = 0) {
+        PollHostLoadedGxts(GetTickCount(), net, 0.0f, 0.0f, 0.0f, true);
         for (const auto& n : activeHostIpls_) {
             SendSysCmd(net, targetPlayerId, ("IPL+:" + n).c_str(), 0, 0, 0, 0, 0);
         }
@@ -509,26 +493,31 @@ public:
             SendSysCmd(net, targetPlayerId, buf, rec.x, rec.y, rec.z, 0, rec.fromModel);
         }
         objPickup_.ReplayToPartners(net, targetPlayerId);
-        // Probe Host's Roman Cab Depot & Hove Beach Apartment intact state so a Partner on a
-        // later SP save (post-"Roman's Sorrow") sees the exact same intact/burnt buildings as Host!
-        {
-            uint32_t depotIntr = 0;
-            iv::GetInteriorAtCoords(815.5f, -256.0f, 15.5f, &depotIntr);
-            uint32_t aptIntr = 0;
-            iv::GetInteriorAtCoords(891.0f, -499.0f, 19.4f, &aptIntr);
-            uint32_t depotIntact = iv::Joaat("rt4_she_ksun");
-            uint32_t depotBurnt  = iv::Joaat("rt4_she_fire_ksun");
-            uint32_t aptIntact   = iv::Joaat("rh5a_ksun");
-            uint32_t aptBurnt    = iv::Joaat("rh5aburnt_ksun");
+        // Probe Host's Roman Cab Depot (+ LOD) & Hove Beach Apartment intact/burnt state
+        // using verified brook_s.wpl coords & models so joining Partners match Host immediately!
+        for (const auto& lm : kLandmarks_) {
+            uint32_t intactH = iv::Joaat(lm.intactName);
+            uint32_t burntH  = iv::Joaat(lm.burntName);
+            uint64_t kIntact = (static_cast<uint64_t>(burntH) << 32) | static_cast<uint64_t>(intactH);
+            uint64_t kBurnt  = (static_cast<uint64_t>(intactH) << 32) | static_cast<uint64_t>(burntH);
+            if (activeHostSwaps_.count(kIntact) || activeHostSwaps_.count(kBurnt)) continue;
+            bool hostIntact = false;
+            bool hostBurnt  = false;
+            if (findBuildingFn_) {
+                hostIntact = HasBuildingModelNear(lm.x, lm.y, lm.z, 75.0f, intactH);
+                hostBurnt  = HasBuildingModelNear(lm.x, lm.y, lm.z, 75.0f, burntH);
+            }
+            if (!hostIntact && !hostBurnt) {
+                uint32_t intr = 0;
+                iv::GetInteriorAtCoords(lm.intrX, lm.intrY, lm.intrZ, &intr);
+                if (intr != 0) hostIntact = true;
+            }
+            if (!hostIntact && !hostBurnt) continue;
+            uint32_t fromM = hostIntact ? burntH  : intactH;
+            uint32_t toM   = hostIntact ? intactH : burntH;
             char buf[52];
-            if (depotIntr != 0) {
-                std::snprintf(buf, sizeof(buf), "BS:%X:%X:65", depotBurnt, depotIntact);
-                SendSysCmd(net, targetPlayerId, buf, 815.5f, -256.0f, 15.5f, 0, depotBurnt);
-            }
-            if (aptIntr != 0) {
-                std::snprintf(buf, sizeof(buf), "BS:%X:%X:65", aptBurnt, aptIntact);
-                SendSysCmd(net, targetPlayerId, buf, 891.0f, -499.0f, 19.4f, 0, aptBurnt);
-            }
+            std::snprintf(buf, sizeof(buf), "BS:%X:%X:75", fromM, toM);
+            SendSysCmd(net, targetPlayerId, buf, lm.x, lm.y, lm.z, 0, fromM);
         }
         int32_t cash = 0;
         iv::StoreScore(iv::GetPlayerId(), &cash);
@@ -546,7 +535,9 @@ public:
     // Apply relayed @SYS:* command on Partner
     void ApplyOnPartner(const char* cmdStr, const CoopCmdPayload& cmd, bool partnerInCutscene) {
         if (!cmdStr || !cmdStr[0]) return;
+        const uint32_t nowMs = GetTickCount();
         if (objPickup_.ApplyPartner(cmdStr, cmd)) return;
+        if (convSync_.OnPartnerSysCmd(cmdStr, cmd, nowMs)) return;
         if (std::strncmp(cmdStr, "IPL+:", 5) == 0) {
             const char* name = cmdStr + 5;
             if (name[0] != '\0') {
@@ -612,6 +603,7 @@ public:
             char name[48] = {};
             if (std::sscanf(cmdStr + 4, "%u:%47s", &slot, name) == 2 && name[0] != '\0' && slot <= 16u) {
                 iv::RequestAdditionalText(name, slot);
+                convSync_.OnPartnerGxtRequested(slot, name, nowMs);
                 GCIV_LOG("ScriptEnvSync: Partner applied REQUEST_ADDITIONAL_TEXT('%s', slot=%u)", name, slot);
             }
             return;
@@ -642,46 +634,6 @@ public:
             }
             return;
         }
-        if (std::strcmp(cmdStr, "CNV:N") == 0) {
-            if (!partnerInCutscene) iv::NewScriptedConversation();
-            return;
-        }
-        if (std::strncmp(cmdStr, "CNV:S:", 6) == 0) {
-            if (partnerInCutscene) return;
-            unsigned idx = 0;
-            char voice[48] = {};
-            if (std::sscanf(cmdStr + 6, "%u:%47s", &idx, voice) == 2 && voice[0] != '\0' && idx <= 15u) {
-                iv::AddNewFrontendConversationSpeaker(idx, voice);
-            }
-            return;
-        }
-        if (std::strncmp(cmdStr, "CNV:L:", 6) == 0) {
-            if (partnerInCutscene) return;
-            unsigned idx = 0;
-            char rest[48] = {};
-            if (std::sscanf(cmdStr + 6, "%u:%47s", &idx, rest) == 2 && rest[0] != '\0' && idx <= 15u) {
-                char* sep = std::strchr(rest, '|');
-                if (sep) {
-                    *sep = '\0';
-                    const char* subKey = sep + 1;
-                    if (rest[0] != '\0' && subKey[0] != '\0') {
-                        iv::AddLineToScriptedConversation(idx, rest, subKey);
-                    }
-                } else {
-                    iv::AddLineToScriptedConversation(idx, rest, rest);
-                }
-            }
-            return;
-        }
-        if (std::strncmp(cmdStr, "CNV:G:", 6) == 0) {
-            if (partnerInCutscene) return;
-            unsigned sub = 1, brief = 0;
-            if (std::sscanf(cmdStr + 6, "%u:%u", &sub, &brief) >= 1) {
-                iv::StartScriptConversation(sub != 0, brief != 0);
-                GCIV_LOG("ScriptEnvSync: Partner started synced scripted conversation (sub=%u brief=%u)", sub, brief);
-            }
-            return;
-        }
         if (std::strncmp(cmdStr, "CASH:", 5) == 0) {
             int32_t hostCash = std::atoi(cmdStr + 5);
             if (hostCash >= 0) {
@@ -709,10 +661,34 @@ public:
             unsigned fromM = 0, toM = 0;
             int rInt = 60;
             if (std::sscanf(cmdStr + 3, "%X:%X:%d", &fromM, &toM, &rInt) >= 2 && fromM != 0 && toM != 0) {
+                // Guard against pre-hotfix server-cached landmark replays that had Cab Depot / Apt swapped
+                if ((fromM == 0x22CFD47Au && toM == 0x508968BBu && cmd.y < -400.0f) ||
+                    (fromM == 0x0ABF4FAFu && toM == 0xB073342Cu && cmd.y > -400.0f)) {
+                    return;
+                }
                 float rad = (rInt >= 5 && rInt <= 500) ? static_cast<float>(rInt) : 60.0f;
+                uint64_t key = (static_cast<uint64_t>(fromM) << 32) | static_cast<uint64_t>(toM);
+                uint64_t revKey = (static_cast<uint64_t>(toM) << 32) | static_cast<uint64_t>(fromM);
+                partnerSwaps_.erase(revKey);
+                if (partnerSwaps_.size() < 32u || partnerSwaps_.count(key)) {
+                    partnerSwaps_[key] = SwapRecord{ cmd.x, cmd.y, cmd.z, rad, fromM, toM };
+                }
+                bool hadFrom = HasBuildingModelNear(cmd.x, cmd.y, cmd.z, rad, fromM);
                 iv::SwapNearestBuildingModel(cmd.x, cmd.y, cmd.z, rad, fromM, toM);
-                GCIV_LOG("ScriptEnvSync: Partner applied SWAP_NEAREST_BUILDING_MODEL(0x%X -> 0x%X r=%.0f)",
-                         fromM, toM, rad);
+                bool hasTo = HasBuildingModelNear(cmd.x, cmd.y, cmd.z, rad, toM);
+                // When restoring an intact landmark (Cab Depot / Apartment), also re-activate its interior
+                if (toM == 0x508968BBu || toM == 0xB073342Cu) {
+                    uint32_t intr = 0;
+                    iv::GetInteriorAtCoords(cmd.x, cmd.y, cmd.z, &intr);
+                    if (intr != 0) iv::ActivateInterior(intr, true);
+                }
+                GCIV_LOG("ScriptEnvSync: Partner applied SWAP_NEAREST_BUILDING_MODEL(0x%X -> 0x%X r=%.0f hadFrom=%d hasTo=%d)",
+                         fromM, toM, rad, hadFrom ? 1 : 0, hasTo ? 1 : 0);
+                if (pendingPartnerSwapLogs_.size() < 32u) {
+                    pendingPartnerSwapLogs_.push_back(SwapLogEntry{
+                        fromM, toM, hadFrom, hasTo, cmd.x, cmd.y, cmd.z
+                    });
+                }
             }
             return;
         }
@@ -750,7 +726,9 @@ public:
             return;
         }
         if (std::strcmp(cmdStr, "CLRP") == 0) {
-            iv::ClearPrints();
+            if (!convSync_.ShouldSuppressClearPrints(nowMs)) {
+                iv::ClearPrints();
+            }
             return;
         }
         if (std::strncmp(cmdStr, "OBJ+:", 5) == 0) {
@@ -764,9 +742,42 @@ public:
         }
     }
 
-    // Non-blocking Partner mission object/pickup model streaming & spawning
-    void TickPartner(uint32_t nowMs, float lx, float ly, float lz, bool partnerInCutscene) {
+    // Non-blocking Partner mission object/pickup model streaming & spawning + proximity building swaps
+    void TickPartner(uint32_t nowMs, float lx, float ly, float lz, bool partnerInCutscene, NetClient* net = nullptr) {
         objPickup_.TickPartner(nowMs, lx, ly, lz, partnerInCutscene);
+        convSync_.TickPartner(nowMs, lx, ly, lz, partnerInCutscene, net);
+        if (!pendingPartnerSwapLogs_.empty() && net && net->IsConnected()) {
+            for (const auto& lg : pendingPartnerSwapLogs_) {
+                telem::EmitEvent(*net, lg.x, lg.y, lg.z,
+                                 "SCR_BS %X->%X from=%d to=%d",
+                                 lg.fromM, lg.toM,
+                                 lg.hadFrom ? 1 : 0, lg.hasTo ? 1 : 0);
+            }
+            pendingPartnerSwapLogs_.clear();
+        }
+        if (!partnerInCutscene && !partnerSwaps_.empty() &&
+            (lastPartnerSwapMs_ == 0 || (nowMs - lastPartnerSwapMs_) >= 2000u)) {
+            lastPartnerSwapMs_ = nowMs;
+            for (const auto& kv : partnerSwaps_) {
+                const SwapRecord& rec = kv.second;
+                float dx = rec.x - lx, dy = rec.y - ly, dz = rec.z - lz;
+                if ((dx * dx + dy * dy + dz * dz) <= 240.0f * 240.0f) {
+                    bool hadFrom = HasBuildingModelNear(rec.x, rec.y, rec.z, rec.radius, rec.fromModel);
+                    iv::SwapNearestBuildingModel(rec.x, rec.y, rec.z, rec.radius, rec.fromModel, rec.toModel);
+                    if (hadFrom && net && net->IsConnected()) {
+                        bool hasTo = HasBuildingModelNear(rec.x, rec.y, rec.z, rec.radius, rec.toModel);
+                        if (rec.toModel == 0x508968BBu || rec.toModel == 0xB073342Cu) {
+                            uint32_t intr = 0;
+                            iv::GetInteriorAtCoords(rec.x, rec.y, rec.z, &intr);
+                            if (intr != 0) iv::ActivateInterior(intr, true);
+                        }
+                        telem::EmitEvent(*net, rec.x, rec.y, rec.z,
+                                         "SCR_BS_RE %X->%X to=%d",
+                                         rec.fromModel, rec.toModel, hasTo ? 1 : 0);
+                    }
+                }
+            }
+        }
     }
 
     void FlushDeferredPartnerIplRemovals() {
@@ -789,7 +800,8 @@ public:
     }
 
 private:
-    static constexpr int kNumHooks = 27;
+    static constexpr int kNumHooks    = 27;
+    static constexpr int kActiveHooks = 19;
     static constexpr uint32_t kQueueCap = 128;
 
     struct DoorRecord {
@@ -1072,89 +1084,6 @@ private:
         if (self.slots_[6].orig) self.slots_[6].orig(ctx);
     }
 
-    static void __cdecl HookNewScriptedConversation(NativeContext* ctx) {
-        auto& self = Instance();
-        if (self.captureEnabled_.load(std::memory_order_relaxed)) {
-            QueuedEvent ev{};
-            ev.kind = EvKind::ConvNew;
-            self.PushEvent(ev);
-        }
-        if (self.slots_[7].orig) self.slots_[7].orig(ctx);
-    }
-
-    static void __cdecl HookAddNewConversationSpeaker(NativeContext* ctx) {
-        auto& self = Instance();
-        if (self.captureEnabled_.load(std::memory_order_relaxed) && ctx && ctx->m_pArgs && ctx->m_nArgCount >= 3) {
-            const uint32_t* a = reinterpret_cast<const uint32_t*>(ctx->m_pArgs);
-            const char* voice = reinterpret_cast<const char*>(static_cast<uintptr_t>(a[2]));
-            QueuedEvent ev{};
-            ev.kind = EvKind::ConvSpeaker;
-            ev.a = a[0];
-            CopySafeStr(ev.name, sizeof(ev.name), voice);
-            if (ev.name[0] != '\0') self.PushEvent(ev);
-        }
-        if (self.slots_[8].orig) self.slots_[8].orig(ctx);
-    }
-
-    static void __cdecl HookAddNewFrontendConversationSpeaker(NativeContext* ctx) {
-        auto& self = Instance();
-        if (self.captureEnabled_.load(std::memory_order_relaxed) && ctx && ctx->m_pArgs && ctx->m_nArgCount >= 2) {
-            const uint32_t* a = reinterpret_cast<const uint32_t*>(ctx->m_pArgs);
-            const char* voice = reinterpret_cast<const char*>(static_cast<uintptr_t>(a[1]));
-            QueuedEvent ev{};
-            ev.kind = EvKind::ConvSpeaker;
-            ev.a = a[0];
-            CopySafeStr(ev.name, sizeof(ev.name), voice);
-            if (ev.name[0] != '\0') self.PushEvent(ev);
-        }
-        if (self.slots_[9].orig) self.slots_[9].orig(ctx);
-    }
-
-    static void CaptureConvLine(ScriptEnvSync& self, NativeContext* ctx) {
-        if (self.captureEnabled_.load(std::memory_order_relaxed) && ctx && ctx->m_pArgs && ctx->m_nArgCount >= 3) {
-            const uint32_t* a = reinterpret_cast<const uint32_t*>(ctx->m_pArgs);
-            const char* audioRef = reinterpret_cast<const char*>(static_cast<uintptr_t>(a[1]));
-            const char* subKey   = reinterpret_cast<const char*>(static_cast<uintptr_t>(a[2]));
-            QueuedEvent ev{};
-            ev.kind = EvKind::ConvLine;
-            ev.a = a[0];
-            CopySafeStr(ev.name, sizeof(ev.name), audioRef);
-            CopySafeStr(ev.name2, sizeof(ev.name2), subKey);
-            if (ev.name[0] != '\0') self.PushEvent(ev);
-        }
-    }
-
-    static void __cdecl HookAddLineToScriptedConversation(NativeContext* ctx) {
-        auto& self = Instance();
-        CaptureConvLine(self, ctx);
-        if (self.slots_[10].orig) self.slots_[10].orig(ctx);
-    }
-
-    static void __cdecl HookAddLineToConversation(NativeContext* ctx) {
-        auto& self = Instance();
-        CaptureConvLine(self, ctx);
-        if (self.slots_[11].orig) self.slots_[11].orig(ctx);
-    }
-
-    static void __cdecl HookAddLineToMobilePhoneCall(NativeContext* ctx) {
-        auto& self = Instance();
-        CaptureConvLine(self, ctx);
-        if (self.slots_[12].orig) self.slots_[12].orig(ctx);
-    }
-
-    static void __cdecl HookStartScriptConversation(NativeContext* ctx) {
-        auto& self = Instance();
-        if (self.captureEnabled_.load(std::memory_order_relaxed) && ctx && ctx->m_pArgs && ctx->m_nArgCount >= 2) {
-            const uint32_t* a = reinterpret_cast<const uint32_t*>(ctx->m_pArgs);
-            QueuedEvent ev{};
-            ev.kind = EvKind::ConvStart;
-            ev.a = a[0];
-            ev.b = a[1];
-            self.PushEvent(ev);
-        }
-        if (self.slots_[13].orig) self.slots_[13].orig(ctx);
-    }
-
     static void __cdecl HookSetStateOfClosestDoorOfType(NativeContext* ctx) {
         auto& self = Instance();
         if (self.captureEnabled_.load(std::memory_order_relaxed) && ctx && ctx->m_pArgs && ctx->m_nArgCount >= 6) {
@@ -1169,27 +1098,6 @@ private:
             if (ev.a != 0) self.PushEvent(ev);
         }
         if (self.slots_[14].orig) self.slots_[14].orig(ctx);
-    }
-
-    static void __cdecl HookStartMobilePhoneCall(NativeContext* ctx) {
-        auto& self = Instance();
-        if (self.captureEnabled_.load(std::memory_order_relaxed) && ctx && ctx->m_pArgs && ctx->m_nArgCount >= 6) {
-            const uint32_t* a = reinterpret_cast<const uint32_t*>(ctx->m_pArgs);
-            const char* v0 = reinterpret_cast<const char*>(static_cast<uintptr_t>(a[1]));
-            const char* v1 = reinterpret_cast<const char*>(static_cast<uintptr_t>(a[3]));
-            QueuedEvent s0{};
-            s0.kind = EvKind::ConvSpeaker; s0.a = 0;
-            CopySafeStr(s0.name, sizeof(s0.name), v0);
-            if (s0.name[0] != '\0') self.PushEvent(s0);
-            QueuedEvent s1{};
-            s1.kind = EvKind::ConvSpeaker; s1.a = 1;
-            CopySafeStr(s1.name, sizeof(s1.name), v1);
-            if (s1.name[0] != '\0') self.PushEvent(s1);
-            QueuedEvent go{};
-            go.kind = EvKind::ConvStart; go.a = a[4]; go.b = a[5];
-            self.PushEvent(go);
-        }
-        if (self.slots_[15].orig) self.slots_[15].orig(ctx);
     }
 
     static void __cdecl HookSwapNearestBuildingModel(NativeContext* ctx) {
@@ -1377,9 +1285,136 @@ private:
         }
     }
 
+    void PollHostLoadedGxts(uint32_t nowMs, NetClient& net, float lx, float ly, float lz, bool force) {
+        if (!net.IsConnected()) return;
+        if (!force && lastGxtPollMs_ != 0 && (nowMs - lastGxtPollMs_) < 400u) return;
+        lastGxtPollMs_ = nowMs;
+
+        uintptr_t exeBase = IVHooks::Instance().GetExeBase();
+        if (exeBase == 0) return;
+        // Verified against GTAIV.exe 1.2.0.59 (0x00B91334 & 0x008C5FE0):
+        // g_TheText = exeBase + 0xD6BFF0; slotLoaded[0..13] at +0xF0; slotName[0..13][8] at +0x1EC.
+        const uint8_t* textBase = reinterpret_cast<const uint8_t*>(exeBase + 0x00D6BFF0u);
+        const uint8_t* loadedArr = textBase + 0xF0u;
+        const char*    namesArr  = reinterpret_cast<const char*>(textBase + 0x1ECu);
+        if (!IsReadableMemory(loadedArr, 14) || !IsReadableMemory(namesArr, 14 * 8)) return;
+
+        for (uint32_t slot = 0; slot < 14u; ++slot) {
+            if (loadedArr[slot] == 0) continue;
+            char name[9]{};
+            bool valid = true;
+            for (int i = 0; i < 8; ++i) {
+                unsigned char c = static_cast<unsigned char>(namesArr[slot * 8u + static_cast<uint32_t>(i)]);
+                if (c == 0) break;
+                if (c < 0x21 || c > 0x7E) { valid = false; break; }
+                name[i] = static_cast<char>(c);
+            }
+            if (!valid || name[0] == '\0') continue;
+            std::string n(name);
+            auto it = activeHostGxts_.find(slot);
+            if (it == activeHostGxts_.end() || it->second != n) {
+                activeHostGxts_[slot] = n;
+                char buf[56];
+                std::snprintf(buf, sizeof(buf), "GXT:%u:%s", slot, n.c_str());
+                SendSysCmd(net, 0, buf, lx, ly, lz, 0, slot);
+                GCIV_LOG("ScriptEnvSync: Host g_TheText[%u]='%s' -> relaying", slot, n.c_str());
+                telem::EmitEvent(net, lx, ly, lz, "SCR_GXT %u %s", slot, n.c_str());
+            }
+        }
+    }
+
+    using FindBuildingFn = void* (__cdecl*)(float x, float y, float z, float radius, uint32_t modelHash);
+
+    void LocateFindBuildingFn() {
+        if (findBuildingFn_) return;
+        // Dynamically follow SWAP_NEAREST_BUILDING_MODEL (0x5E077484, slots_[16].orig):
+        //   orig+0x3A: E8 rel32 -> SwapBuildingImpl (0x00A07950)
+        //   impl+0x3A: E8 rel32 -> FindNearestBuildingWithModel (0x00A07C30)
+        const uint8_t* orig = reinterpret_cast<const uint8_t*>(slots_[16].orig);
+        if (!orig || !IsReadableMemory(orig, 0x42)) return;
+        if (orig[0x3A] != 0xE8) return;
+        int32_t rel1 = 0;
+        std::memcpy(&rel1, orig + 0x3B, sizeof(rel1));
+        const uint8_t* impl = orig + 0x3F + rel1;
+        if (!IsReadableMemory(impl, 0x42) || impl[0x3A] != 0xE8) return;
+        int32_t rel2 = 0;
+        std::memcpy(&rel2, impl + 0x3B, sizeof(rel2));
+        const uint8_t* findFn = impl + 0x3F + rel2;
+        if (!IsReadableMemory(findFn, 16)) return;
+        findBuildingFn_ = reinterpret_cast<FindBuildingFn>(const_cast<uint8_t*>(findFn));
+    }
+
+    bool HasBuildingModelNear(float x, float y, float z, float radius, uint32_t modelHash) const {
+        if (!findBuildingFn_ || modelHash == 0) return false;
+        return findBuildingFn_(x, y, z, radius, modelHash) != nullptr;
+    }
+
+    void PollHostLandmarkBuildings(uint32_t nowMs, NetClient& net, float lx, float ly, float lz) {
+        if (!net.IsConnected()) return;
+        if (lastLandmarkPollMs_ != 0 && (nowMs - lastLandmarkPollMs_) < 2000u) return;
+        lastLandmarkPollMs_ = nowMs;
+        if (!findBuildingFn_) LocateFindBuildingFn();
+
+        // Exact coordinates & model hashes verified from pc/data/maps/east/brook_s.wpl + east_xr.ide + brook_s.ide:
+        //   Roman's Cab Depot:      (808.31, -273.73, 18.34) rh5a_ksun <-> rh5aburnt_ksun (+ LOD)
+        //   Roman's Hove Beach Apt: (886.09, -497.56, 24.08) rt4_she_ksun <-> rt4_she_fire_ksun
+        for (const auto& lm : kLandmarks_) {
+            float dx = lm.x - lx, dy = lm.y - ly, dz = lm.z - lz;
+            if ((dx * dx + dy * dy + dz * dz) > 220.0f * 220.0f) continue;
+            uint32_t intactH = iv::Joaat(lm.intactName);
+            uint32_t burntH  = iv::Joaat(lm.burntName);
+            bool hostIntact = false;
+            bool hostBurnt  = false;
+            if (findBuildingFn_) {
+                hostIntact = HasBuildingModelNear(lm.x, lm.y, lm.z, 75.0f, intactH);
+                hostBurnt  = HasBuildingModelNear(lm.x, lm.y, lm.z, 75.0f, burntH);
+            } else {
+                uint32_t intr = 0;
+                iv::GetInteriorAtCoords(lm.intrX, lm.intrY, lm.intrZ, &intr);
+                hostIntact = (intr != 0);
+                hostBurnt  = !hostIntact;
+            }
+            if (!hostIntact && !hostBurnt) continue;
+            uint32_t fromM = hostIntact ? burntH  : intactH;
+            uint32_t toM   = hostIntact ? intactH : burntH;
+            uint64_t key    = (static_cast<uint64_t>(fromM) << 32) | static_cast<uint64_t>(toM);
+            uint64_t revKey = (static_cast<uint64_t>(toM) << 32) | static_cast<uint64_t>(fromM);
+            if (!activeHostSwaps_.count(key)) {
+                activeHostSwaps_.erase(revKey);
+                activeHostSwaps_[key] = SwapRecord{ lm.x, lm.y, lm.z, 75.0f, fromM, toM };
+                char buf[52];
+                std::snprintf(buf, sizeof(buf), "BS:%X:%X:75", fromM, toM);
+                SendSysCmd(net, 0, buf, lm.x, lm.y, lm.z, 0, fromM);
+                GCIV_LOG("ScriptEnvSync: Host landmark '%s' (0x%X -> 0x%X probe=%d)",
+                         hostIntact ? lm.intactName : lm.burntName, fromM, toM, findBuildingFn_ ? 1 : 0);
+                telem::EmitEvent(net, lm.x, lm.y, lm.z, "SCR_LM %s %X->%X",
+                                 hostIntact ? lm.intactName : lm.burntName, fromM, toM);
+            }
+        }
+    }
+
+    struct LandmarkPair {
+        float x, y, z;
+        float intrX, intrY, intrZ;
+        const char* intactName;
+        const char* burntName;
+    };
+    static constexpr LandmarkPair kLandmarks_[3] = {
+        { 808.31f, -273.73f, 18.34f, 815.5f, -256.0f, 15.5f, "rh5a_ksun",      "rh5aburnt_ksun"      }, // Roman's Cab Depot
+        { 808.31f, -273.73f, 18.34f, 815.5f, -256.0f, 15.5f, "lod_rh5a2_ksun", "lod_rh5aburnt_ksun"  }, // Roman's Cab Depot LOD
+        { 886.09f, -497.56f, 24.08f, 891.0f, -499.0f, 19.4f, "rt4_she_ksun",   "rt4_she_fire_ksun"   }, // Roman's Hove Beach Apt
+    };
+    struct SwapLogEntry {
+        uint32_t fromM = 0, toM = 0;
+        bool     hadFrom = false, hasTo = false;
+        float    x = 0.0f, y = 0.0f, z = 0.0f;
+    };
+
     bool              installed_ = false;
     uint8_t*          skipPatchAddr_ = nullptr;
     bool              skipBlocked_ = false;
+    FindBuildingFn    findBuildingFn_ = nullptr;
+    std::vector<SwapLogEntry> pendingPartnerSwapLogs_;
     HookSlot          slots_[kNumHooks]{};
     std::atomic<bool> captureEnabled_{ false };
 
@@ -1391,10 +1426,15 @@ private:
     std::map<uint32_t, std::string> activeHostGxts_;
     std::map<uint64_t, DoorRecord> activeHostDoors_;
     std::map<uint64_t, SwapRecord> activeHostSwaps_;
+    std::map<uint64_t, SwapRecord> partnerSwaps_;
     ScriptObjPickupSync objPickup_;
-    int32_t  lastRelayedCash_   = -1;
-    uint32_t lastCashPollMs_    = 0;
-    uint32_t lastFirePollMs_    = 0;
+    ConversationSync    convSync_;
+    int32_t  lastRelayedCash_    = -1;
+    uint32_t lastCashPollMs_     = 0;
+    uint32_t lastGxtPollMs_      = 0;
+    uint32_t lastLandmarkPollMs_ = 0;
+    uint32_t lastPartnerSwapMs_  = 0;
+    uint32_t lastFirePollMs_     = 0;
     uint32_t lastFireRelayMs_   = 0;
     uint32_t lastHostFireCount_ = 0;
     std::set<std::string> partnerLoadedIpls_;

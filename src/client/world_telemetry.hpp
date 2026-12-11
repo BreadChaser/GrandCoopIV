@@ -142,7 +142,7 @@ void SendDeepTelemetry(const RemoteMap& remotes,
     rems.reserve(remotes.size());
     for (const auto& kv : remotes) {
         const auto& rp = kv.second;
-        if (rp.streamingModel != 0) ++streamPending;
+        if (rp.streamingModel != 0 || rp.upgradeStreamModel != 0) ++streamPending;
         telem::RemSnap rs{};
         rs.playerId = rp.playerId;
         rs.ageMs = rp.hasState ? (nowMs - rp.lastStateMs) : 99999u;
@@ -159,7 +159,7 @@ void SendDeepTelemetry(const RemoteMap& remotes,
         }
         rs.stateInCar = (rp.state.flags & PF_IN_VEHICLE) ? 1 : 0;
         rs.stateVehNet = rp.state.vehNetId;
-        rs.streamingModel = rp.streamingModel;
+        rs.streamingModel = (rp.streamingModel != 0) ? rp.streamingModel : rp.upgradeStreamModel;
         rs.flags = rp.state.flags;
         rems.push_back(rs);
     }
