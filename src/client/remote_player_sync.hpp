@@ -255,13 +255,16 @@ public:
             }
             const uint32_t realDesiredModel = desiredModel;
             const bool screenFadedIn = iv::IsScreenFadedIn();
-            // Wine's GlobalMemoryStatusEx over-reports free 32-bit VAS by ~450MB (misses Linux mmap/NVIDIA);
-            // 1450MB reported ~= ~1000MB real free VAS.
-            const bool hostLowBudget = isHost && (iv::GetMissionFlag() || telem::GetAvailVirtualMB() < 1450u);
-            if (!rp.fallbackToMp && !iv::DoesCharExist(rp.ped) && hostLowBudget &&
-                (desiredModel == iv::Models::MultiplayerMale() || desiredModel == iv::Models::MultiplayerFemale())) {
-                // On Host during missions or tight 32-bit RAM, spawn a lightweight ped immediately
-                // instead of forcing 44-variation M_Y_Multiplayer into CStreaming mid-mission!
+            const bool multiplayerModel = realDesiredModel == iv::Models::MultiplayerMale() ||
+                                          realDesiredModel == iv::Models::MultiplayerFemale();
+            const bool needsAvatar = !iv::DoesCharExist(rp.ped);
+            const bool checkHostBudget = isHost && (rp.fallbackToMp || (needsAvatar && multiplayerModel));
+            const bool hostMission = checkHostBudget && iv::GetMissionFlag();
+            const bool missionModelResident = hostMission && multiplayerModel && iv::HasModelLoaded(realDesiredModel);
+            const bool useExactModel = !checkHostBudget || policy::RemoteAvatarStreamingPolicy::CanUseExactHostAvatar(
+                hostMission, missionModelResident, telem::GetAvailVirtualMB());
+            if (!rp.fallbackToMp && needsAvatar && multiplayerModel && !useExactModel) {
+                // Avoid streaming a new MP model in a mission or under address space pressure.
                 rp.fallbackToMp    = true;
                 rp.fallbackUntilMs = nowMs + 15000u;
             }
@@ -280,8 +283,7 @@ public:
             // Background fallback -> real model upgrade: strictly gated on faded-in, non-cutscene,
             // comfortable 32-bit RAM, <= 2 attempts, ZERO 2s RequestModel re-calls (prevents
             // CScriptEntities multi-thread refcount pinning!), and ALWAYS released if preconditions fail.
-            const bool upgradeSafe = !cutsceneActive && screenFadedIn &&
-                (!isHost || (!iv::GetMissionFlag() && telem::GetAvailVirtualMB() >= 1450u));
+            const bool upgradeSafe = !cutsceneActive && screenFadedIn && useExactModel;
             const bool wantUpgrade = rp.fallbackToMp && realDesiredModel != desiredModel &&
                 iv::DoesCharExist(rp.ped) && upgradeSafe && distToState < 140.0f &&
                 rp.upgradeFailCount < 2u &&

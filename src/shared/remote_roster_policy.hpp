@@ -59,6 +59,16 @@ struct RemoteRosterPolicy {
     }
 };
 
+struct RemoteAvatarStreamingPolicy {
+    // Wine can report more free 32-bit address space than the game can use.
+    static constexpr uint32_t kSafeHostVirtualMB = 1450u;
+
+    static bool CanUseExactHostAvatar(bool missionActive, bool multiplayerModelResident,
+                                      uint32_t availableVirtualMB) {
+        return availableVirtualMB >= kSafeHostVirtualMB && (!missionActive || multiplayerModelResident);
+    }
+};
+
 // Pure portable gameplay safety guards preventing CDrawPlayerDC NULL variation crashes
 // (0x008DBF46) and mid-cutscene entity fights when a client joins on a black screen,
 // loading transition, or local SP cutscene (e.g. opening "intro" on a fresh game).

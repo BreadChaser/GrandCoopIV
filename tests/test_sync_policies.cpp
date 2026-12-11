@@ -1517,6 +1517,7 @@ int main() {
     gciv::tests::TestHostRoleAuthority(Check);
     gciv::tests::TestScriptedCameraPolicy(Check);
     TestRemoteRosterPolicy();
+    gciv::tests::TestRemoteAvatarStreamingPolicy(Check);
     TestLocalGameplaySafetyPolicy();
     TestWardrobeCodec();
     TestVehicleWheelDrivePolicy();
