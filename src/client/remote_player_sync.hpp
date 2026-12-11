@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../shared/remote_anim_policy.hpp"
+
 // Remote-player replication: spawn / interpolate / animate Partner avatars,
 // manage their blips and floating nametags, and clean their visuals up. Owned
 // by WorldSync, which injects the few cross-cutting lookups it needs.
@@ -66,6 +68,8 @@ struct RemotePlayer {
     int8_t             carEnterSeat        = -2;
     uint32_t           carExitAnimStartMs  = 0;
     bool               lastClimbing        = false;
+    uint32_t           ragdollTaskMs       = 0;
+    uint32_t           coverTaskMs         = 0;
     uint32_t           lastWalkTaskMs      = 0;
     uint32_t           lastWalkMode        = 0;
     float              lastWalkGoalX       = 0.0f;
@@ -498,6 +502,10 @@ public:
                 rp.lastWeapon        = 0;
                 rp.lastTaskMs        = 0;
                 rp.lastWalkTaskMs    = 0;
+                rp.lastJumping       = false;
+                rp.lastClimbing      = false;
+                rp.ragdollTaskMs     = 0;
+                rp.coverTaskMs       = 0;
                 rp.lastCollisionRelaxed = false;
                 rp.lastJumping       = false;
                 rp.carEnterAnimStartMs = 0;
@@ -539,6 +547,8 @@ public:
                 CharStudio::ApplyProfileToPed(rp.ped, *prof);
                 rp.appliedProfileVer = profVer;
             }
+
+            if (UpdateRagdoll(rp, nowMs)) continue;
 
             // Weapon & ammo hygiene (sanitize via policy, showNow=true, re-equip if holstered, top up ammo)
             const uint32_t desiredRemWep = policy::IsValidGiveableWeapon(rp.state.weaponHash) ? rp.state.weaponHash : 0u;
@@ -587,166 +597,7 @@ public:
                 }
 
                 if (!smoothCarExit) {
-                    // Render-delayed interpolated pose from the snapshot ring
-                    ext::RemotePlayerPose target{};
-                    ext::RemotePlayerPose pa{}, pb{};
-                    float alpha = 0.0f, extrapSec = 0.0f;
-                    if (rp.poses.Sample(nowMs, pa, pb, alpha, extrapSec)) {
-                        ext::BlendPlayerPose(pa, pb, alpha, extrapSec, target);
-                    } else {
-                        target.posX    = rp.state.posX;
-                        target.posY    = rp.state.posY;
-                        target.posZ    = rp.state.posZ;
-                        target.heading = rp.state.heading;
-                    }
-
-                    float cx = 0, cy = 0, cz = 0, ch = 0;
-                    iv::GetCharCoordinates(rp.ped, &cx, &cy, &cz);
-                    iv::GetCharHeading(rp.ped, &ch);
-                    float d = Math::Dist3D(cx, cy, cz, target.posX, target.posY, target.posZ);
-                    float dz = std::fabs(cz - target.posZ);
-                    float speed = std::sqrt(rp.state.velX * rp.state.velX + rp.state.velY * rp.state.velY);
-                    using ASP = policy::AimShootAnimPolicy;
-                    const auto wantAimMode = ASP::DesiredMode(false, wantRemAim, wantRemShoot, desiredRemWep);
-                    const bool gunCombat   = (wantAimMode != ASP::Mode::Idle);
-                    bool meleeCombat = (rp.state.flags & PF_MELEE) != 0;
-                    bool combatStance = gunCombat || meleeCombat;
-                    bool inAir = (rp.state.flags & PF_JUMPING) != 0;
-
-                    // Rising-edge jump trigger: replay the remote ped's takeoff once so its
-                    // animation matches the Host without spamming TaskJump every frame.
-                    if (inAir && !rp.lastJumping && !combatStance) {
-                        iv::TaskJump(rp.ped, false);
-                    }
-                    rp.lastJumping = inAir;
-                    // Rising-edge climb trigger: replay a ledge/obstacle climb once so the
-                    // remote ped's animation matches the Host, without spamming TaskClimb.
-                    bool climbingNow = (!inAir && rp.state.velZ >= 1.3f && speed <= 2.6f);
-                    if (!combatStance && policy::RemoteAnimPolicy::ShouldTriggerClimb(
-                            rp.state.velZ, speed, inAir, rp.lastClimbing)) {
-                        iv::TaskClimb(rp.ped, true);
-                    }
-                    rp.lastClimbing = climbingNow;
-
-                    // CRITICAL for GTA IV animations: SetCharCoordinatesNoOffset resets active
-                    // locomotion/melee tasks into an A-pose and SetCharHeading fights CTaskComplexGun!
-                    if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
-                                                   cz - target.posZ, rp.poses.teleportSnapDist) ||
-                        d > 7.5f || dz > 2.5f) {
-                        iv::SetCharCoordinatesNoOffset(rp.ped, target.posX, target.posY, target.posZ);
-                        iv::SetCharHeading(rp.ped, target.heading);
-                        rp.lastWalkTaskMs = 0;
-                        rp.lastAimMode    = ASP::Mode::Idle;
-                    } else if ((inAir && dz > 0.45f) || (gunCombat && d > 3.2f)) {
-                        float a = 1.0f - std::exp((inAir ? -18.0f : -10.0f) * dt);
-                        iv::SetCharCoordinatesNoOffset(rp.ped,
-                                                       Math::Lerp(cx, target.posX, a),
-                                                       Math::Lerp(cy, target.posY, a),
-                                                       Math::Lerp(cz, target.posZ, a));
-                        if (!gunCombat) {
-                            iv::SetCharHeading(rp.ped, Math::LerpAngleDeg(ch, target.heading, a));
-                        }
-                    } else if (!gunCombat && speed <= 0.35f && d <= 0.65f) {
-                        // Standing still (idle): gently settle heading without breaking aim/idle stance
-                        float hd = target.heading - ch;
-                        while (hd > 180.0f) hd -= 360.0f;
-                        while (hd < -180.0f) hd += 360.0f;
-                        if (std::fabs(hd) > 12.0f) {
-                            float a = 1.0f - std::exp(-8.0f * dt);
-                            iv::SetCharHeading(rp.ped, Math::LerpAngleDeg(ch, target.heading, a));
-                        }
-                    }
-
-                    // Ducking & combat/locomotion tasks (throttled so aim/shoot/walk cycles NEVER restart)
-                    bool wantDuck = policy::ShouldRemotePedDuck(rp.state.flags);
-                    if (iv::IsCharDucking(rp.ped) != wantDuck) {
-                        iv::SetCharDucking(rp.ped, wantDuck);
-                    }
-
-                    float ax = rp.state.aimX, ay = rp.state.aimY, az = rp.state.aimZ;
-                    ASP::SanitizeAimPoint(cx, cy, cz, target.heading, ax, ay, az);
-                    int32_t aimSt = 7;
-                    if (rp.lastAimMode == ASP::Mode::Shoot) {
-                        iv::GetScriptTaskStatus(rp.ped, 0x24u, &aimSt);
-                    } else if (rp.lastAimMode == ASP::Mode::Aim) {
-                        iv::GetScriptTaskStatus(rp.ped, 0x23u, &aimSt);
-                    }
-                    const bool aimTaskDone = (aimSt != 0 && aimSt != 1);
-                    const bool aimShifted  = ASP::AimDirectionShifted(cx, cy, cz, rp.lastAimX, rp.lastAimY, rp.lastAimZ, ax, ay, az);
-                    const auto aimAct = ASP::Decide(rp.lastAimMode, wantAimMode, aimTaskDone, rp.lastTaskMs, nowMs, aimShifted);
-
-                    if (gunCombat) {
-                        if (aimAct == ASP::Action::IssueShoot) {
-                            rp.lastTaskMs     = (nowMs != 0u) ? nowMs : 1u;
-                            rp.lastWalkTaskMs = 0;
-                            rp.lastAimMode    = ASP::Mode::Shoot;
-                            rp.lastAimX = ax; rp.lastAimY = ay; rp.lastAimZ = az;
-                            iv::TaskShootAtCoord(rp.ped, ax, ay, az, ASP::kShootDurationMs, ASP::kShootModeFullAuto);
-                        } else if (aimAct == ASP::Action::IssueAim) {
-                            rp.lastTaskMs     = (nowMs != 0u) ? nowMs : 1u;
-                            rp.lastWalkTaskMs = 0;
-                            rp.lastAimMode    = ASP::Mode::Aim;
-                            rp.lastAimX = ax; rp.lastAimY = ay; rp.lastAimZ = az;
-                            iv::TaskAimGunAtCoord(rp.ped, ax, ay, az, ASP::kAimDurationMs);
-                        }
-                    } else {
-                        const bool willMove = (!meleeCombat && !inAir && (speed > 0.35f || d > 0.65f));
-                        if (aimAct == ASP::Action::ClearToIdle) {
-                            rp.lastAimMode = ASP::Mode::Idle;
-                            if (!meleeCombat && !willMove) {
-                                iv::ClearCharTasks(rp.ped);
-                            }
-                        }
-                        if (meleeCombat) {
-                            if (nowMs - rp.lastTaskMs >= 900u) {
-                                rp.lastTaskMs = nowMs;
-                                rp.lastWalkTaskMs = 0;
-                                std::vector<iv::Ped> nearPeds;
-                                iv::GetAllPedHandles(nearPeds);
-                                iv::Ped bestTarget = 0;
-                                float bestDist = 5.5f;
-                                for (iv::Ped cand : nearPeds) {
-                                    if (cand == rp.ped || cand == localPed || iv::IsCharDead(cand) || iv::IsCharInAnyCar(cand)) continue;
-                                    float tx = 0, ty = 0, tz = 0;
-                                    iv::GetCharCoordinates(cand, &tx, &ty, &tz);
-                                    float td = Math::Dist3D(cx, cy, cz, tx, ty, tz);
-                                    if (td < bestDist && (iv::IsPedInCombat(cand) || td < 2.8f)) {
-                                        bestDist = td;
-                                        bestTarget = cand;
-                                    }
-                                }
-                                if (bestTarget != 0) {
-                                    iv::TaskCombat(rp.ped, bestTarget);
-                                } else {
-                                    iv::TaskTurnCharToFaceCoord(rp.ped, ax, ay, az);
-                                }
-                            }
-                        } else if (willMove) {
-                            uint32_t moveMode = ((rp.state.flags & PF_ON_FOOT_SPRINT) != 0 || speed > 4.6f || d > 4.2f) ? 4u
-                                              : (((rp.state.flags & PF_ON_FOOT_RUN) != 0 || speed > 2.2f || d > 2.0f) ? 3u : 2u);
-                            float lead = (speed > 0.35f) ? 1.1f : 0.0f;
-                            float gx = target.posX + rp.state.velX * lead;
-                            float gy = target.posY + rp.state.velY * lead;
-                            float gz = target.posZ;
-                            float goalDelta = Math::Dist3D(gx, gy, gz, rp.lastWalkGoalX, rp.lastWalkGoalY, rp.lastWalkGoalZ);
-                            bool needTask = (rp.lastWalkTaskMs == 0) ||
-                                            (moveMode != rp.lastWalkMode) ||
-                                            (goalDelta > 1.6f && (nowMs - rp.lastWalkTaskMs) >= 350u) ||
-                                            ((nowMs - rp.lastWalkTaskMs) >= 1100u);
-                            if (needTask) {
-                                rp.lastWalkTaskMs = nowMs;
-                                rp.lastWalkMode   = moveMode;
-                                rp.lastWalkGoalX  = gx;
-                                rp.lastWalkGoalY  = gy;
-                                rp.lastWalkGoalZ  = gz;
-                                iv::TaskGoStraightToCoord(rp.ped, gx, gy, gz, moveMode, 3200u);
-                            }
-                        } else if (!inAir && !climbingNow && rp.lastWalkTaskMs != 0u) {
-                            // Stop the predicted walk once the avatar reaches a stationary pose.
-                            iv::ClearCharTasks(rp.ped);
-                            rp.lastWalkTaskMs = 0;
-                        }
-                    }
+                    UpdateOnFoot(rp, localPed, nowMs, dt, desiredRemWep, wantRemAim, wantRemShoot);
                 }
             }
 
@@ -785,6 +636,216 @@ public:
     }
 
 private:
+    static void UpdateOnFoot(RemotePlayer& rp, iv::Ped localPed, uint32_t nowMs, float dt,
+                             uint32_t desiredRemWep, bool wantRemAim, bool wantRemShoot) {
+        // Render-delayed interpolated pose from the snapshot ring
+        ext::RemotePlayerPose target{};
+        ext::RemotePlayerPose pa{}, pb{};
+        float alpha = 0.0f, extrapSec = 0.0f;
+        if (rp.poses.Sample(nowMs, pa, pb, alpha, extrapSec)) {
+            ext::BlendPlayerPose(pa, pb, alpha, extrapSec, target);
+        } else {
+            target.posX    = rp.state.posX;
+            target.posY    = rp.state.posY;
+            target.posZ    = rp.state.posZ;
+            target.heading = rp.state.heading;
+        }
+
+        float cx = 0, cy = 0, cz = 0, ch = 0;
+        iv::GetCharCoordinates(rp.ped, &cx, &cy, &cz);
+        iv::GetCharHeading(rp.ped, &ch);
+        float d = Math::Dist3D(cx, cy, cz, target.posX, target.posY, target.posZ);
+        float dz = std::fabs(cz - target.posZ);
+        float speed = std::sqrt(rp.state.velX * rp.state.velX + rp.state.velY * rp.state.velY);
+        using ASP = policy::AimShootAnimPolicy;
+        const auto wantAimMode = ASP::DesiredMode(false, wantRemAim, wantRemShoot, desiredRemWep);
+        const bool gunCombat   = (wantAimMode != ASP::Mode::Idle);
+        bool meleeCombat = (rp.state.flags & PF_MELEE) != 0;
+        bool combatStance = gunCombat || meleeCombat;
+        bool inAir = (rp.state.flags & PF_JUMPING) != 0;
+
+        const bool climbingNow = policy::RemoteAnimPolicy::IsClimbing(
+            rp.state.flags, rp.state.velZ, speed);
+        if (climbingNow && !rp.lastClimbing) {
+            iv::TaskClimb(rp.ped, true);
+            rp.lastWalkTaskMs = 0;
+            rp.lastAimMode = ASP::Mode::Idle;
+        } else if (inAir && !rp.lastJumping && !climbingNow && !combatStance) {
+            iv::TaskJump(rp.ped, false);
+            rp.lastWalkTaskMs = 0;
+        }
+        rp.lastJumping = inAir;
+        rp.lastClimbing = climbingNow;
+        if (climbingNow && d < 7.5f) return;
+
+        if (UpdateCover(rp, nowMs, target, speed, combatStance)) return;
+
+        // CRITICAL for GTA IV animations: SetCharCoordinatesNoOffset resets active
+        // locomotion/melee tasks into an A-pose and SetCharHeading fights CTaskComplexGun!
+        if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
+                                       cz - target.posZ, rp.poses.teleportSnapDist) ||
+            d > 7.5f || dz > 2.5f) {
+            iv::SetCharCoordinatesNoOffset(rp.ped, target.posX, target.posY, target.posZ);
+            iv::SetCharHeading(rp.ped, target.heading);
+            rp.lastWalkTaskMs = 0;
+            rp.lastAimMode    = ASP::Mode::Idle;
+        } else if ((inAir && dz > 0.45f) || (gunCombat && d > 3.2f)) {
+            float a = 1.0f - std::exp((inAir ? -18.0f : -10.0f) * dt);
+            iv::SetCharCoordinatesNoOffset(rp.ped,
+                                           Math::Lerp(cx, target.posX, a),
+                                           Math::Lerp(cy, target.posY, a),
+                                           Math::Lerp(cz, target.posZ, a));
+            if (!gunCombat) {
+                iv::SetCharHeading(rp.ped, Math::LerpAngleDeg(ch, target.heading, a));
+            }
+        } else if (!gunCombat && speed <= 0.35f && d <= 0.65f) {
+            // Standing still (idle): gently settle heading without breaking aim/idle stance
+            float hd = target.heading - ch;
+            while (hd > 180.0f) hd -= 360.0f;
+            while (hd < -180.0f) hd += 360.0f;
+            if (std::fabs(hd) > 12.0f) {
+                float a = 1.0f - std::exp(-8.0f * dt);
+                iv::SetCharHeading(rp.ped, Math::LerpAngleDeg(ch, target.heading, a));
+            }
+        }
+
+        // Ducking & combat/locomotion tasks (throttled so aim/shoot/walk cycles NEVER restart)
+        bool wantDuck = policy::ShouldRemotePedDuck(rp.state.flags);
+        if (iv::IsCharDucking(rp.ped) != wantDuck) {
+            iv::SetCharDucking(rp.ped, wantDuck);
+        }
+
+        float ax = rp.state.aimX, ay = rp.state.aimY, az = rp.state.aimZ;
+        ASP::SanitizeAimPoint(cx, cy, cz, target.heading, ax, ay, az);
+        int32_t aimSt = 7;
+        if (rp.lastAimMode == ASP::Mode::Shoot) {
+            iv::GetScriptTaskStatus(rp.ped, 0x24u, &aimSt);
+        } else if (rp.lastAimMode == ASP::Mode::Aim) {
+            iv::GetScriptTaskStatus(rp.ped, 0x23u, &aimSt);
+        }
+        const bool aimTaskDone = (aimSt != 0 && aimSt != 1);
+        const bool aimShifted  = ASP::AimDirectionShifted(cx, cy, cz, rp.lastAimX, rp.lastAimY, rp.lastAimZ, ax, ay, az);
+        const auto aimAct = ASP::Decide(rp.lastAimMode, wantAimMode, aimTaskDone, rp.lastTaskMs, nowMs, aimShifted);
+
+        if (gunCombat) {
+            if (aimAct == ASP::Action::IssueShoot) {
+                rp.lastTaskMs     = (nowMs != 0u) ? nowMs : 1u;
+                rp.lastWalkTaskMs = 0;
+                rp.lastAimMode    = ASP::Mode::Shoot;
+                rp.lastAimX = ax; rp.lastAimY = ay; rp.lastAimZ = az;
+                iv::TaskShootAtCoord(rp.ped, ax, ay, az, ASP::kShootDurationMs, ASP::kShootModeFullAuto);
+            } else if (aimAct == ASP::Action::IssueAim) {
+                rp.lastTaskMs     = (nowMs != 0u) ? nowMs : 1u;
+                rp.lastWalkTaskMs = 0;
+                rp.lastAimMode    = ASP::Mode::Aim;
+                rp.lastAimX = ax; rp.lastAimY = ay; rp.lastAimZ = az;
+                iv::TaskAimGunAtCoord(rp.ped, ax, ay, az, ASP::kAimDurationMs);
+            }
+        } else {
+            const bool willMove = (!meleeCombat && !inAir && (speed > 0.35f || d > 0.65f));
+            if (aimAct == ASP::Action::ClearToIdle) {
+                rp.lastAimMode = ASP::Mode::Idle;
+                if (!meleeCombat && !willMove) {
+                    iv::ClearCharTasks(rp.ped);
+                }
+            }
+            if (meleeCombat) {
+                if (nowMs - rp.lastTaskMs >= 900u) {
+                    rp.lastTaskMs = nowMs;
+                    rp.lastWalkTaskMs = 0;
+                    std::vector<iv::Ped> nearPeds;
+                    iv::GetAllPedHandles(nearPeds);
+                    iv::Ped bestTarget = 0;
+                    float bestDist = 5.5f;
+                    for (iv::Ped cand : nearPeds) {
+                        if (cand == rp.ped || cand == localPed || iv::IsCharDead(cand) || iv::IsCharInAnyCar(cand)) continue;
+                        float tx = 0, ty = 0, tz = 0;
+                        iv::GetCharCoordinates(cand, &tx, &ty, &tz);
+                        float td = Math::Dist3D(cx, cy, cz, tx, ty, tz);
+                        if (td < bestDist && (iv::IsPedInCombat(cand) || td < 2.8f)) {
+                            bestDist = td;
+                            bestTarget = cand;
+                        }
+                    }
+                    if (bestTarget != 0) {
+                        iv::TaskCombat(rp.ped, bestTarget);
+                    } else {
+                        iv::TaskTurnCharToFaceCoord(rp.ped, ax, ay, az);
+                    }
+                }
+            } else if (willMove) {
+                uint32_t moveMode = ((rp.state.flags & PF_ON_FOOT_SPRINT) != 0 || speed > 4.6f || d > 4.2f) ? 4u
+                                  : (((rp.state.flags & PF_ON_FOOT_RUN) != 0 || speed > 2.2f || d > 2.0f) ? 3u : 2u);
+                float lead = (speed > 0.35f) ? 1.1f : 0.0f;
+                float gx = target.posX + rp.state.velX * lead;
+                float gy = target.posY + rp.state.velY * lead;
+                float gz = target.posZ;
+                float goalDelta = Math::Dist3D(gx, gy, gz, rp.lastWalkGoalX, rp.lastWalkGoalY, rp.lastWalkGoalZ);
+                bool needTask = (rp.lastWalkTaskMs == 0) ||
+                                (moveMode != rp.lastWalkMode) ||
+                                (goalDelta > 1.6f && (nowMs - rp.lastWalkTaskMs) >= 350u) ||
+                                ((nowMs - rp.lastWalkTaskMs) >= 1100u);
+                if (needTask) {
+                    rp.lastWalkTaskMs = nowMs;
+                    rp.lastWalkMode   = moveMode;
+                    rp.lastWalkGoalX  = gx;
+                    rp.lastWalkGoalY  = gy;
+                    rp.lastWalkGoalZ  = gz;
+                    iv::TaskGoStraightToCoord(rp.ped, gx, gy, gz, moveMode, 3200u);
+                }
+            } else if (!inAir && !climbingNow && rp.lastWalkTaskMs != 0u) {
+                // Stop the predicted walk once the avatar reaches a stationary pose.
+                iv::ClearCharTasks(rp.ped);
+                rp.lastWalkTaskMs = 0;
+            }
+        }
+    }
+
+    static bool UpdateRagdoll(RemotePlayer& rp, uint32_t nowMs) {
+        if (!policy::RemoteAnimPolicy::ShouldHoldRagdoll(rp.state.flags)) {
+            rp.ragdollTaskMs = 0;
+            return (rp.state.flags & PF_DEAD) != 0;
+        }
+
+        if (rp.ragdollTaskMs == 0) {
+            ClearCarEnter(rp, false);
+            rp.carExitAnimStartMs = 0;
+            iv::ClearCharTasks(rp.ped);
+            if (iv::IsCharInAnyCar(rp.ped)) {
+                iv::WarpCharFromCarToCoord(rp.ped, rp.state.posX, rp.state.posY,
+                    policy::PedVerticalSyncPolicy::CenterZToFeetZ(rp.state.posZ));
+            }
+            rp.lastWalkTaskMs = 0;
+            rp.coverTaskMs = 0;
+            rp.lastAimMode = policy::AimShootAnimPolicy::Mode::Idle;
+            iv::SwitchPedToRagdoll(rp.ped, 650u);
+            rp.ragdollTaskMs = nowMs ? nowMs : 1u;
+        } else if (!iv::IsPedRagdoll(rp.ped) && nowMs - rp.ragdollTaskMs >= 650u) {
+            iv::SwitchPedToRagdoll(rp.ped, 650u);
+            rp.ragdollTaskMs = nowMs ? nowMs : 1u;
+        }
+        return true;
+    }
+
+    static bool UpdateCover(RemotePlayer& rp, uint32_t nowMs, const ext::RemotePlayerPose& target,
+                            float speed, bool attacking) {
+        if (!policy::RemoteAnimPolicy::ShouldUseCoverTask(rp.state.flags, attacking, speed)) {
+            if (rp.coverTaskMs != 0) {
+                iv::ClearCharTasks(rp.ped);
+                rp.coverTaskMs = 0;
+            }
+            return false;
+        }
+        if (rp.coverTaskMs == 0 || (!iv::IsPedInCover(rp.ped) && nowMs - rp.coverTaskMs >= 800u)) {
+            iv::TaskPutCharIntoCover(rp.ped, target.posX, target.posY, target.posZ, 1500u);
+            rp.coverTaskMs = nowMs ? nowMs : 1u;
+            rp.lastWalkTaskMs = 0;
+            rp.lastAimMode = policy::AimShootAnimPolicy::Mode::Idle;
+        }
+        if (!iv::IsPedInCover(rp.ped) && !iv::IsCharDucking(rp.ped)) iv::SetCharDucking(rp.ped, true);
+        return true;
+    }
+
     bool UpdateVehicle(RemotePlayer& rp, bool isHost, uint32_t nowMs,
                        uint32_t weapon, bool wantAim, bool wantShoot) {
         const int8_t seat = rp.state.seatIndex;

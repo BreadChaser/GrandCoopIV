@@ -371,6 +371,16 @@ inline void TaskAimGunAtCoord(Ped ped, float x, float y, float z, uint32_t durat
 inline void TaskCombat(Ped ped, Ped target) {
     Call<void>(0x1F157FD3u, ped, target);
 }
+inline bool IsPedClimbing(Ped ped) {
+    return Call<bool>(0x66F5118Fu, ped);
+}
+inline void SwitchPedToRagdoll(Ped ped, uint32_t durationMs) {
+    Call<bool>(0x1A0F56C5u, ped, 0u, durationMs, true, true, true, false);
+}
+// CE native wrapper 0x00BB9CE0 passes a position and a duration in milliseconds.
+inline void TaskPutCharIntoCover(Ped ped, float x, float y, float z, uint32_t durationMs) {
+    Call<void>(0x1FDD4860u, ped, x, y, z, durationMs);
+}
 inline bool IsPedRagdoll(Ped ped) {
     return Call<uint32_t>(0x3E251ADEu, ped) != 0;
 }

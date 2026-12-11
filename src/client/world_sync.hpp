@@ -1081,7 +1081,7 @@ private:
         const bool localShotNow = iv::IsCharShooting(localPed) ||
             policy::AimShootAnimPolicy::IsShotLatched(lastLocalShotMs_, nowMs);
 
-        uint32_t flags = PF_NONE;
+        uint32_t flags = PF_EXPLICIT_ANIM;
         if (iv::IsCharDead(localPed))         flags |= PF_DEAD;
         if (iv::IsCharDucking(localPed))      flags |= PF_DUCKING;
         if (localShotNow)                     flags |= PF_SHOOTING;
@@ -1136,7 +1136,11 @@ private:
                 }
             }
         }
-        if (!inVeh && iv::IsPedInCover(localPed)) flags |= PF_IN_COVER;
+        if (!inVeh) {
+            if (iv::IsPedInCover(localPed)) flags |= PF_IN_COVER;
+            if (iv::IsPedClimbing(localPed)) flags |= PF_CLIMBING;
+            if (iv::IsPedRagdoll(localPed)) flags |= PF_RAGDOLL;
+        }
         ps.flags = flags;
         net.SendUnreliable(MsgType::PlayerState, ps);
     }

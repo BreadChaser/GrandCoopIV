@@ -71,6 +71,9 @@ enum PlayerFlags : uint32_t {
     PF_IN_CUTSCENE  = 1u << 8,
     PF_MELEE        = 1u << 9,
     PF_IN_COVER     = 1u << 10,
+    PF_RAGDOLL      = 1u << 11,
+    PF_CLIMBING     = 1u << 12,
+    PF_EXPLICIT_ANIM = 1u << 13,
 };
 
 enum VehicleFlags : uint16_t {

@@ -24,10 +24,6 @@ inline bool ShouldBlockLocalMissionStart(bool connected, bool isHost, bool isMis
 
 // A remote ped that is ducking or taking cover should visually duck so it
 // hides behind cover instead of standing bolt upright.
-inline bool ShouldRemotePedDuck(uint32_t playerFlags) {
-    return (playerFlags & (PF_DUCKING | PF_IN_COVER)) != 0;
-}
-
 // Wrap-safe unsigned 32-bit millisecond timestamp comparison.
 // Negative when `a` is before `b`, positive when `a` is after `b`
 // (valid for differences below 2^31 ms, i.e. ~24.9 days).
@@ -610,51 +606,6 @@ struct VehicleVisualPolicy {
             return true;
         }
         return false;
-    }
-};
-
-// ---------------------------------------------------------------------------
-// RemoteAnimPolicy: decides when a remote ped may play a smooth enter/exit car
-// animation instead of an instant teleport, and when a rising climb edge should
-// replay. Keeps remote avatars fluid without ever warping a moving car.
-// ---------------------------------------------------------------------------
-struct RemoteAnimPolicy {
-    static constexpr float    kSmoothEnterMaxDistM = 5.0f;
-    static constexpr float    kSmoothCarMaxSpeedMps = 2.0f;
-    static constexpr uint32_t kEnterTimeoutMs      = 1800u;
-    static constexpr uint32_t kExitTimeoutMs       = 1400u;
-
-    static bool ShouldResetPlayerPose(const PlayerStatePayload& prev, const PlayerStatePayload& next,
-                                      float teleportSnapDist) {
-        const bool respawned = (prev.flags & PF_DEAD) != 0 && (next.flags & PF_DEAD) == 0;
-        return respawned || prev.episode != next.episode ||
-               ShouldTeleportSnap(next.posX - prev.posX, next.posY - prev.posY, next.posZ - prev.posZ,
-                                  teleportSnapDist);
-    }
-
-    static bool ShouldCancelCarEnter(int32_t pendingVehicle, int8_t pendingSeat,
-                                     int32_t desiredVehicle, int8_t desiredSeat) {
-        return pendingVehicle != 0 &&
-               (pendingVehicle != desiredVehicle || pendingSeat != desiredSeat);
-    }
-
-    static bool ShouldUseSmoothCarEnter(float pedToCarDistM, float carSpeedMps,
-                                        uint32_t animStartMs, uint32_t nowMs) {
-        if (!(pedToCarDistM <= kSmoothEnterMaxDistM && carSpeedMps <= kSmoothCarMaxSpeedMps)) {
-            return false;
-        }
-        return animStartMs == 0 ||
-               TimeDiffMs(nowMs, animStartMs) < static_cast<int32_t>(kEnterTimeoutMs);
-    }
-
-    static bool ShouldUseSmoothCarExit(float carSpeedMps, uint32_t animStartMs, uint32_t nowMs) {
-        if (!(carSpeedMps <= kSmoothCarMaxSpeedMps)) return false;
-        return animStartMs == 0 ||
-               TimeDiffMs(nowMs, animStartMs) < static_cast<int32_t>(kExitTimeoutMs);
-    }
-
-    static bool ShouldTriggerClimb(float velZ, float horizSpeed, bool inAir, bool wasClimbing) {
-        return !wasClimbing && !inAir && velZ >= 1.3f && horizSpeed <= 2.6f;
     }
 };
 
