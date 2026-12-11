@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,7 @@ namespace gciv {
 //   +0x2BD0  int16_t   m_nCurrentLineIdx
 //   +0x2BD2  uint8_t   m_bDisplaySubtitles
 //   +0x2BD3  uint8_t   m_bAddToBrief
+//   +0x2DF0  uint32_t[9] active speaker ped references
 //   +0x2E38  char[9][64] activeSpeakerVoice
 class ConversationSync {
 public:
@@ -36,21 +38,62 @@ public:
     static constexpr size_t    kConvReadableLen = 0x32C2u;
 
     void Reset() {
-        hostConvWasActive_   = false;
-        lastHostConvFp_      = 0;
-        lastHostConvId_      = 0;
-        lastHostConvLines_   = 0;
-        maxObservedHostLine_ = -1;
-        partnerAsm_.Reset();
+        ResetHostObservation();
+        ResetPartnerPlayback();
+        source_ = {};
+        earlyFragments_.clear();
         partnerPendingGxts_.clear();
-        lastStartedConvId_   = 0;
-        lastStartedConvMs_   = 0;
+    }
+
+    void OnAuthority(const NetClient& net, uint32_t nowMs) {
+        if (!source_.Update(net.GetHostPlayerId(), net.GetLocalPlayerId(),
+                            net.GetHostSinceSequence())) return;
+        ResetHostObservation();
+        ResetPartnerPlayback();
+        for (auto it = earlyFragments_.begin(); it != earlyFragments_.end();) {
+            const auto route = source_.Classify(it->sender, it->sequence);
+            if (route == policy::ConversationSource::Route::Hold &&
+                nowMs - it->receivedMs < policy::ConversationAssembly::kStaleAssemblyMs) {
+                ++it;
+                continue;
+            }
+            const auto fragment = *it;
+            it = earlyFragments_.erase(it);
+            if (route == policy::ConversationSource::Route::Apply &&
+                nowMs - fragment.receivedMs < policy::ConversationAssembly::kStaleAssemblyMs) {
+                ApplyFragment(fragment.cmd, fragment.receivedMs);
+            }
+        }
+    }
+
+    void Receive(const CoopCmdPayload& cmd, uint32_t sender, uint32_t sequence,
+                 const NetClient& net, uint32_t nowMs) {
+        OnAuthority(net, nowMs);
+        using Route = policy::ConversationSource::Route;
+        switch (source_.Classify(sender, sequence)) {
+            case Route::Drop:
+                break;
+            case Route::Apply:
+                ApplyFragment(cmd, nowMs);
+                break;
+            case Route::Hold:
+                // One full CNV2 message is at most 9 speakers, 50 lines,
+                // 50 split subtitles, a header and an abort.
+                while (!earlyFragments_.empty() &&
+                       nowMs - earlyFragments_.front().receivedMs >=
+                           policy::ConversationAssembly::kStaleAssemblyMs) {
+                    earlyFragments_.pop_front();
+                }
+                if (earlyFragments_.size() == 128u) earlyFragments_.pop_front();
+                earlyFragments_.push_back({cmd, sender, sequence, nowMs});
+                break;
+        }
     }
 
     template <typename FlushGxtsFn>
     void PollHost(uint32_t nowMs, NetClient& net, float lx, float ly, float lz,
                   FlushGxtsFn&& flushGxtsFn) {
-        if (!net.IsConnected()) return;
+        if (!net.IsConnected() || ObserveOwnedPlayback()) return;
         uintptr_t exeBase = IVHooks::Instance().GetExeBase();
         if (exeBase == 0) return;
 
@@ -236,27 +279,28 @@ public:
         }
     }
 
-    // Returns true if cmdStr was handled (CNV2:*).
-    bool OnPartnerSysCmd(const char* cmdStr, const CoopCmdPayload& cmd, uint32_t nowMs) {
-        if (!cmdStr || std::strncmp(cmdStr, "CNV2:", 5) != 0) return false;
+    void ApplyFragment(const CoopCmdPayload& cmd, uint32_t nowMs) {
+        char text[sizeof(cmd.text) + 1u]{};
+        std::memcpy(text, cmd.text, sizeof(cmd.text));
+        const char* cmdStr = text + 5; // caller identified the @SYS:CNV2: prefix
         const uint32_t convId = cmd.netId;
-        if (convId == 0u) return true;
+        if (convId == 0u || (abortedConvId_ != 0u &&
+            static_cast<int32_t>(convId - abortedConvId_) <= 0)) return;
 
         if (std::strcmp(cmdStr, "CNV2:A") == 0) {
-            if (convId == lastStartedConvId_) {
-                iv::AbortScriptedConversation(false);
-                GCIV_LOG("ConversationSync: Partner aborted synced conv#%u", convId);
-            } else if (convId == partnerAsm_.convId && !partnerAsm_.started) {
+            abortedConvId_ = convId;
+            if (convId == playbackOwner_.Id()) StopOwnedPlayback();
+            if (convId == partnerAsm_.convId) {
                 partnerAsm_.Reset();
             }
-            return true;
+            return;
         }
         if (std::strncmp(cmdStr, "CNV2:H:", 7) == 0) {
             unsigned phone = 0, sub = 1, brief = 0, nSpk = 0, nLines = 0;
             if (std::sscanf(cmdStr + 7, "%u:%u:%u:%u:%u", &phone, &sub, &brief, &nSpk, &nLines) == 5) {
                 partnerAsm_.OnHeader(convId, phone != 0, sub != 0, brief != 0, nSpk, nLines, nowMs);
             }
-            return true;
+            return;
         }
         if (std::strncmp(cmdStr, "CNV2:S:", 7) == 0) {
             unsigned spk = 0;
@@ -264,7 +308,7 @@ public:
             if (std::sscanf(cmdStr + 7, "%u:%55s", &spk, voice) == 2 && voice[0] != '\0') {
                 partnerAsm_.OnSpeaker(convId, spk, voice, nowMs);
             }
-            return true;
+            return;
         }
         if (std::strncmp(cmdStr, "CNV2:L:", 7) == 0) {
             unsigned lineIdx = 0, spk = 0, rawFlag = 0;
@@ -281,7 +325,7 @@ public:
                     partnerAsm_.OnLine(convId, lineIdx, spk, listener, rawFlag, rest, nullptr, nowMs);
                 }
             }
-            return true;
+            return;
         }
         if (std::strncmp(cmdStr, "CNV2:K:", 7) == 0) {
             unsigned lineIdx = 0;
@@ -289,13 +333,13 @@ public:
             if (std::sscanf(cmdStr + 7, "%u:%55s", &lineIdx, subKey) == 2 && subKey[0] != '\0') {
                 partnerAsm_.OnSubKey(convId, lineIdx, subKey, nowMs);
             }
-            return true;
+            return;
         }
-        return true;
     }
 
     void TickPartner(uint32_t nowMs, float lx, float ly, float lz,
                      bool partnerInCutscene, NetClient* net) {
+        ObserveOwnedPlayback();
         // Prune loaded or timed-out pending GXT entries
         for (auto it = partnerPendingGxts_.begin(); it != partnerPendingGxts_.end();) {
             const bool loaded = iv::HasThisAdditionalTextLoaded(it->name.c_str(), it->slot);
@@ -349,20 +393,12 @@ public:
             iv::StartScriptConversation(partnerAsm_.displaySub, partnerAsm_.addToBrief);
         }
 
-        const int32_t lineNow = iv::GetCurrentScriptedConversationLine();
-        bool activeNow = (lineNow >= 0);
-        if (!activeNow) {
-            uintptr_t exeBase = IVHooks::Instance().GetExeBase();
-            if (exeBase != 0) {
-                const uint8_t* base = reinterpret_cast<const uint8_t*>(exeBase + kConvStructRva);
-                if (IsReadableMemory(base, 16u)) {
-                    activeNow = (base[0x0008u] != 0);
-                }
-            }
-        }
+        int16_t lineNow = -1;
+        const uint64_t signature = NativePlaybackSignature(lineNow);
+        const bool activeNow = (signature != 0u);
+        playbackOwner_.Record(partnerAsm_.convId, signature, lineNow);
 
         partnerAsm_.started = true;
-        lastStartedConvId_  = partnerAsm_.convId;
         lastStartedConvMs_  = (nowMs != 0u) ? nowMs : 1u;
 
         GCIV_LOG("ConversationSync: Partner started conv#%u (phone=%d sub=%d spk=%u lines=%u active=%d l0='%s')",
@@ -384,6 +420,13 @@ public:
     }
 
 private:
+    struct EarlyFragment {
+        CoopCmdPayload cmd;
+        uint32_t sender;
+        uint32_t sequence;
+        uint32_t receivedMs;
+    };
+
     struct HostLine {
         uint8_t spk      = 0;
         int8_t  listener = 9;
@@ -397,6 +440,61 @@ private:
         std::string name;
         uint32_t    reqMs = 0;
     };
+
+    void ResetHostObservation() {
+        hostConvWasActive_   = false;
+        lastHostConvFp_      = 0;
+        lastHostConvId_      = 0;
+        lastHostConvLines_   = 0;
+        maxObservedHostLine_ = -1;
+    }
+
+    void ResetPartnerPlayback() {
+        StopOwnedPlayback();
+        partnerAsm_.Reset();
+        abortedConvId_ = 0;
+        lastStartedConvMs_ = 0;
+    }
+
+    bool ObserveOwnedPlayback() {
+        if (playbackOwner_.Id() == 0u) return false;
+        int16_t line = -1;
+        const uint64_t signature = NativePlaybackSignature(line);
+        return playbackOwner_.Observe(signature, line);
+    }
+
+    void StopOwnedPlayback() {
+        const uint32_t id = playbackOwner_.Id();
+        if (!ObserveOwnedPlayback()) return;
+        playbackOwner_ = {};
+        iv::AbortScriptedConversation(false);
+        GCIV_LOG("ConversationSync: Partner aborted synced conv#%u", id);
+    }
+
+    static uint64_t NativePlaybackSignature(int16_t& line) {
+        const uintptr_t exeBase = IVHooks::Instance().GetExeBase();
+        if (exeBase == 0u) return 0u;
+        const auto* base = reinterpret_cast<const uint8_t*>(exeBase + kConvStructRva);
+        if (!IsReadableMemory(base, kConvReadableLen) || base[0x0008u] == 0u) return 0u;
+        std::memcpy(&line, base + 0x2BD0u, sizeof(line));
+
+        uint64_t hash = 14695981039346656037ULL;
+        FnvByte(hash, base[0x000Au]);
+        FnvByte(hash, base[0x2BD2u]);
+        FnvByte(hash, base[0x2BD3u]);
+        for (uint32_t i = 0; i < policy::ConversationAssembly::kMaxLines; ++i) {
+            const uint8_t* clip = base + 0x15ECu + i * 0x70u;
+            int32_t speaker = -1;
+            std::memcpy(&speaker, clip, sizeof(speaker));
+            if (speaker < 0 || clip[0x04u] == 0u) break;
+            // Skip mutable audio playback fields between listener and speech flag.
+            for (size_t j = 0; j < 0x68u; ++j) FnvByte(hash, clip[j]);
+            FnvByte(hash, clip[0x6Cu]);
+        }
+        for (size_t i = 0; i < 9u * sizeof(uint32_t); ++i) FnvByte(hash, base[0x2DF0u + i]);
+        for (size_t i = 0; i < 9u * 64u; ++i) FnvByte(hash, base[0x2E38u + i]);
+        return hash;
+    }
 
     static bool IsReadableMemory(const void* ptr, size_t minBytes) {
         uintptr_t a = reinterpret_cast<uintptr_t>(ptr);
@@ -460,8 +558,11 @@ private:
     int16_t  maxObservedHostLine_ = -1;
 
     policy::ConversationAssembly partnerAsm_{};
+    policy::ConversationSource  source_{};
+    policy::ConversationPlaybackOwner playbackOwner_{};
+    std::deque<EarlyFragment>   earlyFragments_;
     std::vector<PendingGxt>      partnerPendingGxts_;
-    uint32_t                     lastStartedConvId_ = 0;
+    uint32_t                     abortedConvId_ = 0;
     uint32_t                     lastStartedConvMs_ = 0;
 };
 

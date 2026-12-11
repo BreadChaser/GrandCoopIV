@@ -6,6 +6,60 @@
 namespace gciv {
 namespace policy {
 
+class ConversationSource {
+public:
+    enum class Route { Drop, Hold, Apply };
+
+    bool Update(uint32_t hostId, uint32_t localId, uint32_t roleSequence) {
+        if (localId == 0u) return false;
+        if (localId_ != 0u && static_cast<int32_t>(roleSequence - roleSequence_) <= 0) return false;
+        hostId_ = hostId;
+        localId_ = localId;
+        roleSequence_ = roleSequence;
+        return true;
+    }
+
+    Route Classify(uint32_t senderId, uint32_t sequence) const {
+        if (senderId == 0u || senderId == localId_) return Route::Drop;
+        if (localId_ == 0u) return Route::Hold;
+        if (static_cast<int32_t>(sequence - roleSequence_) <= 0) return Route::Drop;
+        return senderId == hostId_ ? Route::Apply : Route::Hold;
+    }
+
+private:
+    uint32_t hostId_ = 0;
+    uint32_t localId_ = 0;
+    uint32_t roleSequence_ = 0;
+};
+
+// Remember the native conversation we created. If the game replaces it or
+// starts it again, releasing the network playback must leave local speech alone.
+class ConversationPlaybackOwner {
+public:
+    void Record(uint32_t id, uint64_t signature, int16_t line) {
+        id_ = signature != 0u ? id : 0u;
+        signature_ = signature;
+        lastLine_ = line;
+    }
+
+    bool Observe(uint64_t signature, int16_t line) {
+        if (id_ == 0u) return false;
+        if (signature != signature_ || line < lastLine_) {
+            *this = {};
+            return false;
+        }
+        lastLine_ = line;
+        return true;
+    }
+
+    uint32_t Id() const { return id_; }
+
+private:
+    uint32_t id_ = 0;
+    uint64_t signature_ = 0;
+    int16_t lastLine_ = -1;
+};
+
 // Pure portable order-independent reassembly & gating policy for GTA IV
 // scripted conversations and mobile phone calls (CNV2 protocol).
 struct ConversationAssembly {
@@ -76,8 +130,8 @@ struct ConversationAssembly {
 
     bool AcceptConvId(uint32_t id, uint32_t nowMs) {
         if (id == 0u) return false;
-        if (convId != 0u && id < convId) return false;
-        if (id > convId) {
+        if (convId != 0u && static_cast<int32_t>(id - convId) < 0) return false;
+        if (id != convId) {
             Reset();
             convId = id;
             receivedMs = nowMs;

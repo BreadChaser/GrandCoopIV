@@ -268,6 +268,8 @@ public:
                 break;
             }
             if (n < static_cast<int>(sizeof(PacketHeader))) continue;
+            if (from.sin_family != AF_INET || from.sin_port != serverAddr_.sin_port ||
+                from.sin_addr.s_addr != serverAddr_.sin_addr.s_addr) continue;
 
             PacketHeader hdr{};
             std::memcpy(&hdr, buf, sizeof(hdr));
@@ -393,6 +395,7 @@ public:
     bool     IsHost() const           { return IsConnected() && hostRole_.IsHost(localPlayerId_); }
     uint32_t GetLocalPlayerId() const { return localPlayerId_; }
     uint32_t GetHostPlayerId() const  { return hostRole_.HostPlayerId(); }
+    uint32_t GetHostSinceSequence() const { return hostRole_.HostSinceSequence(); }
     uint32_t GetPingMs() const        { return pingMs_; }
     const std::string& GetServerName() const { return serverName_; }
     const std::string& GetStatusText() const { return lastStatus_; }

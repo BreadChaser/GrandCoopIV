@@ -201,6 +201,15 @@ public:
         captureEnabled_.store(enabled);
     }
 
+    void OnConversationAuthority(const NetClient& net, uint32_t nowMs) {
+        convSync_.OnAuthority(net, nowMs);
+    }
+
+    void OnConversationFragment(const CoopCmdPayload& cmd, uint32_t sender, uint32_t sequence,
+                                const NetClient& net, uint32_t nowMs) {
+        convSync_.Receive(cmd, sender, sequence, net, nowMs);
+    }
+
     // Drain captured Host script events and relay to all Partners reliably
     void TickHost(uint32_t nowMs, NetClient& net, float lx, float ly, float lz) {
         if (!installed_) Install();
@@ -545,7 +554,6 @@ public:
         if (!cmdStr || !cmdStr[0]) return;
         const uint32_t nowMs = GetTickCount();
         if (objPickup_.ApplyPartner(cmdStr, cmd)) return;
-        if (convSync_.OnPartnerSysCmd(cmdStr, cmd, nowMs)) return;
         if (std::strncmp(cmdStr, "IPL+:", 5) == 0) {
             const char* name = cmdStr + 5;
             if (name[0] != '\0') {

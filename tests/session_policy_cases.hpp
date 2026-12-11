@@ -94,9 +94,12 @@ inline void TestHostRoleAuthority(void (*Check)(bool, const char*)) {
     welcome.hostPlayerId = 3u;
     role.NormalizeWelcome(20u, welcome);
     Check(welcome.isHost == 1 && role.IsHost(3u), "hostRole.normalizesInitialWelcome");
+    Check(role.HostSinceSequence() == 20u, "hostRole.recordsInitialEpoch");
     Check(role.AcceptRole(24u, 5u), "hostRole.acceptsNewHost");
     Check(!role.AcceptRole(22u, 3u), "hostRole.rejectsLateRoleUpdate");
     Check(!role.IsHost(3u) && role.HostPlayerId() == 5u, "hostRole.retainsNewHost");
+    Check(role.AcceptRole(25u, 5u) && role.HostSinceSequence() == 24u,
+          "hostRole.sameHostUpdatePreservesEpoch");
 
     role = {};
     Check(role.AcceptRole(24u, 5u), "hostRole.acceptsRoleBeforeWelcome");
@@ -105,6 +108,7 @@ inline void TestHostRoleAuthority(void (*Check)(bool, const char*)) {
     role.NormalizeWelcome(20u, welcome);
     Check(welcome.playerId == 3u && welcome.hostPlayerId == 5u && welcome.isHost == 0,
           "hostRole.lateWelcomeKeepsIdentityAndUsesNewerRole");
+    Check(role.HostSinceSequence() == 24u, "hostRole.lateWelcomeKeepsNewerEpoch");
     Check(!role.AcceptRole(23u, 3u), "hostRole.lateWelcomeDoesNotRewindSequence");
 
     role = {};

@@ -1163,6 +1163,46 @@ static void TestVehicleOverrideLifecyclePolicy() {
 
 static void TestConversationAssembly() {
     using gciv::policy::ConversationAssembly;
+    using gciv::policy::ConversationPlaybackOwner;
+    using gciv::policy::ConversationSource;
+    using Route = ConversationSource::Route;
+
+    ConversationSource source;
+    Check(source.Classify(7u, 3u) == Route::Hold, "cnv.holdFragmentBeforeWelcome");
+    Check(source.Update(7u, 12u, 1u), "cnv.initialHost");
+    Check(source.Classify(7u, 3u) == Route::Apply, "cnv.applyStartupFragment");
+    Check(source.Classify(12u, 4u) == Route::Drop, "cnv.dropLocalSender");
+    Check(source.Classify(20u, 46u) == Route::Hold, "cnv.holdNewHostFragmentBeforeRole");
+    Check(source.Update(20u, 12u, 44u), "cnv.activateReplacementHost");
+    Check(source.Classify(7u, 41u) == Route::Drop, "cnv.dropDelayedOldHost");
+    Check(source.Classify(20u, 46u) == Route::Apply, "cnv.applyEarlyReplacementFragment");
+    Check(!source.Update(7u, 12u, 31u), "cnv.rejectStaleRole");
+    Check(source.Classify(20u, 47u) == Route::Apply, "cnv.validAfterStaleRole");
+    Check(source.Update(12u, 12u, 49u), "cnv.promotedLocalHost");
+    Check(source.Classify(20u, 51u) == Route::Hold, "cnv.neverApplyRemoteWhileHost");
+    Check(source.Update(20u, 12u, 52u), "cnv.sameHostStartsNewTenure");
+    Check(source.Classify(20u, 47u) == Route::Drop, "cnv.dropOlderTenureOfSameHost");
+    Check(source.Classify(20u, 53u) == Route::Apply, "cnv.applyCurrentTenure");
+
+    ConversationAssembly restarted{};
+    Check(restarted.OnHeader(5u, false, true, false, 0u, 1u, 100u), "cnv.oldHostConversation");
+    restarted.started = true;
+    Check(!restarted.OnHeader(1u, false, true, false, 0u, 1u, 110u), "cnv.oldEpochWouldRejectNewId");
+    restarted.Reset();
+    Check(restarted.OnLine(1u, 0u, 0u, 9, 0u, "R3_EA", nullptr, 110u), "cnv.newHostLowIdLine");
+    Check(restarted.OnHeader(1u, false, true, false, 0u, 1u, 120u) && restarted.IsComplete(),
+          "cnv.newHostLowIdReachesPlayback");
+
+    ConversationPlaybackOwner playback;
+    playback.Record(5u, 0xABCu, -1);
+    Check(playback.Observe(0xABCu, 0) && playback.Id() == 5u, "cnv.recognizeOwnAudio");
+    Check(!playback.Observe(0xABDu, 0) && playback.Id() == 0u, "cnv.preserveDifferentLocalAudio");
+    playback.Record(5u, 0xABCu, 2);
+    Check(!playback.Observe(0xABCu, -1), "cnv.preserveRestartedLocalAudio");
+    playback.Record(5u, 0xABCu, 0);
+    Check(!playback.Observe(0u, -1), "cnv.completedReplayCannotBeAborted");
+    playback.Record(5u, 0u, -1);
+    Check(playback.Id() == 0u, "cnv.failedStartDoesNotOwnLocalAudio");
 
     // 1. Out-of-order phone call reassembly: L1 -> K1 -> L0 -> S1 -> H -> S0
     ConversationAssembly a{};

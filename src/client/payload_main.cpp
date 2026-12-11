@@ -268,6 +268,7 @@ private:
                 std::memcpy(srv, w.serverName, 48);
                 std::string role = (w.isHost != 0 || w.playerId == w.hostPlayerId) ? "Mission Host" : "Co-op Partner";
                 hud_.PushToast(std::string("Connected to ") + (srv[0] ? srv : "Grand Coop IV") + " as " + role);
+                ScriptEnvSync::Instance().OnConversationAuthority(net_, nowMs);
                 world_.OnWelcome(w.hostPlayerId, w.playerId);
                 studio_.OnConnected(net_);
                 break;
@@ -301,6 +302,7 @@ private:
                 char hname[33] = {};
                 std::memcpy(hname, r.hostUsername, 32);
                 scriptedCamera_.OnRoleChanged(r.hostPlayerId, hdr.seq);
+                ScriptEnvSync::Instance().OnConversationAuthority(net_, nowMs);
                 world_.OnRoleUpdate(r.hostPlayerId, localId, hdr.seq, nowMs);
                 studio_.OnRoleChanged(r.hostPlayerId == localId);
                 if (r.hostPlayerId == localId) {
@@ -363,6 +365,11 @@ private:
                 if (len < sizeof(CoopCmdPayload)) break;
                 CoopCmdPayload cmd{};
                 std::memcpy(&cmd, data, sizeof(cmd));
+                if (cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
+                    std::strncmp(cmd.text, "@SYS:CNV2:", 10) == 0) {
+                    ScriptEnvSync::Instance().OnConversationFragment(cmd, hdr.senderId, hdr.seq, net_, nowMs);
+                    break;
+                }
                 if (!isHost && cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
                     std::strncmp(cmd.text, "@SYS:HWRD:", 10) == 0) {
                     studio_.ApplyHostWardrobeHex(cmd.text + 10);

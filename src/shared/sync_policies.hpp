@@ -52,6 +52,8 @@ class HostRoleAuthority {
 public:
     bool AcceptRole(uint32_t seq, uint32_t hostPlayerId) {
         if (!sequence_.Accept(seq)) return false;
+        if (!hasAuthority_ || hostPlayerId_ != hostPlayerId) hostSinceSequence_ = seq;
+        hasAuthority_ = true;
         hostPlayerId_ = hostPlayerId;
         return true;
     }
@@ -63,6 +65,7 @@ public:
     }
 
     uint32_t HostPlayerId() const { return hostPlayerId_; }
+    uint32_t HostSinceSequence() const { return hostSinceSequence_; }
 
     bool IsHost(uint32_t playerId) const {
         return playerId != 0 && playerId == hostPlayerId_;
@@ -71,6 +74,8 @@ public:
 private:
     LatestSequence sequence_;
     uint32_t hostPlayerId_ = 0;
+    uint32_t hostSinceSequence_ = 0;
+    bool hasAuthority_ = false;
 };
 
 inline float Clamp01(float v) {
