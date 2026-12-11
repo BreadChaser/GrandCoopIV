@@ -211,6 +211,12 @@ struct ConversationAssembly {
         return dt >= static_cast<int32_t>(kStaleAssemblyMs);
     }
 
+    static uint32_t FirstLineToRelay(int16_t currentLine, uint32_t totalLines) {
+        if (currentLine < 0) return 0u;
+        const uint32_t index = static_cast<uint32_t>(currentLine);
+        return index < totalLines ? index : totalLines;
+    }
+
     static bool ShouldAbortHostEarly(int16_t maxObservedLine, uint32_t totalLines) {
         if (totalLines == 0u) return false;
         return maxObservedLine >= 0 && static_cast<uint32_t>(maxObservedLine + 1) < totalLines;

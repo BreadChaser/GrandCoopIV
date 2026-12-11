@@ -190,6 +190,13 @@ public:
             return;
         }
 
+        // When observation resumes after joining or reconnecting, omit lines the
+        // host has already finished. Keep the full fingerprint and native indices
+        // above for change detection and early-abort tracking.
+        const uint32_t firstLine = policy::ConversationAssembly::FirstLineToRelay(curLine, numLines);
+        if (firstLine == numLines) return;
+        const uint32_t relayLines = numLines - firstLine;
+
         // Flush active Host GXTs immediately BEFORE sending CNV2 packets so Partner
         // receives GXT:<slot>:<name> (e.g. Rp8AUD) with zero 400ms poll lag!
         flushGxtsFn();
@@ -202,7 +209,7 @@ public:
             char buf[48];
             std::snprintf(buf, sizeof(buf), "CNV2:H:%u:%u:%u:%u:%u",
                           isPhone ? 1u : 0u, displaySub ? 1u : 0u, addToBrief ? 1u : 0u,
-                          numSpeakers, numLines);
+                          numSpeakers, relayLines);
             SendSysCmd(net, buf, lx, ly, lz, 0, convId);
         }
         // 2. Speaker packets (strictly 0..8)
@@ -213,8 +220,8 @@ public:
             SendSysCmd(net, buf, lx, ly, lz, 0, convId);
         }
         // 3. Line packets (preserving all 5 ADD_LINE_TO_CONVERSATION args, zero truncation)
-        for (uint32_t i = 0; i < numLines; ++i) {
-            const HostLine& ln = lines[i];
+        for (uint32_t i = 0; i < relayLines; ++i) {
+            const HostLine& ln = lines[firstLine + i];
             const bool distinctSub = (ln.subKey[0] != '\0' && std::strcmp(ln.subKey, ln.audioRef) != 0);
             char prefix[24];
             int pLen = std::snprintf(prefix, sizeof(prefix), "CNV2:L:%u:%u:%d:%u:",
@@ -251,11 +258,11 @@ public:
             }
         }
 
-        GCIV_LOG("ConversationSync: Host conv#%u (phone=%d sub=%d spk=%u lines=%u v0='%s' l0='%s') -> relaying",
-                 convId, isPhone ? 1 : 0, displaySub ? 1 : 0, numSpeakers, numLines,
-                 voices[0], lines[0].audioRef);
+        GCIV_LOG("ConversationSync: Host conv#%u (phone=%d sub=%d spk=%u lines=%u from=%u v0='%s' l0='%s') -> relaying",
+                 convId, isPhone ? 1 : 0, displaySub ? 1 : 0, numSpeakers, relayLines,
+                 firstLine, voices[0], lines[firstLine].audioRef);
         telem::EmitEvent(net, lx, ly, lz, "SCR_CNV2 %u p=%d s=%u l=%u %s",
-                         convId, isPhone ? 1 : 0, numSpeakers, numLines, lines[0].audioRef);
+                         convId, isPhone ? 1 : 0, numSpeakers, relayLines, lines[firstLine].audioRef);
 
         hostConvWasActive_   = true;
         lastHostConvFp_      = fp;

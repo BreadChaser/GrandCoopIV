@@ -1245,7 +1245,15 @@ static void TestConversationAssembly() {
     Check(!b.IsStale(7099u), "cnv.not_stale_at_4999ms");
     Check(b.IsStale(7100u), "cnv.stale_at_5000ms");
 
-    // 4. Early abort vs normal completion
+    // 4. Replay the current line and remaining lines when observation resumes.
+    Check(ConversationAssembly::FirstLineToRelay(-1, 4u) == 0u, "cnv.before_first_line");
+    Check(ConversationAssembly::FirstLineToRelay(0, 4u) == 0u, "cnv.play_from_start");
+    Check(ConversationAssembly::FirstLineToRelay(2, 4u) == 2u, "cnv.resume_current_line");
+    Check(ConversationAssembly::FirstLineToRelay(3, 4u) == 3u, "cnv.resume_last_line");
+    Check(ConversationAssembly::FirstLineToRelay(4, 4u) == 4u, "cnv.no_replay_after_last_line");
+    Check(ConversationAssembly::FirstLineToRelay(50, 4u) == 4u, "cnv.no_replay_invalid_line");
+
+    // Early abort vs normal completion
     Check(ConversationAssembly::ShouldAbortHostEarly(0, 4u), "cnv.abort_early_line0_of_4");
     Check(ConversationAssembly::ShouldAbortHostEarly(2, 4u), "cnv.abort_early_line2_of_4");
     Check(!ConversationAssembly::ShouldAbortHostEarly(3, 4u), "cnv.no_abort_on_last_line");
