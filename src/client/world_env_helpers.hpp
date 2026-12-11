@@ -6,6 +6,7 @@
 // world_sync.hpp: everything the helpers need is injected via small callbacks.
 
 #include "../shared/protocol.hpp"
+#include "../shared/mission_blip_policy.hpp"
 #include "../shared/sync_policies.hpp"
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
@@ -89,6 +90,26 @@ inline void QuatSlerp(float ax, float ay, float az, float aw,
 }
 
 } // namespace Math
+
+// Clean Getaway uses the existing wash icon as its objective until the lockup blip returns.
+inline bool FindCleanGetawayWashBlip(bool inMission, bool hasObjective, Vec3Native& pos, int32_t& color) {
+    using Policy = policy::MissionBlipPolicy;
+    if (!inMission || hasObjective) return false;
+
+    const auto sprite = Policy::kCarWashSprite;
+    for (iv::Blip blip = iv::GetFirstBlipInfoId(sprite), seen = 0;
+         iv::DoesBlipExist(blip) && seen < 8;
+         blip = iv::GetNextBlipInfoId(sprite), ++seen) {
+        if (iv::GetBlipInfoIdDisplay(blip) == 0) continue;
+        iv::GetBlipColour(blip, &color);
+        if (!Policy::CanUseCarWash(inMission, hasObjective, color)) continue;
+        iv::GetBlipCoords(blip, &pos);
+        if ((std::fabs(pos.x) <= 0.1f && std::fabs(pos.y) <= 0.1f) ||
+            !policy::WireSanitizer::IsValidWorldPos(pos.x, pos.y, pos.z)) continue;
+        return true;
+    }
+    return false;
+}
 
 // ---------------------------------------------------------------------------
 // MissionBlipSync: applies Host mission/objective blips on the Partner while

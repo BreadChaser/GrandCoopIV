@@ -3,6 +3,7 @@
 
 #include "shared/bowling_policy.hpp"
 #include "shared/cutscene_policy.hpp"
+#include "shared/mission_blip_policy.hpp"
 #include "shared/mission_ped_outfit.hpp"
 #include "shared/sync_policies.hpp"
 #include "shared/protocol.hpp"
@@ -1164,6 +1165,11 @@ void TestPedVerticalAndBlipPolicies() {
     Check(BlipColourPolicy::HudColourToBlipColour(57) == 37, "blip.shift57");
     Check(BlipColourPolicy::HudColourToBlipColour(6) == 49, "blip.hud6");
     Check(BlipColourPolicy::HudColourToBlipColour(7) == 50, "blip.hud7");
+
+    Check(MissionBlipPolicy::CanUseCarWash(true, false, 10), "blip.washFillsCleanGetawayObjective");
+    Check(!MissionBlipPolicy::CanUseCarWash(true, true, 10), "blip.washYieldsToLockup");
+    Check(!MissionBlipPolicy::CanUseCarWash(true, false, 0), "blip.ambientWashIgnored");
+    Check(!MissionBlipPolicy::CanUseCarWash(false, false, 10), "blip.washIgnoredOutsideMission");
 
     // Mission ped priority beats closer ambient ped
     float sMission = EntityPriorityRanker::ScorePed(40.0f, false, false, false, false, true);

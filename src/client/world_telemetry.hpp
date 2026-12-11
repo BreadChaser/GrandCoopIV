@@ -13,6 +13,7 @@
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
+#include "world_env_helpers.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
 
@@ -273,6 +274,11 @@ void SendDeepTelemetry(const RemoteMap& remotes,
                 }
                 b = iv::GetNextBlipInfoId(sp);
             }
+        }
+        Vec3Native washPos{};
+        int32_t washColor = 0;
+        if (FindCleanGetawayWashBlip(iv::GetMissionFlag(), !blips.empty(), washPos, washColor)) {
+            blips.push_back({washPos.x, washPos.y, washPos.z, policy::MissionBlipPolicy::kCarWashSprite, washColor});
         }
     } else {
         for (iv::Blip b : syncedBlips) {

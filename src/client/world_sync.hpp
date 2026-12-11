@@ -1258,6 +1258,13 @@ private:
                 b = iv::GetNextBlipInfoId(sp);
             }
         }
+        Vec3Native washPos{};
+        int32_t washColor = 0;
+        if (FindCleanGetawayWashBlip(ws.inMission != 0, count != 0, washPos, washColor)) {
+            ws.blips[count++] = {washPos.x, washPos.y, washPos.z,
+                                policy::BlipColourPolicy::HudColourToBlipColour(washColor),
+                                policy::MissionBlipPolicy::kCarWashSprite, 1, 0};
+        }
         ws.blipCount = count;
         lastWorldState_ = ws;
         hasWorldState_  = true;
