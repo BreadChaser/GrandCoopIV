@@ -978,11 +978,12 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
         pose.posY = 84.1f;
         pose.posZ = 37.7f;
         pose.fov = 26.85f;
-        auto sawView = [](const UdpPeer& peer, uint32_t sender, bool active) {
+        auto sawView = [](const UdpPeer& peer, uint32_t sender, bool active, uint8_t episode = 0) {
             return hasPacket<gciv::MissionCameraPayload>(
                 peer, gciv::MsgType::MissionCamera,
                 [&](const gciv::PacketHeader& hdr, const gciv::MissionCameraPayload& received) {
-                    return hdr.senderId == sender && received.active == active;
+                    return hdr.senderId == sender && received.active == active &&
+                           received.episode == episode;
                 });
         };
 
@@ -1004,8 +1005,14 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
         const bool sawStaleView = waitFor({&host, &partner}, [&]() {
             return sawView(partner, host.playerId(), true);
         }, 200);
-        report(9, "MissionCamera host-only relay rejects stale views",
-               !sawPartnerView && sawHostView && sawStop && !sawStaleView);
+        // A new episode can load while the clients keep their UDP sessions.
+        pose.episode = 2;
+        host.sendUnreliable(gciv::MsgType::MissionCamera, &pose, sizeof(pose));
+        const bool sawNewEpisode = waitFor({&host, &partner}, [&]() {
+            return sawView(partner, host.playerId(), true, pose.episode);
+        }, 1000);
+        report(9, "MissionCamera allows live episode changes and rejects stale or non-host views",
+               !sawPartnerView && sawHostView && sawStop && !sawStaleView && sawNewEpisode);
     }
 
     // Test 10: Disconnect failover (Host disconnects -> Partner automatically promoted)

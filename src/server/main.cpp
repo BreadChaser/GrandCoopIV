@@ -1380,10 +1380,12 @@ private:
         if (client.id != hostPlayerId_ || payloadLen != sizeof(gciv::MissionCameraPayload)) return;
         gciv::MissionCameraPayload pose{};
         std::memcpy(&pose, payload, sizeof(pose));
-        if (pose.episode != client.episode || !gciv::policy::ScriptedCameraPolicy::IsValid(pose) ||
+        if (!gciv::policy::ScriptedCameraPolicy::IsValid(pose) ||
             !client.missionCameraSequence.Accept(seq)) return;
+        // The receiving game compares against its live episode. The episode in Hello
+        // can be stale when a player switches episodes without reconnecting.
         for (auto& kv : clients_) {
-            if (kv.first != client.id && kv.second.episode == client.episode) {
+            if (kv.first != client.id) {
                 sendUnreliable(kv.second, gciv::MsgType::MissionCamera, client.id, &pose, sizeof(pose));
             }
         }
