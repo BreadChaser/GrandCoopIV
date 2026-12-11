@@ -3,6 +3,8 @@
 // Pure, portable sync policies shared by the server and both client roles.
 // No game or platform headers: compiles on Linux g++ and Windows MinGW alike.
 
+#include "protocol.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -11,6 +13,12 @@
 
 namespace gciv {
 namespace policy {
+
+// A remote ped that is ducking or taking cover should visually duck so it
+// hides behind cover instead of standing bolt upright.
+inline bool ShouldRemotePedDuck(uint32_t playerFlags) {
+    return (playerFlags & (PF_DUCKING | PF_IN_COVER)) != 0;
+}
 
 // Wrap-safe unsigned 32-bit millisecond timestamp comparison.
 // Negative when `a` is before `b`, positive when `a` is after `b`

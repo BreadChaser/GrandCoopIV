@@ -274,6 +274,9 @@ inline bool IsCharInMeleeCombat(Ped ped) {
 inline bool IsPedInCombat(Ped ped) {
     return Call<bool>(0x020106D6u, ped);
 }
+inline bool IsPedInCover(Ped ped) {
+    return Call<bool>(0x5C825D83u, ped);
+}
 inline bool IsCharStopped(Ped ped) {
     return Call<bool>(0x0CA614E6u, ped);
 }

@@ -7,7 +7,9 @@
 #include "deep_telemetry.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
+#include "ped_sync_helper.hpp"
 #include "script_env_sync.hpp"
+#include "vehicle_sync_helper.hpp"
 #include "world_env_helpers.hpp"
 #include "remote_player_sync.hpp"
 #include "world_sync_ext.hpp"
@@ -27,52 +29,44 @@
 
 namespace gciv {
 
-struct SyncedVehicleEntry {
-    uint32_t          netId = 0;
-    SyncedVehicleData data{};
-    uint32_t          lastRecvMs = 0;
-    iv::Vehicle       handle = 0;
-    uint32_t          streamingModel = 0;
-    uint32_t          streamStartMs = 0;
-    uint32_t          nextSpawnTryMs = 0;
-    bool              lastLightsOn = false;
-    bool              lastEngineOn = false;
-    bool              lastSirenOn = false;
-    bool              lastDoorsLocked = false;
-    uint8_t           lastC1 = 255, lastC2 = 255, lastC3 = 255, lastC4 = 255;
-    uint32_t          lastLightRefreshMs = 0;
-    uint32_t          lastKnownHealth = 1000;
-    float             lastAppliedEngineHealth = 1000.0f;
-    uint8_t           lastAppliedDamageMask = 0;
-    uint8_t           lastAppliedOpenDoorMask = 0;
-    uint8_t           lastBrokenWindowMask = 0;
-    ext::VehiclePoseRing poses;
-};
-
-struct SyncedPedEntry {
-    uint32_t      netId = 0;
-    SyncedPedData data{};
-    uint32_t      lastRecvMs = 0;
-    iv::Ped       handle = 0;
-    uint32_t      streamingModel = 0;
-    uint32_t      streamStartMs = 0;
-    uint32_t      nextSpawnTryMs = 0;
-    uint32_t      lastWeapon = 0;
-    uint32_t      lastKnownHealth = 200;
-    uint32_t      lastTaskMs = 0;
-    uint32_t      lastMoveTaskMs = 0;
-    uint32_t      hitReactUntilMs = 0;
-    uint32_t      lethalHitMs = 0;
-    ext::PedPoseRing poses;
-};
-
 class WorldSync {
 public:
     using ToastFn = std::function<void(const std::string&)>;
 
     WorldSync() {
+        VehicleSyncHelper::Hooks vhooks;
+        vhooks.allocNetId = [this]() { return nextNetId_++; };
+        vhooks.collectAnchors = [this](std::vector<policy::EntityPriorityRanker::PlayerAnchor>& out) {
+            CollectPlayerAnchors(out);
+        };
+        vhooks.hasRemotePlayers = [this]() { return !remoteSync_.Players().empty(); };
+        vhooks.suppressExplosionAt = [this](float x, float y, float z, uint32_t nowMs) {
+            explosionHelper_.SuppressAt(x, y, z, nowMs);
+        };
+        vhooks.deepCounters = &deepCounters_;
+        vehicleSync_.Configure(std::move(vhooks));
+
+        PedSyncHelper::Hooks phooks;
+        phooks.allocNetId = [this]() { return nextNetId_++; };
+        phooks.collectAnchors = [this](std::vector<policy::EntityPriorityRanker::PlayerAnchor>& out) {
+            CollectPlayerAnchors(out);
+        };
+        phooks.collectRemotePeds = [this](std::unordered_set<iv::Ped>& keep) {
+            for (const auto& kv : remoteSync_.Players()) {
+                if (kv.second.ped != 0) keep.insert(kv.second.ped);
+            }
+        };
+        phooks.netIdForHostVehHandle = [this](iv::Vehicle veh) {
+            return vehicleSync_.NetIdForHostHandle(veh);
+        };
+        phooks.vehicleByNetId = [this](uint32_t netId) {
+            return vehicleSync_.GetLocalVehicleByNetId(netId, false);
+        };
+        phooks.deepCounters = &deepCounters_;
+        pedSync_.Configure(std::move(phooks));
+
         cutscene_.Configure(
-            [this](iv::Vehicle veh) { return AllocateHostVehNetId(veh); },
+            [this](iv::Vehicle veh) { return vehicleSync_.AllocateHostVehNetId(veh); },
             [this](float x, float y, float z, uint32_t vehNetId, int8_t seatIdx, uint32_t nowMs) {
                 BeginFadeRegroup(x, y, z, vehNetId, seatIdx, nowMs);
             },
@@ -124,20 +118,9 @@ public:
 
     void ResetAll() {
         remoteSync_.Cleanup();
-        CleanupPartnerEntities();
+        vehicleSync_.ResetAll();
+        pedSync_.ResetAll();
         missionBlips_.Cleanup();
-        hostVehHandleToNet_.clear();
-        hostVehNetToHandle_.clear();
-        hostVehOwners_.clear();
-        hostVehKinPrev_.clear();
-        hostVehOpenDoorMask_.clear();
-        lastOpenDoorPollMs_ = 0;
-        hostVehWindowMask_.clear();
-        lastWindowPollMs_ = 0;
-        hostWingmanNets_.clear();
-        hostPedHandleToNet_.clear();
-        hostPedNetToHandle_.clear();
-        partnerDrivenNets_.clear();
 
         cutscene_.Reset();
         if (fadeRegroup_.Active() || !iv::IsScreenFadedIn()) {
@@ -288,60 +271,11 @@ public:
     }
 
     void OnVehicleBatch(const VehicleBatchPayload& batch, uint32_t senderId, uint32_t localId, bool isHost, uint32_t nowMs) {
-        uint8_t cnt = std::min<uint8_t>(batch.count, MAX_VEHICLES_PER_BATCH);
-
-        if (isHost) {
-            // Host accepts non-snapshot updates ONLY for Partner-owned vehicles (Wingman / Partner-driven cars)
-            if (batch.isFullSnapshot != 0 || senderId == localId) return;
-            for (uint8_t i = 0; i < cnt; ++i) {
-                SyncedVehicleData vd{};
-                if (!SanitizeVehicleEntry(batch.vehicles[i], vd)) continue;
-                if (vd.netId == 0) continue;
-                hostVehOwners_[vd.netId] = senderId;
-                auto& entry = partnerVehicles_[vd.netId];
-                entry.netId      = vd.netId;
-                entry.data       = vd;
-                entry.data.ownerPlayerId = senderId;
-                entry.lastRecvMs = nowMs;
-                PushVehiclePose(entry, vd, nowMs);
-                auto hit = hostVehNetToHandle_.find(vd.netId);
-                if (hit != hostVehNetToHandle_.end() && iv::DoesVehicleExist(hit->second)) {
-                    entry.handle = hit->second;
-                }
-            }
-            return;
-        }
-
-        // Partner mode: ingest authoritative Host vehicles (avoid bloating map during cutscenes!)
-        lastAnyVehBatchRecvMs_ = nowMs;
-        for (uint8_t i = 0; i < cnt; ++i) {
-            SyncedVehicleData vd{};
-            if (!SanitizeVehicleEntry(batch.vehicles[i], vd)) continue;
-            if (vd.netId == 0) continue;
-            if (cutscene_.PartnerIn() && partnerVehicles_.find(vd.netId) == partnerVehicles_.end()) continue;
-            auto& entry = partnerVehicles_[vd.netId];
-            entry.netId      = vd.netId;
-            entry.data       = vd;
-            entry.lastRecvMs = nowMs;
-            PushVehiclePose(entry, vd, nowMs);
-        }
+        vehicleSync_.OnVehicleBatch(batch, senderId, localId, isHost, nowMs, cutscene_.PartnerIn());
     }
 
     void OnPedBatch(const PedBatchPayload& batch, bool isHost, uint32_t nowMs) {
-        if (isHost) return;
-        lastAnyPedBatchRecvMs_ = nowMs;
-        uint8_t cnt = std::min<uint8_t>(batch.count, MAX_PEDS_PER_BATCH);
-        for (uint8_t i = 0; i < cnt; ++i) {
-            SyncedPedData pd{};
-            if (!SanitizePedEntry(batch.peds[i], pd)) continue;
-            if (pd.netId == 0) continue;
-            if (cutscene_.PartnerIn() && partnerPeds_.find(pd.netId) == partnerPeds_.end()) continue;
-            auto& entry = partnerPeds_[pd.netId];
-            entry.netId      = pd.netId;
-            entry.data       = pd;
-            entry.lastRecvMs = nowMs;
-            PushPedPose(entry, pd, nowMs);
-        }
+        pedSync_.OnPedBatch(batch, isHost, nowMs, cutscene_.PartnerIn());
     }
 
     void OnBulletShot(const BulletShotPayload& bs, uint32_t localId) {
@@ -369,8 +303,8 @@ public:
         if (!isHost || dmg.targetNetId == 0 || dmg.damage <= 0) return;
 
         if (dmg.isVehicle) {
-            auto it = hostVehNetToHandle_.find(dmg.targetNetId);
-            if (it != hostVehNetToHandle_.end() && iv::DoesVehicleExist(it->second)) {
+            auto it = vehicleSync_.HostVehNetToHandle().find(dmg.targetNetId);
+            if (it != vehicleSync_.HostVehNetToHandle().end() && iv::DoesVehicleExist(it->second)) {
                 iv::Vehicle v = it->second;
                 uint32_t curHp = 0;
                 iv::GetCarHealth(v, &curHp);
@@ -388,8 +322,8 @@ public:
                 }
             }
         } else {
-            auto it = hostPedNetToHandle_.find(dmg.targetNetId);
-            if (it != hostPedNetToHandle_.end() && iv::DoesCharExist(it->second)) {
+            auto it = pedSync_.HostPedNetToHandle().find(dmg.targetNetId);
+            if (it != pedSync_.HostPedNetToHandle().end() && iv::DoesCharExist(it->second)) {
                 iv::Ped p = it->second;
                 if (!iv::IsCharDead(p)) {
                     uint32_t hitPts = static_cast<uint32_t>(std::max<int16_t>(dmg.damage, 1));
@@ -467,35 +401,16 @@ public:
 
     // --- Accessors for PartnerRide & HudMenu ---
     iv::Vehicle GetLocalVehicleByNetId(uint32_t netId, bool isHost) const {
-        if (netId == 0) return 0;
-        if (isHost) {
-            auto it = hostVehNetToHandle_.find(netId);
-            if (it != hostVehNetToHandle_.end() && iv::DoesVehicleExist(it->second)) return it->second;
-        }
-        auto pit = partnerVehicles_.find(netId);
-        if (pit != partnerVehicles_.end() && iv::DoesVehicleExist(pit->second.handle)) return pit->second.handle;
-        return 0;
+        return vehicleSync_.GetLocalVehicleByNetId(netId, isHost);
     }
 
     uint32_t GetNetIdForLocalVehicle(iv::Vehicle veh, bool isHost) const {
-        if (veh == 0) return 0;
-        if (isHost) {
-            auto it = hostVehHandleToNet_.find(veh);
-            if (it != hostVehHandleToNet_.end()) return it->second;
-        }
-        for (const auto& kv : partnerVehicles_) {
-            if (kv.second.handle == veh) return kv.first;
-        }
-        return 0;
+        return vehicleSync_.GetNetIdForLocalVehicle(veh, isHost);
     }
 
     // Register a Host-spawned Wingman vehicle so it gets prioritized in VehicleBatch
     uint32_t RegisterHostWingmanVehicle(iv::Vehicle veh, uint32_t ownerPlayerId) {
-        if (!iv::DoesVehicleExist(veh)) return 0;
-        uint32_t netId = AllocateHostVehNetId(veh);
-        hostVehOwners_[netId] = ownerPlayerId;
-        hostWingmanNets_.insert(netId);
-        return netId;
+        return vehicleSync_.RegisterWingmanVehicle(veh, ownerPlayerId);
     }
 
     const RemotePlayer* GetHostRemotePlayer() const {
@@ -523,10 +438,10 @@ public:
     }
 
     size_t GetSyncedVehicleCount(bool isHost) const {
-        return isHost ? hostVehNetToHandle_.size() : partnerVehicles_.size();
+        return vehicleSync_.Count(isHost);
     }
     size_t GetSyncedPedCount(bool isHost) const {
-        return isHost ? hostPedNetToHandle_.size() : partnerPeds_.size();
+        return pedSync_.Count(isHost);
     }
 
     // --- Clear-wanted broadcast & extended CoopCmd dispatch ---
@@ -539,42 +454,14 @@ public:
         if (sysPayload && std::strncmp(sysPayload, "VDO:", 4) == 0) {
             unsigned vehNetId = 0, maskHex = 0;
             if (std::sscanf(sysPayload + 4, "%u:%X", &vehNetId, &maskHex) == 2 && vehNetId != 0) {
-                auto it = partnerVehicles_.find(vehNetId);
-                if (it != partnerVehicles_.end() && iv::DoesVehicleExist(it->second.handle)) {
-                    iv::Ped me = iv::GetLocalPlayerPed();
-                    iv::Vehicle localVeh = 0;
-                    if (iv::DoesCharExist(me) && iv::IsCharInAnyCar(me)) {
-                        iv::StoreCarCharIsInNoSave(me, &localVeh);
-                    }
-                    if (it->second.handle != localVeh) {
-                        uint8_t curMask = static_cast<uint8_t>(maskHex & 0x3Fu);
-                        uint8_t toOpen  = policy::VehicleDoorOpenPolicy::DiffToOpen(
-                            it->second.lastAppliedOpenDoorMask, curMask);
-                        uint8_t toShut  = policy::VehicleDoorOpenPolicy::DiffToShut(
-                            it->second.lastAppliedOpenDoorMask, curMask);
-                        for (uint32_t d = 0; d < 6u; ++d) {
-                            if ((toOpen & (1u << d)) != 0) iv::OpenCarDoor(it->second.handle, d);
-                            else if ((toShut & (1u << d)) != 0) iv::ShutCarDoor(it->second.handle, d);
-                        }
-                        it->second.lastAppliedOpenDoorMask = curMask;
-                    }
-                }
+                vehicleSync_.ApplySysDoorMask(vehNetId, maskHex);
             }
             return;
         }
         if (sysPayload && std::strncmp(sysPayload, "VWN:", 4) == 0) {
             unsigned vehNetId = 0, maskHex = 0;
             if (std::sscanf(sysPayload + 4, "%u:%X", &vehNetId, &maskHex) == 2 && vehNetId != 0) {
-                auto it = partnerVehicles_.find(vehNetId);
-                if (it != partnerVehicles_.end() && iv::DoesVehicleExist(it->second.handle)) {
-                    uint8_t broken = static_cast<uint8_t>(maskHex & policy::VehicleWindowPolicy::kAllWindowsMask);
-                    for (uint32_t w = 0; w < policy::VehicleWindowPolicy::kMaxWindowCount; ++w) {
-                        if ((broken & (1u << w)) != 0 && iv::IsVehWindowIntact(it->second.handle, w)) {
-                            iv::SmashCarWindow(it->second.handle, w);
-                        }
-                    }
-                    it->second.lastBrokenWindowMask = broken;
-                }
+                vehicleSync_.ApplySysWindowMask(vehNetId, maskHex);
             }
             return;
         }
@@ -707,78 +594,6 @@ private:
         if (toastFn_) toastFn_(msg);
     }
 
-    uint32_t AllocateHostVehNetId(iv::Vehicle veh) {
-        auto it = hostVehHandleToNet_.find(veh);
-        if (it != hostVehHandleToNet_.end()) return it->second;
-        uint32_t id = nextNetId_++;
-        hostVehHandleToNet_[veh] = id;
-        hostVehNetToHandle_[id]  = veh;
-        return id;
-    }
-
-    uint32_t AllocateHostPedNetId(iv::Ped ped) {
-        auto it = hostPedHandleToNet_.find(ped);
-        if (it != hostPedHandleToNet_.end()) return it->second;
-        uint32_t id = nextNetId_++;
-        hostPedHandleToNet_[ped] = id;
-        hostPedNetToHandle_[id]  = ped;
-        return id;
-    }
-
-    static void PushVehiclePose(SyncedVehicleEntry& e, const SyncedVehicleData& vd, uint32_t nowMs) {
-        ext::VehiclePose vp{};
-        vp.posX = vd.posX;
-        vp.posY = vd.posY;
-        vp.posZ = vd.posZ;
-        vp.velX = vd.velX;
-        vp.velY = vd.velY;
-        vp.velZ = vd.velZ;
-        vp.qx = vd.qx;
-        vp.qy = vd.qy;
-        vp.qz = vd.qz;
-        vp.qw = vd.qw;
-        e.poses.Push(vp, nowMs);
-    }
-
-    static void PushPedPose(SyncedPedEntry& e, const SyncedPedData& pd, uint32_t nowMs) {
-        ext::PedPose pp{};
-        pp.posX    = pd.posX;
-        pp.posY    = pd.posY;
-        pp.posZ    = pd.posZ;
-        pp.velX    = pd.velX;
-        pp.velY    = pd.velY;
-        pp.velZ    = pd.velZ;
-        pp.heading = pd.heading;
-        e.poses.Push(pp, nowMs);
-    }
-
-    // Sanitize an incoming wire vehicle entry; false means "drop this entry".
-    static bool SanitizeVehicleEntry(const SyncedVehicleData& in, SyncedVehicleData& out) {
-        out = in;
-        if (!policy::WireSanitizer::IsValidWorldPos(out.posX, out.posY, out.posZ)) return false;
-        if (!policy::WireSanitizer::IsValidVelocity(out.velX, out.velY, out.velZ)) {
-            out.velX = 0.0f; out.velY = 0.0f; out.velZ = 0.0f;
-        }
-        policy::WireSanitizer::SanitizeQuat(out.qx, out.qy, out.qz, out.qw);
-        out.steerAngle   = policy::WireSanitizer::SanitizeFinite(out.steerAngle, 0.0f, -1.0f, 1.0f);
-        out.engineHealth = policy::WireSanitizer::SanitizeFinite(out.engineHealth, 1000.0f, -4000.0f, 1000.0f);
-        return true;
-    }
-
-    // Sanitize an incoming wire ped entry; false means "drop this entry".
-    static bool SanitizePedEntry(const SyncedPedData& in, SyncedPedData& out) {
-        out = in;
-        if (!policy::WireSanitizer::IsValidWorldPos(out.posX, out.posY, out.posZ)) return false;
-        if (!policy::WireSanitizer::IsValidVelocity(out.velX, out.velY, out.velZ)) {
-            out.velX = 0.0f; out.velY = 0.0f; out.velZ = 0.0f;
-        }
-        out.heading = policy::WireSanitizer::SanitizeFinite(out.heading, 0.0f, -360.0f, 360.0f);
-        out.aimX    = policy::WireSanitizer::SanitizeFinite(out.aimX, 0.0f, -12000.0f, 12000.0f);
-        out.aimY    = policy::WireSanitizer::SanitizeFinite(out.aimY, 0.0f, -12000.0f, 12000.0f);
-        out.aimZ    = policy::WireSanitizer::SanitizeFinite(out.aimZ, 0.0f, -500.0f, 4000.0f);
-        return true;
-    }
-
     // Priority anchors for Host entity batches: the Host plus every connected
     // remote player, so sync priority follows where the humans actually are.
     void CollectPlayerAnchors(std::vector<policy::EntityPriorityRanker::PlayerAnchor>& out) const {
@@ -845,12 +660,13 @@ private:
 
         ps.vehNetId  = 0;
         ps.seatIndex = -1;
-        if (iv::IsCharInAnyCar(localPed)) {
+        const bool inVeh = iv::IsCharInAnyCar(localPed);
+        if (inVeh) {
             flags |= PF_IN_VEHICLE;
             iv::Vehicle veh = 0;
             iv::StoreCarCharIsInNoSave(localPed, &veh);
             if (iv::DoesVehicleExist(veh)) {
-                ps.vehNetId = isHost ? AllocateHostVehNetId(veh) : GetNetIdForLocalVehicle(veh, false);
+                ps.vehNetId = isHost ? vehicleSync_.AllocateHostVehNetId(veh) : GetNetIdForLocalVehicle(veh, false);
                 iv::Ped drv = 0;
                 iv::GetDriverOfCar(veh, &drv);
                 if (drv == localPed) {
@@ -869,6 +685,7 @@ private:
                 }
             }
         }
+        if (!inVeh && iv::IsPedInCover(localPed)) flags |= PF_IN_COVER;
         ps.flags = flags;
         net.SendUnreliable(MsgType::PlayerState, ps);
     }
@@ -890,7 +707,7 @@ private:
         ScriptEnvSync::Instance().TickHost(nowMs, net, hlx, hly, hlz);
 
         // 1. Update Partner-owned vehicles smoothly on Host (e.g. Partner driving Wingman car)
-        UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net.GetLocalPlayerId(), true);
+        vehicleSync_.UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net.GetLocalPlayerId(), true);
 
         // 2. Broadcast WorldState at 2 Hz
         if (nowMs - lastWorldSendMs_ >= 500) {
@@ -901,13 +718,13 @@ private:
         // 3. Broadcast VehicleBatch at 20 Hz
         if (nowMs - lastVehSendMs_ >= 50) {
             lastVehSendMs_ = nowMs;
-            SendHostVehicleBatch(nowMs, localPed, net);
+            vehicleSync_.SendHostVehicleBatch(nowMs, localPed, net);
         }
 
         // 4. Broadcast PedBatch at 15 Hz
         if (nowMs - lastPedSendMs_ >= 66) {
             lastPedSendMs_ = nowMs;
-            SendHostPedBatch(nowMs, localPed, net);
+            pedSync_.SendHostPedBatch(nowMs, localPed, net);
         }
 
         // 5. Cutscene start / stop monitor (debounced so multi-part cutscenes never flicker stop/start)
@@ -917,83 +734,10 @@ private:
         combatHelper_.TickHostEnemyScaling(nowMs, localPed);
 
         // 7. Open/shut car door/hood/trunk sync (throttled 700ms, closest 6 vehicles within 65m)
-        PollHostVehicleOpenDoors(nowMs, hlx, hly, hlz, net);
+        vehicleSync_.PollHostVehicleOpenDoors(nowMs, hlx, hly, hlz, net);
 
         // 8. Shattered vehicle window sync (throttled 350ms, closest 6 vehicles within 65m)
-        PollHostVehicleWindows(nowMs, hlx, hly, hlz, net);
-    }
-
-    void PollHostVehicleOpenDoors(uint32_t nowMs, float hx, float hy, float hz, NetClient& net) {
-        if (!net.IsConnected() || remoteSync_.Players().empty()) return;
-        if (lastOpenDoorPollMs_ != 0 && (nowMs - lastOpenDoorPollMs_) < 700u) return;
-        lastOpenDoorPollMs_ = nowMs;
-
-        struct NearVeh { uint32_t netId; iv::Vehicle h; float dSq; };
-        std::vector<NearVeh> nearVehs;
-        nearVehs.reserve(hostVehNetToHandle_.size());
-        for (const auto& kv : hostVehNetToHandle_) {
-            if (!iv::DoesVehicleExist(kv.second)) continue;
-            float vx = 0, vy = 0, vz = 0;
-            iv::GetCarCoordinates(kv.second, &vx, &vy, &vz);
-            float dSq = Math::DistSq3D(hx, hy, hz, vx, vy, vz);
-            if (dSq <= 65.0f * 65.0f) nearVehs.push_back({ kv.first, kv.second, dSq });
-        }
-        std::sort(nearVehs.begin(), nearVehs.end(), [](const NearVeh& a, const NearVeh& b) { return a.dSq < b.dSq; });
-        size_t limit = std::min<size_t>(nearVehs.size(), 6u);
-        for (size_t i = 0; i < limit; ++i) {
-            uint8_t mask = 0;
-            for (int d = 0; d < 6; ++d) {
-                if (iv::IsCarDoorFullyOpen(nearVehs[i].h, d)) mask |= static_cast<uint8_t>(1u << d);
-            }
-            auto it = hostVehOpenDoorMask_.find(nearVehs[i].netId);
-            if ((it == hostVehOpenDoorMask_.end() && mask != 0) ||
-                (it != hostVehOpenDoorMask_.end() && it->second != mask)) {
-                hostVehOpenDoorMask_[nearVehs[i].netId] = mask;
-                CoopCmdPayload cmd{};
-                cmd.kind  = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
-                cmd.netId = nearVehs[i].netId;
-                std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:VDO:%u:%X",
-                              nearVehs[i].netId, static_cast<unsigned>(mask));
-                net.SendReliable(MsgType::CoopCmd, cmd);
-            }
-        }
-    }
-
-    void PollHostVehicleWindows(uint32_t nowMs, float hx, float hy, float hz, NetClient& net) {
-        if (!net.IsConnected() || remoteSync_.Players().empty()) return;
-        if (lastWindowPollMs_ != 0 && (nowMs - lastWindowPollMs_) < 350u) return;
-        lastWindowPollMs_ = nowMs;
-
-        struct NearVeh { uint32_t netId; iv::Vehicle h; float dSq; };
-        std::vector<NearVeh> nearVehs;
-        nearVehs.reserve(hostVehNetToHandle_.size());
-        for (const auto& kv : hostVehNetToHandle_) {
-            if (!iv::DoesVehicleExist(kv.second)) continue;
-            float vx = 0, vy = 0, vz = 0;
-            iv::GetCarCoordinates(kv.second, &vx, &vy, &vz);
-            float dSq = Math::DistSq3D(hx, hy, hz, vx, vy, vz);
-            if (dSq <= 65.0f * 65.0f) nearVehs.push_back({ kv.first, kv.second, dSq });
-        }
-        std::sort(nearVehs.begin(), nearVehs.end(), [](const NearVeh& a, const NearVeh& b) { return a.dSq < b.dSq; });
-        size_t limit = std::min<size_t>(nearVehs.size(), 6u);
-        for (size_t i = 0; i < limit; ++i) {
-            uint8_t broken = 0;
-            for (uint32_t w = 0; w < policy::VehicleWindowPolicy::kMaxWindowCount; ++w) {
-                if (!iv::IsVehWindowIntact(nearVehs[i].h, w)) broken |= static_cast<uint8_t>(1u << w);
-            }
-            auto it = hostVehWindowMask_.find(nearVehs[i].netId);
-            uint8_t prev = (it != hostVehWindowMask_.end()) ? it->second : 0;
-            uint8_t newly = policy::VehicleWindowPolicy::DiffNewlySmashed(prev, broken);
-            hostVehWindowMask_[nearVehs[i].netId] = broken;
-            if (newly != 0) {
-                CoopCmdPayload cmd{};
-                cmd.kind  = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
-                cmd.netId = nearVehs[i].netId;
-                std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:VWN:%u:%X",
-                              nearVehs[i].netId, static_cast<unsigned>(broken));
-                net.SendReliable(MsgType::CoopCmd, cmd);
-            }
-        }
+        vehicleSync_.PollHostVehicleWindows(nowMs, hlx, hly, hlz, net);
     }
 
     void SendHostWorldState(uint32_t nowMs, NetClient& net) {
@@ -1063,327 +807,6 @@ private:
         net.SendUnreliable(MsgType::WorldState, ws);
     }
 
-    void SendHostVehicleBatch(uint32_t nowMs, iv::Ped localPed, NetClient& net) {
-        // Prune dead/deleted handles from Host maps
-        for (auto it = hostVehHandleToNet_.begin(); it != hostVehHandleToNet_.end();) {
-            if (!iv::DoesVehicleExist(it->first)) {
-                hostVehNetToHandle_.erase(it->second);
-                hostVehOwners_.erase(it->second);
-                hostWingmanNets_.erase(it->second);
-                hostVehOpenDoorMask_.erase(it->second);
-                hostVehWindowMask_.erase(it->second);
-                hostVehKinPrev_.erase(it->first);
-                it = hostVehHandleToNet_.erase(it);
-            } else {
-                ++it;
-            }
-        }
-
-        float hx = 0, hy = 0, hz = 0;
-        iv::GetCharCoordinates(localPed, &hx, &hy, &hz);
-        iv::Vehicle hostVeh = 0;
-        if (iv::IsCharInAnyCar(localPed)) {
-            iv::StoreCarCharIsInNoSave(localPed, &hostVeh);
-        }
-
-        // Priority anchors: Host + every connected remote player
-        std::vector<policy::EntityPriorityRanker::PlayerAnchor> anchors;
-        CollectPlayerAnchors(anchors);
-        anchors.push_back({ hx, hy, hz });
-
-        iv::GetAllVehicleHandles(tmpVehs_);
-        struct Cand {
-            iv::Vehicle veh;
-            float       score;
-            bool        isMission;
-            bool        isWingman;
-            uint32_t    netId;
-        };
-        std::vector<Cand> cands;
-        cands.reserve(tmpVehs_.size());
-
-        for (iv::Vehicle v : tmpVehs_) {
-            float vx = 0, vy = 0, vz = 0;
-            iv::GetCarCoordinates(v, &vx, &vy, &vz);
-            float dHost = Math::Dist3D(hx, hy, hz, vx, vy, vz);
-            uint32_t existingNet = 0;
-            auto it = hostVehHandleToNet_.find(v);
-            if (it != hostVehHandleToNet_.end()) existingNet = it->second;
-
-            bool isWing = (existingNet != 0 && hostWingmanNets_.count(existingNet) > 0);
-            bool isMiss = iv::IsCarAMissionCar(v);
-            if (v != hostVeh && !isWing && !isMiss && dHost > 160.0f) continue;
-
-            iv::Ped drv = 0;
-            iv::GetDriverOfCar(v, &drv);
-            uint32_t numPass = 0;
-            iv::GetNumberOfPassengers(v, &numPass);
-            bool occupied = iv::DoesCharExist(drv) || numPass > 0;
-
-            float minDist = policy::EntityPriorityRanker::MinDistToPlayers(
-                vx, vy, vz, anchors.data(), anchors.size());
-            float score = policy::EntityPriorityRanker::ScoreVehicle(
-                minDist, v == hostVeh, isWing, isMiss, occupied);
-            cands.push_back({ v, score, isMiss, isWing, existingNet });
-        }
-
-        std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.score < b.score; });
-
-        uint32_t curH = 12, curM = 0;
-        iv::GetTimeOfDay(&curH, &curM);
-        bool isNight = (curH >= 20 || curH < 6);
-
-        auto SendVehicleBatch = [&](size_t begin, uint8_t fullSnapshot) {
-            VehicleBatchPayload batch{};
-            batch.timestampMs    = nowMs;
-            batch.isFullSnapshot = fullSnapshot;
-
-            uint8_t outCount = 0;
-            for (size_t i = begin; i < cands.size() && outCount < MAX_VEHICLES_PER_BATCH; ++i) {
-                const auto& c = cands[i];
-                uint32_t netId = AllocateHostVehNetId(c.veh);
-                uint32_t owner = 0;
-                auto oit = hostVehOwners_.find(netId);
-                if (oit != hostVehOwners_.end()) owner = oit->second;
-
-                // If Host is driving it, Host owns it
-                iv::Ped drv = 0;
-                iv::GetDriverOfCar(c.veh, &drv);
-                if (drv == localPed) {
-                    owner = net.GetLocalPlayerId();
-                }
-
-                SyncedVehicleData& dst = batch.vehicles[outCount++];
-                PackVehicleData(c.veh, netId, owner, c.isMission, c.isWingman, isNight, nowMs, dst);
-            }
-
-            batch.count = outCount;
-            net.SendUnreliable(MsgType::VehicleBatch, batch);
-        };
-
-        // Batch 0: top candidates as the authoritative full snapshot.
-        SendVehicleBatch(0, 1);
-        // Batch 1: cap overflow to 8 extra cars (24 total max) so Partner never blows streaming pools.
-        if (cands.size() > MAX_VEHICLES_PER_BATCH) {
-            if (cands.size() > MAX_VEHICLES_PER_BATCH + 8) {
-                cands.resize(MAX_VEHICLES_PER_BATCH + 8);
-            }
-            SendVehicleBatch(MAX_VEHICLES_PER_BATCH, 0);
-        }
-    }
-
-    void PackVehicleData(iv::Vehicle v, uint32_t netId, uint32_t ownerId,
-                         bool isMission, bool isWingman, bool isNight, uint32_t nowMs,
-                         SyncedVehicleData& dst) {
-        std::memset(&dst, 0, sizeof(dst));
-        dst.netId         = netId;
-        dst.ownerPlayerId = ownerId;
-        iv::GetCarModel(v, &dst.modelHash);
-        iv::GetCarCoordinates(v, &dst.posX, &dst.posY, &dst.posZ);
-
-        Vec3Native vel{};
-        iv::GetCarSpeedVector(v, &vel, false);
-        dst.velX = vel.x;
-        dst.velY = vel.y;
-        dst.velZ = vel.z;
-
-        // Cosmetic steering/brake cues derived from motion history (zero wire change).
-        float curHeading = 0.0f;
-        iv::GetCarHeading(v, &curHeading);
-        float speedMps = std::sqrt(vel.x * vel.x + vel.y * vel.y);
-        HostVehKinPrev& prev = hostVehKinPrev_[v];
-        float dtSec = (prev.lastMs != 0)
-                        ? static_cast<float>(static_cast<int32_t>(nowMs - prev.lastMs)) * 0.001f
-                        : 0.0f;
-        float yawRate = 0.0f;
-        if (dtSec > 0.01f) {
-            float dh = curHeading - prev.lastHeading;
-            while (dh > 180.0f) dh -= 360.0f;
-            while (dh < -180.0f) dh += 360.0f;
-            yawRate = dh / dtSec;
-        }
-        dst.steerAngle = policy::VehicleVisualPolicy::EstimateSteerBias(yawRate, speedMps);
-
-        iv::GetVehicleQuaternion(v, &dst.qx, &dst.qy, &dst.qz, &dst.qw);
-        Math::QuatNormalize(dst.qx, dst.qy, dst.qz, dst.qw);
-
-        int32_t c1 = 0, c2 = 0, c3 = 0, c4 = 0;
-        iv::GetCarColours(v, &c1, &c2);
-        iv::GetExtraCarColours(v, &c3, &c4);
-        dst.color1 = static_cast<uint8_t>(c1 & 0xFF);
-        dst.color2 = static_cast<uint8_t>(c2 & 0xFF);
-        dst.color3 = static_cast<uint8_t>(c3 & 0xFF);
-        dst.color4 = static_cast<uint8_t>(c4 & 0xFF);
-
-        uint32_t maxP = 0;
-        iv::GetMaximumNumberOfPassengers(v, &maxP);
-        dst.seatCount    = static_cast<int8_t>(std::min<uint32_t>(maxP + 1, 16));
-        dst.engineHealth = iv::GetEngineHealth(v);
-
-        // Pack 4 burst tyres (FL/FR/RL/RR) + 4 broken/damaged doors into reserved byte (zero protocol break)
-        uint8_t tyreBits = 0;
-        uint8_t doorBits = 0;
-        for (int i = 0; i < 4; ++i) {
-            if (iv::IsCarTyreBurst(v, policy::VehicleDamageMask::kWheelIndices[i])) {
-                tyreBits |= static_cast<uint8_t>(1u << i);
-            }
-            if (iv::IsCarDoorDamaged(v, i)) {
-                doorBits |= static_cast<uint8_t>(1u << i);
-            }
-        }
-        dst.reserved = policy::VehicleDamageMask::Pack(tyreBits, doorBits);
-
-        uint16_t flags = VF_NONE;
-        iv::Ped drv = 0;
-        iv::GetDriverOfCar(v, &drv);
-        bool hasDriver = iv::DoesCharExist(drv);
-        float speed = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
-
-        if (hasDriver || speed > 0.5f) flags |= VF_ENGINE_ON;
-        if (isNight && (hasDriver || speed > 0.5f)) flags |= VF_LIGHTS_ON;
-        if (iv::IsCarSirenOn(v)) flags |= VF_SIREN_ON;
-        uint32_t lockStatus = 0;
-        iv::GetCarDoorLockStatus(v, &lockStatus);
-        if (lockStatus >= 2) flags |= VF_DOORS_LOCKED;
-        if (isMission) flags |= VF_MISSION_CAR;
-        if (isWingman) flags |= VF_WINGMAN_CAR;
-        if (iv::IsCarDead(v)) flags |= VF_DEAD;
-        if (iv::IsCarOnFire(v)) flags |= VF_ON_FIRE;
-        if (policy::VehicleVisualPolicy::ShouldShowBrakeLights(prev.lastSpeed, speedMps, dtSec, hasDriver)) {
-            flags |= VF_BRAKELIGHTS;
-        }
-        dst.flags = flags;
-
-        prev.lastHeading = curHeading;
-        prev.lastSpeed   = speedMps;
-        prev.lastMs      = nowMs;
-    }
-
-    void SendHostPedBatch(uint32_t nowMs, iv::Ped localPed, NetClient& net) {
-        for (auto it = hostPedHandleToNet_.begin(); it != hostPedHandleToNet_.end();) {
-            if (!iv::DoesCharExist(it->first)) {
-                hostPedNetToHandle_.erase(it->second);
-                it = hostPedHandleToNet_.erase(it);
-            } else {
-                ++it;
-            }
-        }
-
-        std::unordered_set<iv::Ped> skipPeds;
-        skipPeds.insert(localPed);
-        for (const auto& kv : remoteSync_.Players()) {
-            if (kv.second.ped != 0) skipPeds.insert(kv.second.ped);
-        }
-
-        float hx = 0, hy = 0, hz = 0;
-        iv::GetCharCoordinates(localPed, &hx, &hy, &hz);
-
-        // Priority anchors: Host + every connected remote player
-        std::vector<policy::EntityPriorityRanker::PlayerAnchor> anchors;
-        CollectPlayerAnchors(anchors);
-        anchors.push_back({ hx, hy, hz });
-
-        iv::GetAllPedHandles(tmpPeds_);
-        struct Cand {
-            iv::Ped ped;
-            float   score;
-            bool    inCombat;
-            bool    shooting;
-            uint32_t vehNet;
-            int8_t  seat;
-        };
-        std::vector<Cand> cands;
-        cands.reserve(tmpPeds_.size());
-
-        for (iv::Ped p : tmpPeds_) {
-            if (skipPeds.count(p)) continue;
-            float px = 0, py = 0, pz = 0;
-            iv::GetCharCoordinates(p, &px, &py, &pz);
-            float dHost = Math::Dist3D(hx, hy, hz, px, py, pz);
-            if (dHost > 95.0f) continue;
-
-            bool combat   = iv::IsPedInCombat(p);
-            bool shooting = iv::IsCharShooting(p);
-            bool dead     = iv::IsCharDead(p);
-            uint32_t wep  = 0;
-            iv::GetCurrentCharWeapon(p, &wep);
-
-            uint32_t vehNet = 0;
-            int8_t seat = -1;
-            if (iv::IsCharInAnyCar(p)) {
-                iv::Vehicle v = 0;
-                iv::StoreCarCharIsInNoSave(p, &v);
-                auto vit = hostVehHandleToNet_.find(v);
-                if (vit != hostVehHandleToNet_.end()) {
-                    vehNet = vit->second;
-                    iv::Ped drv = 0;
-                    iv::GetDriverOfCar(v, &drv);
-                    if (drv != p) {
-                        uint32_t maxP = 0;
-                        iv::GetMaximumNumberOfPassengers(v, &maxP);
-                        for (uint32_t s = 0; s < std::min<uint32_t>(maxP, 8); ++s) {
-                            iv::Ped occ = 0;
-                            iv::GetCharInCarPassengerSeat(v, s, &occ);
-                            if (occ == p) { seat = static_cast<int8_t>(s); break; }
-                        }
-                    }
-                }
-            }
-
-            // Skip uninteresting dead ambient peds unless already tracked
-            if (dead && hostPedHandleToNet_.find(p) == hostPedHandleToNet_.end()) continue;
-
-            float minDist = policy::EntityPriorityRanker::MinDistToPlayers(
-                px, py, pz, anchors.data(), anchors.size());
-            float score = policy::EntityPriorityRanker::ScorePed(
-                minDist, combat, shooting, wep != 0, vehNet != 0);
-            cands.push_back({ p, score, combat, shooting, vehNet, seat });
-        }
-
-        std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.score < b.score; });
-
-        auto SendPedBatch = [&](size_t begin, uint8_t fullSnapshot) {
-            PedBatchPayload batch{};
-            batch.timestampMs    = nowMs;
-            batch.isFullSnapshot = fullSnapshot;
-
-            uint8_t outCount = 0;
-            for (size_t i = begin; i < cands.size() && outCount < MAX_PEDS_PER_BATCH; ++i) {
-                const auto& c = cands[i];
-                SyncedPedData& dst = batch.peds[outCount++];
-                std::memset(&dst, 0, sizeof(dst));
-                dst.netId = AllocateHostPedNetId(c.ped);
-                iv::GetCharModel(c.ped, &dst.modelHash);
-                iv::GetCurrentCharWeapon(c.ped, &dst.weaponHash);
-                uint32_t hp = 200;
-                iv::GetCharHealth(c.ped, &hp);
-                dst.health = static_cast<int16_t>(std::min<uint32_t>(hp, 30000));
-                iv::GetCharCoordinates(c.ped, &dst.posX, &dst.posY, &dst.posZ);
-                iv::GetCharVelocity(c.ped, &dst.velX, &dst.velY, &dst.velZ);
-                iv::GetCharHeading(c.ped, &dst.heading);
-                iv::GetOffsetFromCharInWorldCoords(c.ped, 0.0f, 20.0f, 0.4f, &dst.aimX, &dst.aimY, &dst.aimZ);
-                dst.vehNetId  = c.vehNet;
-                dst.seatIndex = c.seat;
-
-                uint16_t f = NPF_NONE;
-                if (iv::IsCharDead(c.ped)) f |= NPF_DEAD;
-                if (c.inCombat)            f |= NPF_IN_COMBAT | NPF_HOSTILE;
-                if (c.shooting)            f |= NPF_SHOOTING;
-                if (c.vehNet != 0)         f |= NPF_IN_VEHICLE;
-                dst.flags = f;
-            }
-            batch.count = outCount;
-            net.SendUnreliable(MsgType::PedBatch, batch);
-        };
-
-        // Send top 20 high-priority peds + small overflow batch (up to 12 more) so nearby
-        // pedestrians on busy sidewalks don't flicker in/out of the top-20 window.
-        SendPedBatch(0, 1);
-        if (cands.size() > MAX_PEDS_PER_BATCH) {
-            SendPedBatch(MAX_PEDS_PER_BATCH, 0);
-        }
-    }
-
     // --- PARTNER TICK ---
     void TickPartner(uint32_t nowMs, float dt, iv::Ped localPed, NetClient& net, CharStudio& studio, const ClientConfig& cfg) {
         ScriptEnvSync::Instance().SetCaptureEnabled(false);
@@ -1415,12 +838,12 @@ private:
                     for (const auto& kv : remoteSync_.Players()) {
                         if (kv.second.ped != 0) keep.insert(kv.second.ped);
                     }
-                    for (const auto& kv : partnerPeds_) {
+                    for (const auto& kv : pedSync_.PartnerPeds()) {
                         if (kv.second.handle != 0) keep.insert(kv.second.handle);
                     }
                 };
                 pruneHooks.collectKeepVehicles = [this](std::unordered_set<iv::Vehicle>& keep) {
-                    for (const auto& kv : partnerVehicles_) {
+                    for (const auto& kv : vehicleSync_.PartnerVehicles()) {
                         if (kv.second.handle != 0) keep.insert(kv.second.handle);
                     }
                 };
@@ -1429,17 +852,14 @@ private:
         }
 
         // 2. Smooth synced vehicle update + Partner-driven vehicle upstream sync
-        UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net.GetLocalPlayerId(), false);
-        if (nowMs - lastPartnerVehSendMs_ >= 50) {
-            lastPartnerVehSendMs_ = nowMs;
-            SendPartnerDrivenVehicle(nowMs, localPed, net);
-        }
+        vehicleSync_.UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net.GetLocalPlayerId(), false);
+        vehicleSync_.MaybeSendPartnerDrivenVehicle(nowMs, localPed, net);
 
         // 3. Synced mission/combat peds + Partner combat damage detection
-        UpdatePartnerSyncedPeds(nowMs, dt, localPed, net);
+        pedSync_.UpdatePartnerSyncedPeds(nowMs, dt, localPed, net);
 
         // 4. Detect Partner damage dealt to synced vehicles
-        CheckPartnerVehicleDamage(localPed, net);
+        vehicleSync_.CheckPartnerVehicleDamage(localPed, net);
 
         // 5. Prevent Partner from dying & breaking mission flow (GTA V-style instant co-op revive)
         combatHelper_.TickPartnerDeathGuard(nowMs, localPed);
@@ -1454,676 +874,13 @@ private:
         // 6. Partner cutscene standby is managed by OnCutsceneEvent (crash-safe)
     }
 
-    void UpdateSyncedVehiclesKinematics(uint32_t nowMs, float dt, iv::Ped localPed, uint32_t localId, bool isHost) {
-        iv::Vehicle localVeh = 0;
-        if (iv::IsCharInAnyCar(localPed)) {
-            iv::StoreCarCharIsInNoSave(localPed, &localVeh);
-        }
-        float lx = 0, ly = 0, lz = 0;
-        iv::GetCharCoordinates(localPed, &lx, &ly, &lz);
-
-        size_t activeSpawnedVehs = 0;
-        for (const auto& kv : partnerVehicles_) {
-            if (iv::DoesVehicleExist(kv.second.handle)) ++activeSpawnedVehs;
-        }
-        static constexpr size_t kMaxPartnerSpawnedVehs = 24;
-
-        // Only expire stale vehicles while Host is actively streaming batches; if Host opens
-        // the Pause Menu / Map, keep existing synced vehicles alive instead of despawning them.
-        const bool hostStreamingVehs = isHost || (lastAnyVehBatchRecvMs_ != 0 && (nowMs - lastAnyVehBatchRecvMs_) < 1500);
-
-        for (auto it = partnerVehicles_.begin(); it != partnerVehicles_.end();) {
-            SyncedVehicleEntry& e = it->second;
-            float distToLocal = Math::Dist3D(lx, ly, lz, e.data.posX, e.data.posY, e.data.posZ);
-            bool isImportantVeh = ((e.data.flags & (VF_MISSION_CAR | VF_WINGMAN_CAR)) != 0) || (e.data.ownerPlayerId != 0);
-            float maxSpawnDist = isImportantVeh ? 220.0f : 140.0f;
-            uint32_t expiryMs = isImportantVeh ? 3000u : 1800u;
-
-            // Garbage-collect stale or far-away synced vehicles (never delete the car the local player is in)
-            bool staleExpired = hostStreamingVehs && (nowMs - e.lastRecvMs > expiryMs);
-            if ((staleExpired || (!isHost && distToLocal > maxSpawnDist + 40.0f)) && e.handle != localVeh) {
-                if (e.streamingModel != 0) {
-                    iv::MarkModelAsNoLongerNeeded(e.streamingModel);
-                    e.streamingModel = 0;
-                }
-                bool isPartnerOrigin = (e.netId & 0x80000000u) != 0;
-                if ((!isHost || isPartnerOrigin) && iv::DoesVehicleExist(e.handle)) {
-                    if (isHost) {
-                        hostVehHandleToNet_.erase(e.handle);
-                        hostVehNetToHandle_.erase(e.netId);
-                        hostVehOwners_.erase(e.netId);
-                        hostVehWindowMask_.erase(e.netId);
-                    }
-                    iv::Vehicle copy = e.handle;
-                    iv::DeleteCar(&copy);
-                    if (activeSpawnedVehs > 0) --activeSpawnedVehs;
-                }
-                it = partnerVehicles_.erase(it);
-                continue;
-            }
-
-            // Spawn vehicle non-blockingly if missing (gated by distance, pool cap & 32-bit virtual RAM;
-            // never block Partner's own Wingman car or Host's current car).
-            if (!iv::DoesVehicleExist(e.handle)) {
-                bool isMyWingman = (e.data.ownerPlayerId == localId);
-                if (!isHost && !isMyWingman && (distToLocal > maxSpawnDist ||
-                                (!isImportantVeh && (activeSpawnedVehs >= kMaxPartnerSpawnedVehs || telem::GetAvailVirtualMB() < 450u)))) {
-                    ++it;
-                    continue;
-                }
-                if (e.nextSpawnTryMs != 0 && static_cast<int32_t>(nowMs - e.nextSpawnTryMs) < 0) {
-                    ++it;
-                    continue;
-                }
-                uint32_t model = e.data.modelHash;
-                if (model == 0 || !iv::IsModelInCdimage(model) || !iv::IsThisModelAVehicle(model)) {
-                    model = iv::Models::DefaultFallbackCar();
-                }
-                if (e.streamingModel != model) {
-                    if (e.streamingModel != 0) {
-                        iv::MarkModelAsNoLongerNeeded(e.streamingModel);
-                    }
-                    e.streamingModel = model;
-                    e.streamStartMs  = nowMs;
-                    iv::RequestModel(model);
-                }
-                if (!iv::HasModelLoaded(model)) {
-                    if (nowMs >= e.streamStartMs && (nowMs - e.streamStartMs > 4000)) {
-                        ++deepCounters_.modelTimeouts;
-                        iv::MarkModelAsNoLongerNeeded(model);
-                        e.streamingModel = 0;
-                        e.nextSpawnTryMs = nowMs + 1500;
-                    }
-                    ++it;
-                    continue;
-                }
-                iv::Vehicle v = 0;
-                iv::CreateCar(model, e.data.posX, e.data.posY, e.data.posZ, &v, true);
-                iv::MarkModelAsNoLongerNeeded(model);
-                e.streamingModel = 0;
-                if (!iv::DoesVehicleExist(v)) {
-                    ++deepCounters_.spawnFailures;
-                    e.nextSpawnTryMs = nowMs + 1500;
-                    ++it;
-                    continue;
-                }
-                ++activeSpawnedVehs;
-                iv::SetCarAsMissionCar(v);
-                iv::SetVehicleQuaternion(v, e.data.qx, e.data.qy, e.data.qz, e.data.qw);
-                iv::ChangeCarColour(v, e.data.color1, e.data.color2);
-                iv::SetExtraCarColours(v, e.data.color3, e.data.color4);
-                e.handle = v;
-                e.lastC1 = e.data.color1; e.lastC2 = e.data.color2;
-                e.lastC3 = e.data.color3; e.lastC4 = e.data.color4;
-                uint32_t hp = 1000;
-                iv::GetCarHealth(v, &hp);
-                e.lastKnownHealth = hp;
-                if (isHost) {
-                    hostVehHandleToNet_[v]     = e.netId;
-                    hostVehNetToHandle_[e.netId] = v;
-                }
-            }
-
-            // Check if local player is driving this synced vehicle -> DO NOT overwrite local driver's physics!
-            iv::Ped drv = 0;
-            iv::GetDriverOfCar(e.handle, &drv);
-            bool localIsDriver = (drv == localPed);
-            if (localIsDriver || (!isHost && e.data.ownerPlayerId == localId && e.handle == localVeh)) {
-                ++it;
-                continue;
-            }
-
-            // Render-delayed interpolated pose from the snapshot ring
-            // (linear position + quaternion slerp + bounded extrapolation)
-            ext::VehiclePose target{};
-            ext::VehiclePose pa{}, pb{};
-            float alpha = 0.0f, extrapSec = 0.0f;
-            if (e.poses.Sample(nowMs, pa, pb, alpha, extrapSec)) {
-                ext::BlendVehiclePose(pa, pb, alpha, extrapSec, target);
-            } else {
-                target.posX = e.data.posX;
-                target.posY = e.data.posY;
-                target.posZ = e.data.posZ;
-                target.velX = e.data.velX;
-                target.velY = e.data.velY;
-                target.velZ = e.data.velZ;
-                target.qx = e.data.qx;
-                target.qy = e.data.qy;
-                target.qz = e.data.qz;
-                target.qw = e.data.qw;
-            }
-
-            float speed = std::sqrt(target.velX * target.velX + target.velY * target.velY + target.velZ * target.velZ);
-            float horizSpeed = std::sqrt(target.velX * target.velX + target.velY * target.velY);
-
-            float cx = 0, cy = 0, cz = 0;
-            iv::GetCarCoordinates(e.handle, &cx, &cy, &cz);
-            float dist = Math::Dist3D(cx, cy, cz, target.posX, target.posY, target.posZ);
-
-            float cqx = 0, cqy = 0, cqz = 0, cqw = 1.0f;
-            iv::GetVehicleQuaternion(e.handle, &cqx, &cqy, &cqz, &cqw);
-            float tqx = target.qx, tqy = target.qy, tqz = target.qz, tqw = target.qw;
-            Math::QuatNormalize(tqx, tqy, tqz, tqw);
-
-            if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
-                                           cz - target.posZ, e.poses.teleportSnapDist)) {
-                iv::SetCarCoordinatesNoOffset(e.handle, target.posX, target.posY, target.posZ);
-                iv::SetVehicleQuaternion(e.handle, tqx, tqy, tqz, tqw);
-                iv::SetCarForwardSpeed(e.handle, (speed >= 0.35f) ? Math::Clamp(horizSpeed, 0.0f, 55.0f) : 0.0f);
-            } else if (speed < 0.35f) {
-                // Stopped vehicle: gentle exponential settle + zero velocity impulse
-                float a = 1.0f - std::exp(-10.0f * dt);
-                if (dist > 0.03f) {
-                    iv::SetCarCoordinatesNoOffset(e.handle,
-                                                  Math::Lerp(cx, target.posX, a),
-                                                  Math::Lerp(cy, target.posY, a),
-                                                  Math::Lerp(cz, target.posZ, a));
-                }
-                float nqx, nqy, nqz, nqw;
-                Math::QuatSlerp(cqx, cqy, cqz, cqw, tqx, tqy, tqz, tqw, a, nqx, nqy, nqz, nqw);
-                iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
-                float curSpd = 0.0f;
-                iv::GetCarSpeed(e.handle, &curSpd);
-                if (curSpd > 0.25f) {
-                    iv::SetCarForwardSpeed(e.handle, 0.0f);
-                }
-            } else {
-                // Moving vehicle: smooth position lerp + Z-clamp + quaternion slerp + wheel-aligned forward speed
-                float aPos = 1.0f - std::exp(-16.0f * dt);
-                float aRot = 1.0f - std::exp(-14.0f * dt);
-                float nx = Math::Lerp(cx, target.posX, aPos);
-                float ny = Math::Lerp(cy, target.posY, aPos);
-                float nz = (std::fabs(target.posZ - cz) < 1.5f) ? Math::Lerp(cz, target.posZ, aPos) : target.posZ;
-                iv::SetCarCoordinatesNoOffset(e.handle, nx, ny, nz);
-
-                float nqx, nqy, nqz, nqw;
-                Math::QuatSlerp(cqx, cqy, cqz, cqw, tqx, tqy, tqz, tqw, aRot, nqx, nqy, nqz, nqw);
-                iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
-                iv::SetCarForwardSpeed(e.handle, Math::Clamp(horizSpeed, 0.0f, 55.0f));
-                if (horizSpeed > 0.5f) {
-                    iv::SetVehicleSteerBias(e.handle, Math::Clamp(e.data.steerAngle, -0.55f, 0.55f));
-                }
-            }
-
-            // Steady lights, engine, siren, colors (only update on change / gentle refresh so zero flicker)
-            bool lightsOn = (e.data.flags & VF_LIGHTS_ON) != 0;
-            bool engineOn = (e.data.flags & VF_ENGINE_ON) != 0;
-            bool sirenOn  = (e.data.flags & VF_SIREN_ON)  != 0;
-
-            if (lightsOn != e.lastLightsOn || (nowMs - e.lastLightRefreshMs >= 1000)) {
-                e.lastLightsOn       = lightsOn;
-                e.lastLightRefreshMs = nowMs;
-                iv::ForceCarLights(e.handle, lightsOn ? 2 : 1);
-            }
-            if (engineOn != e.lastEngineOn) {
-                e.lastEngineOn = engineOn;
-                iv::SetCarEngineOn(e.handle, engineOn, true);
-            }
-            if (sirenOn != e.lastSirenOn) {
-                e.lastSirenOn = sirenOn;
-                iv::SwitchCarSiren(e.handle, sirenOn);
-            }
-            if (e.data.color1 != e.lastC1 || e.data.color2 != e.lastC2) {
-                iv::ChangeCarColour(e.handle, e.data.color1, e.data.color2);
-                e.lastC1 = e.data.color1;
-                e.lastC2 = e.data.color2;
-            }
-            if (e.data.color3 != e.lastC3 || e.data.color4 != e.lastC4) {
-                iv::SetExtraCarColours(e.handle, e.data.color3, e.data.color4);
-                e.lastC3 = e.data.color3;
-                e.lastC4 = e.data.color4;
-            }
-            // Sync door lock / openability state from Host (never lock a car the Partner is currently inside)
-            bool doorsLocked = (e.data.flags & VF_DOORS_LOCKED) != 0;
-            if (!isHost && e.handle != localVeh && doorsLocked != e.lastDoorsLocked) {
-                e.lastDoorsLocked = doorsLocked;
-                iv::LockCarDoors(e.handle, doorsLocked ? 2 : 1);
-            }
-            // Sync vehicle engine health (smoke, stalling, engine fire), burst tyres & broken doors
-            // Works in both directions: Host -> Partner and Partner-driven -> Host (never fights local driver)
-            bool applyVehDamage = (!isHost || (e.data.ownerPlayerId != 0 && e.handle != localVeh));
-            if (applyVehDamage && (e.data.flags & VF_DEAD) == 0 && !iv::IsCarDead(e.handle)) {
-                float hostEh = Math::Clamp(e.data.engineHealth, -400.0f, 1000.0f);
-                // Detect Pay 'n' Spray or F7 Repair: engineHealth jumped back to full (>=990) from damaged (<850)
-                if (hostEh >= 990.0f && e.lastAppliedEngineHealth < 850.0f) {
-                    iv::FixCar(e.handle);
-                    e.lastAppliedEngineHealth = hostEh;
-                    e.lastAppliedDamageMask   = 0;
-                    e.lastKnownHealth         = 1000;
-                    e.lastBrokenWindowMask    = 0;
-                }
-                bool crossSmoke = (hostEh < 400.0f) != (e.lastAppliedEngineHealth < 400.0f);
-                bool crossFire  = (hostEh < 0.0f)   != (e.lastAppliedEngineHealth < 0.0f);
-                if (std::fabs(hostEh - e.lastAppliedEngineHealth) >= 35.0f || crossSmoke || crossFire) {
-                    iv::SetEngineHealth(e.handle, hostEh);
-                    e.lastAppliedEngineHealth = hostEh;
-                    uint32_t curHp = 1000;
-                    iv::GetCarHealth(e.handle, &curHp);
-                    e.lastKnownHealth = curHp;
-                }
-                if (e.data.reserved != e.lastAppliedDamageMask) {
-                    for (int ti = 0; ti < 4; ++ti) {
-                        bool wantBurst = policy::VehicleDamageMask::IsTyreBurst(e.data.reserved, ti);
-                        bool hadBurst  = policy::VehicleDamageMask::IsTyreBurst(e.lastAppliedDamageMask, ti);
-                        if (wantBurst != hadBurst) {
-                            uint32_t wheelIdx = policy::VehicleDamageMask::kWheelIndices[ti];
-                            if (wantBurst) iv::BurstCarTyre(e.handle, wheelIdx);
-                            else           iv::FixCarTyre(e.handle, wheelIdx);
-                        }
-                        bool wantDoorDmg = policy::VehicleDamageMask::IsDoorBroken(e.data.reserved, ti);
-                        bool hadDoorDmg  = policy::VehicleDamageMask::IsDoorBroken(e.lastAppliedDamageMask, ti);
-                        if (wantDoorDmg && !hadDoorDmg) {
-                            iv::BreakCarDoor(e.handle, static_cast<uint32_t>(ti), true);
-                        }
-                    }
-                    e.lastAppliedDamageMask = e.data.reserved;
-                }
-                // Explicit car fire sync: ignite or extinguish to match owner's VF_ON_FIRE state
-                bool wantFire = (e.data.flags & VF_ON_FIRE) != 0;
-                bool hasFire  = iv::IsCarOnFire(e.handle);
-                if (wantFire && !hasFire) {
-                    iv::StartCarFire(e.handle);
-                } else if (!wantFire && hasFire) {
-                    iv::ExtinguishCarFire(e.handle);
-                }
-            }
-            if ((e.data.flags & VF_DEAD) != 0 && !iv::IsCarDead(e.handle)) {
-                // Suppress local explosion probe at this car's coords so the synced
-                // car-death blast is never echo-rebroadcast back to the owner.
-                explosionHelper_.SuppressAt(cx, cy, cz, nowMs);
-                iv::ExplodeCar(e.handle, true, false);
-            }
-
-            ++it;
-        }
-    }
-
-    void SendPartnerDrivenVehicle(uint32_t nowMs, iv::Ped localPed, NetClient& net) {
-        if (!iv::IsCharInAnyCar(localPed)) return;
-        iv::Vehicle v = 0;
-        iv::StoreCarCharIsInNoSave(localPed, &v);
-        if (!iv::DoesVehicleExist(v)) return;
-
-        iv::Ped drv = 0;
-        iv::GetDriverOfCar(v, &drv);
-        if (drv != localPed) return;
-
-        uint32_t netId = GetNetIdForLocalVehicle(v, false);
-        if (netId == 0) {
-            // Assign Partner-local netId range (0x80000000 | playerId<<16 | counter) so Host can spawn it
-            auto it = partnerDrivenNets_.find(v);
-            if (it == partnerDrivenNets_.end()) {
-                netId = 0x80000000u | ((net.GetLocalPlayerId() & 0xFFu) << 16) | (nextPartnerVehSeq_++ & 0xFFFFu);
-                partnerDrivenNets_[v] = netId;
-            } else {
-                netId = it->second;
-            }
-        }
-
-        uint32_t curH = 12, curM = 0;
-        iv::GetTimeOfDay(&curH, &curM);
-        bool isNight = (curH >= 20 || curH < 6);
-
-        VehicleBatchPayload batch{};
-        batch.timestampMs    = nowMs;
-        batch.count          = 1;
-        batch.isFullSnapshot = 0;
-        PackVehicleData(v, netId, net.GetLocalPlayerId(), false, true, isNight, nowMs, batch.vehicles[0]);
-        net.SendUnreliable(MsgType::VehicleBatch, batch);
-    }
-
-    void UpdatePartnerSyncedPeds(uint32_t nowMs, float dt, iv::Ped localPed, NetClient& net) {
-        float lx = 0, ly = 0, lz = 0;
-        iv::GetCharCoordinates(localPed, &lx, &ly, &lz);
-
-        size_t activeSpawnedPeds = 0;
-        for (const auto& kv : partnerPeds_) {
-            if (iv::DoesCharExist(kv.second.handle)) ++activeSpawnedPeds;
-        }
-        static constexpr size_t kMaxPartnerSpawnedPeds = 22;
-
-        // Only expire stale peds while Host is actively streaming batches (pause-menu safe)
-        const bool hostStreamingPeds = (lastAnyPedBatchRecvMs_ != 0 && (nowMs - lastAnyPedBatchRecvMs_) < 1500);
-
-        for (auto it = partnerPeds_.begin(); it != partnerPeds_.end();) {
-            SyncedPedEntry& e = it->second;
-            float distToLocal = Math::Dist3D(lx, ly, lz, e.data.posX, e.data.posY, e.data.posZ);
-            bool isDeadPed = ((e.data.flags & NPF_DEAD) != 0) || (iv::DoesCharExist(e.handle) && iv::IsCharDead(e.handle));
-            bool isImportantPed = ((e.data.flags & (NPF_IN_COMBAT | NPF_SHOOTING | NPF_MISSION_PED | NPF_HOSTILE)) != 0) ||
-                                  (e.data.vehNetId != 0);
-            float maxSpawnDist = isImportantPed ? 130.0f : 85.0f;
-            // Keep dead bodies around for 20s and nearby living peds for 12s so neither pops out in front of Partner!
-            uint32_t expiryMs = isDeadPed ? 20000u : (distToLocal < 24.0f ? 12000u : (isImportantPed ? 6000u : 5500u));
-
-            bool staleExpired = hostStreamingPeds && (nowMs - e.lastRecvMs > expiryMs);
-            if (staleExpired || (distToLocal > maxSpawnDist + 30.0f)) {
-                if (e.streamingModel != 0) {
-                    iv::MarkModelAsNoLongerNeeded(e.streamingModel);
-                    e.streamingModel = 0;
-                }
-                if (iv::DoesCharExist(e.handle)) {
-                    iv::Ped copy = e.handle;
-                    if (isDeadPed && distToLocal < 90.0f) {
-                        // Let corpses stay on the ground and fade naturally like vanilla GTA IV!
-                        iv::MarkCharAsNoLongerNeeded(&copy);
-                    } else {
-                        iv::DeleteChar(&copy);
-                    }
-                    if (activeSpawnedPeds > 0) --activeSpawnedPeds;
-                }
-                it = partnerPeds_.erase(it);
-                continue;
-            }
-
-            // Spawn synced ped non-blockingly (distance, pool & 32-bit virtual RAM capped)
-            if (!iv::DoesCharExist(e.handle)) {
-                bool isMissionOrCombat = (e.data.flags & (NPF_MISSION_PED | NPF_IN_COMBAT | NPF_SHOOTING)) != 0;
-                if (distToLocal > maxSpawnDist ||
-                    activeSpawnedPeds >= 32u ||
-                    (!isMissionOrCombat && (activeSpawnedPeds >= kMaxPartnerSpawnedPeds || telem::GetAvailVirtualMB() < 450u))) {
-                    ++it;
-                    continue;
-                }
-                if (e.nextSpawnTryMs != 0 && static_cast<int32_t>(nowMs - e.nextSpawnTryMs) < 0) {
-                    ++it;
-                    continue;
-                }
-                uint32_t model = e.data.modelHash;
-                if (model == 0 || model == iv::Models::PLAYER_NIKO || model == iv::Joaat("player") ||
-                    !iv::IsModelInCdimage(model) || !iv::IsThisModelAPed(model)) {
-                    model = iv::Models::MultiplayerMale();
-                }
-                if (e.streamingModel != model) {
-                    if (e.streamingModel != 0) {
-                        iv::MarkModelAsNoLongerNeeded(e.streamingModel);
-                    }
-                    e.streamingModel = model;
-                    e.streamStartMs  = nowMs;
-                    iv::RequestModel(model);
-                }
-                if (!iv::HasModelLoaded(model)) {
-                    if (nowMs >= e.streamStartMs && (nowMs - e.streamStartMs > 4000)) {
-                        ++deepCounters_.modelTimeouts;
-                        iv::MarkModelAsNoLongerNeeded(model);
-                        e.streamingModel = 0;
-                        e.nextSpawnTryMs = nowMs + 1500;
-                    }
-                    ++it;
-                    continue;
-                }
-                iv::Ped p = 0;
-                iv::CreateChar(4, model, e.data.posX, e.data.posY, e.data.posZ, &p, true);
-                iv::MarkModelAsNoLongerNeeded(model);
-                e.streamingModel = 0;
-                if (!iv::DoesCharExist(p)) {
-                    ++deepCounters_.spawnFailures;
-                    e.nextSpawnTryMs = nowMs + 1500;
-                    ++it;
-                    continue;
-                }
-                ++activeSpawnedPeds;
-                iv::SetCharDefaultComponentVariation(p);
-                iv::SetCharAsMissionChar(p);
-                iv::SetBlockingOfNonTemporaryEvents(p, true);
-                iv::SetCharDropsWeaponsWhenDead(p, false);
-                e.handle = p;
-                e.lastKnownHealth = (e.data.health > 0) ? static_cast<uint32_t>(e.data.health) : 200u;
-                iv::SetCharHealth(p, e.lastKnownHealth);
-            }
-
-            // Detect Partner damage dealt to this synced ped -> relay to Host!
-            // Run even if the lethal shot killed the ped on this exact frame so
-            // one-shot headshots still relay EntityDamage and arm lethal-blow grace.
-            if ((e.data.flags & NPF_DEAD) == 0 &&
-                !policy::CollisionAndDamageGuard::IsWithinLethalBlowGrace(e.lethalHitMs, nowMs)) {
-                uint32_t curHp = 0;
-                iv::GetCharHealth(e.handle, &curHp);
-                bool hitByLocal = iv::HasCharBeenDamagedByChar(e.handle, localPed, false);
-                if (hitByLocal) {
-                    iv::ClearCharLastDamageEntity(e.handle);
-                    int delta = static_cast<int>(e.lastKnownHealth) - static_cast<int>(curHp);
-                    bool deadNow = (curHp == 0 || iv::IsCharDead(e.handle));
-                    if (deadNow && delta < 200) delta = 200;
-                    else if (delta < 18) delta = 25;
-                    EntityDamagePayload dmg{};
-                    dmg.attackerPlayerId = net.GetLocalPlayerId();
-                    dmg.targetNetId      = e.netId;
-                    iv::GetCurrentCharWeapon(localPed, &dmg.weaponHash);
-                    dmg.damage           = static_cast<int16_t>(std::min(delta, 500));
-                    dmg.isVehicle        = 0;
-                    dmg.isHeadshot       = (deadNow || curHp <= 100 || delta >= 100) ? 1 : 0;
-                    net.SendReliable(MsgType::EntityDamage, dmg);
-                    if (deadNow) {
-                        e.lethalHitMs = (nowMs != 0) ? nowMs : 1u;
-                    }
-                    // Let Euphoria punch/shot hit-react & ragdoll animations play out naturally!
-                    e.hitReactUntilMs = nowMs + 1400u;
-                    e.lastMoveTaskMs  = nowMs + 1400u;
-                }
-                e.lastKnownHealth = curHp;
-            }
-
-            // Lethal-blow grace: never snap/stand a freshly killed ped upright
-            // before the Host relays the authoritative NPF_DEAD state.
-            if (iv::IsCharDead(e.handle) &&
-                policy::CollisionAndDamageGuard::IsWithinLethalBlowGrace(e.lethalHitMs, nowMs)) {
-                e.lastKnownHealth = 0;
-                ++it;
-                continue;
-            }
-
-            // Apply authoritative dead / health state from Host
-            if ((e.data.flags & NPF_DEAD) != 0) {
-                if (!iv::IsCharDead(e.handle)) {
-                    iv::SetCharHealth(e.handle, 0);
-                }
-                ++it;
-                continue;
-            }
-            if (e.data.health >= 101 && e.data.health <= 1000 &&
-                (e.hitReactUntilMs == 0 || static_cast<int32_t>(nowMs - e.hitReactUntilMs) >= 0)) {
-                uint32_t curHp = 200;
-                iv::GetCharHealth(e.handle, &curHp);
-                uint32_t hostHp = static_cast<uint32_t>(e.data.health);
-                if (curHp > hostHp + 10u) {
-                    iv::SetCharHealth(e.handle, hostHp);
-                    e.lastKnownHealth = hostHp;
-                }
-            }
-
-            // Weapon sync (GTA IV unarmed is 0 or 46/0x2E; valid weapons are 1..36 incl. EFLC)
-            uint32_t desiredWep = (e.data.weaponHash >= 1u && e.data.weaponHash <= 36u) ? e.data.weaponHash : 0u;
-            if (desiredWep != e.lastWeapon) {
-                if (desiredWep != 0) {
-                    if (!iv::HasCharGotWeapon(e.handle, desiredWep)) {
-                        iv::GiveWeaponToChar(e.handle, desiredWep, 250, false);
-                    }
-                    iv::SetCurrentCharWeapon(e.handle, desiredWep, true);
-                } else {
-                    iv::SetCurrentCharWeapon(e.handle, 0, true);
-                }
-                e.lastWeapon = desiredWep;
-            }
-
-            // Vehicle seat or on-foot interpolation
-            bool inVeh = false;
-            if ((e.data.flags & NPF_IN_VEHICLE) != 0 && e.data.vehNetId != 0) {
-                iv::Vehicle v = GetLocalVehicleByNetId(e.data.vehNetId, false);
-                if (iv::DoesVehicleExist(v)) {
-                    inVeh = true;
-                    if (!iv::IsCharInCar(e.handle, v)) {
-                        if (e.data.seatIndex < 0) iv::WarpCharIntoCar(e.handle, v);
-                        else iv::WarpCharIntoCarAsPassenger(e.handle, v, static_cast<uint32_t>(e.data.seatIndex));
-                    }
-                }
-            }
-
-            if (!inVeh) {
-                if (iv::IsCharInAnyCar(e.handle)) {
-                    iv::WarpCharFromCarToCoord(e.handle, e.data.posX, e.data.posY, e.data.posZ);
-                }
-
-                // Render-delayed interpolated pose from the snapshot ring
-                ext::PedPose target{};
-                ext::PedPose pa{}, pb{};
-                float alpha = 0.0f, extrapSec = 0.0f;
-                if (e.poses.Sample(nowMs, pa, pb, alpha, extrapSec)) {
-                    ext::BlendPedPose(pa, pb, alpha, extrapSec, target);
-                } else {
-                    target.posX    = e.data.posX;
-                    target.posY    = e.data.posY;
-                    target.posZ    = e.data.posZ;
-                    target.heading = e.data.heading;
-                }
-
-                float cx = 0, cy = 0, cz = 0, ch = 0;
-                iv::GetCharCoordinates(e.handle, &cx, &cy, &cz);
-                iv::GetCharHeading(e.handle, &ch);
-                float d = Math::Dist3D(cx, cy, cz, target.posX, target.posY, target.posZ);
-
-                const bool ragdolling = iv::IsPedRagdoll(e.handle);
-                const bool inHitReact = (e.hitReactUntilMs != 0 &&
-                                         static_cast<int32_t>(nowMs - e.hitReactUntilMs) < 0);
-
-                if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
-                                               cz - target.posZ, e.poses.teleportSnapDist)) {
-                    iv::SetCharCoordinatesNoOffset(e.handle, target.posX, target.posY, target.posZ);
-                    iv::SetCharHeading(e.handle, target.heading);
-                } else if (ragdolling || inHitReact) {
-                    // Preserve Euphoria hit-react / punch-stagger / knockdown animations!
-                    if (d > 8.0f) {
-                        iv::SetCharCoordinatesNoOffset(e.handle, target.posX, target.posY, target.posZ);
-                    }
-                } else if (d >= 0.45f) {
-                    // Use native locomotion so NPCs actually walk, jog & sprint instead of statue-sliding!
-                    float spd = std::hypot(e.data.velX, e.data.velY);
-                    uint32_t moveSpeed = 2u; // walk
-                    if ((e.data.flags & (NPF_IN_COMBAT | NPF_SHOOTING)) != 0 || spd > 2.6f || d > 2.8f) {
-                        moveSpeed = 3u; // jog/run
-                    }
-                    if (spd > 4.6f || d > 4.8f) {
-                        moveSpeed = 4u; // sprint
-                    }
-                    if ((e.data.flags & NPF_SHOOTING) == 0 &&
-                        (e.lastMoveTaskMs == 0 || static_cast<int32_t>(nowMs - e.lastMoveTaskMs) >= 320)) {
-                        e.lastMoveTaskMs = nowMs;
-                        iv::TaskGoStraightToCoord(e.handle, target.posX, target.posY, target.posZ, moveSpeed, 900u);
-                    }
-                    // Only soft-nudge position if drifting far (>3.2m) so walk cycles never freeze
-                    if (d > 3.2f) {
-                        float a = 1.0f - std::exp(-6.0f * dt);
-                        iv::SetCharCoordinatesNoOffset(e.handle,
-                                                       Math::Lerp(cx, target.posX, a),
-                                                       Math::Lerp(cy, target.posY, a),
-                                                       Math::Lerp(cz, target.posZ, a));
-                    }
-                } else {
-                    // Standing idle: gently match heading only if turned significantly (no pos snap!)
-                    float hd = target.heading - ch;
-                    while (hd > 180.0f) hd -= 360.0f;
-                    while (hd < -180.0f) hd += 360.0f;
-                    if (std::fabs(hd) > 14.0f) {
-                        float a = 1.0f - std::exp(-8.0f * dt);
-                        iv::SetCharHeading(e.handle, Math::LerpAngleDeg(ch, target.heading, a));
-                    }
-                }
-
-                if ((e.data.flags & NPF_SHOOTING) != 0 && (nowMs - e.lastTaskMs >= 300u)) {
-                    e.lastTaskMs = nowMs;
-                    iv::TaskShootAtCoord(e.handle, e.data.aimX, e.data.aimY, e.data.aimZ, 350u, 3u);
-                } else if ((e.data.flags & NPF_IN_COMBAT) != 0 && e.data.weaponHash != 0 &&
-                           d < 0.7f && !ragdolling && !inHitReact && (nowMs - e.lastTaskMs >= 500u)) {
-                    e.lastTaskMs = nowMs;
-                    iv::TaskAimGunAtCoord(e.handle, e.data.aimX, e.data.aimY, e.data.aimZ, 550u);
-                }
-            }
-
-            ++it;
-        }
-    }
-
-    void CheckPartnerVehicleDamage(iv::Ped localPed, NetClient& net) {
-        // Filter out accidental bump/ram false damage: while seated, only
-        // deliberate shots count; on foot, only real attacks with a weapon.
-        const bool localInVeh    = iv::IsCharInAnyCar(localPed);
-        const bool localShooting = iv::IsCharShooting(localPed);
-        const bool localMelee    = iv::IsCharInMeleeCombat(localPed);
-        uint32_t localWeapon = 0;
-        iv::GetCurrentCharWeapon(localPed, &localWeapon);
-        const bool relayDamage = policy::CollisionAndDamageGuard::ShouldRelayPartnerVehicleDamage(
-            localInVeh, localShooting, localMelee, localWeapon);
-
-        for (auto& kv : partnerVehicles_) {
-            SyncedVehicleEntry& e = kv.second;
-            if (!iv::DoesVehicleExist(e.handle)) continue;
-            if (iv::HasCarBeenDamagedByChar(e.handle, localPed)) {
-                iv::ClearCarLastDamageEntity(e.handle);
-                uint32_t curHp = 1000;
-                iv::GetCarHealth(e.handle, &curHp);
-                int delta = static_cast<int>(e.lastKnownHealth) - static_cast<int>(curHp);
-                e.lastKnownHealth = curHp;
-                if (!relayDamage) continue;
-                if (delta < 25) delta = 40;
-
-                EntityDamagePayload dmg{};
-                dmg.attackerPlayerId = net.GetLocalPlayerId();
-                dmg.targetNetId      = e.netId;
-                iv::GetCurrentCharWeapon(localPed, &dmg.weaponHash);
-                dmg.damage           = static_cast<int16_t>(std::min(delta, 1000));
-                dmg.isVehicle        = 1;
-                dmg.isHeadshot       = 0;
-                net.SendReliable(MsgType::EntityDamage, dmg);
-            }
-        }
-    }
-
-    void CleanupPartnerEntities() {
-        for (auto& kv : partnerVehicles_) {
-            if (kv.second.streamingModel != 0) {
-                iv::MarkModelAsNoLongerNeeded(kv.second.streamingModel);
-                kv.second.streamingModel = 0;
-            }
-            if (iv::DoesVehicleExist(kv.second.handle)) {
-                iv::Vehicle copy = kv.second.handle;
-                iv::DeleteCar(&copy);
-            }
-        }
-        partnerVehicles_.clear();
-        for (auto& kv : partnerPeds_) {
-            if (kv.second.streamingModel != 0) {
-                iv::MarkModelAsNoLongerNeeded(kv.second.streamingModel);
-                kv.second.streamingModel = 0;
-            }
-            if (iv::DoesCharExist(kv.second.handle)) {
-                iv::Ped copy = kv.second.handle;
-                iv::DeleteChar(&copy);
-            }
-        }
-        partnerPeds_.clear();
-    }
-
-    struct HostVehKinPrev {
-        float    lastHeading = 0.0f;
-        float    lastSpeed   = 0.0f;
-        uint32_t lastMs      = 0;
-    };
-
     ToastFn toastFn_;
 
-    std::unordered_map<uint32_t, SyncedVehicleEntry> partnerVehicles_;
-    std::unordered_map<uint32_t, SyncedPedEntry>     partnerPeds_;
+    VehicleSyncHelper vehicleSync_;
+    PedSyncHelper     pedSync_;
 
-    // Host authoritative entity maps
-    uint32_t nextNetId_         = 100;
-    uint32_t nextPartnerVehSeq_ = 1;
-    std::unordered_map<iv::Vehicle, uint32_t> hostVehHandleToNet_;
-    std::unordered_map<uint32_t, iv::Vehicle> hostVehNetToHandle_;
-    std::unordered_map<uint32_t, uint32_t>    hostVehOwners_;
-    std::unordered_map<iv::Vehicle, HostVehKinPrev> hostVehKinPrev_;
-    std::unordered_set<uint32_t>              hostWingmanNets_;
-    std::unordered_map<iv::Ped, uint32_t>     hostPedHandleToNet_;
-    std::unordered_map<uint32_t, iv::Ped>     hostPedNetToHandle_;
-    std::unordered_map<iv::Vehicle, uint32_t> partnerDrivenNets_;
+    // Host authoritative net-id counter (shared by vehicle & ped allocators)
+    uint32_t nextNetId_ = 100;
 
     std::vector<iv::Vehicle> tmpVehs_;
     std::vector<iv::Ped>     tmpPeds_;
@@ -2136,10 +893,6 @@ private:
     RemotePlayerSync       remoteSync_;
     MissionBlipSync        missionBlips_;
     AmbientWorldPruner     ambientPruner_;
-    std::unordered_map<uint32_t, uint8_t> hostVehOpenDoorMask_;
-    uint32_t               lastOpenDoorPollMs_ = 0;
-    std::unordered_map<uint32_t, uint8_t> hostVehWindowMask_;
-    uint32_t               lastWindowPollMs_ = 0;
 
     ext::ExplosionSyncHelper explosionHelper_;
     ext::RadioSyncHelper     radioHelper_;
@@ -2165,8 +918,8 @@ private:
 #ifdef GCIV_DEV_TELEMETRY
     void SendDeepTelemetry(uint32_t nowMs, iv::Ped localPed, NetClient& net) {
         worldtelem::SendDeepTelemetry(
-            remoteSync_.Players(), hostVehNetToHandle_, partnerVehicles_,
-            hostPedNetToHandle_, partnerPeds_, missionBlips_.Blips(), deepCounters_,
+            remoteSync_.Players(), vehicleSync_.HostVehNetToHandle(), vehicleSync_.PartnerVehicles(),
+            pedSync_.HostPedNetToHandle(), pedSync_.PartnerPeds(), missionBlips_.Blips(), deepCounters_,
             nowMs, localPed, net, MakeTelemetryHooks(), tmpPeds_, tmpVehs_);
     }
 #endif
@@ -2178,11 +931,8 @@ private:
     uint32_t lastVehSendMs_        = 0;
     uint32_t lastPedSendMs_        = 0;
     uint32_t lastCleanWorldMs_     = 0;
-    uint32_t lastPartnerVehSendMs_ = 0;
     uint32_t lastSyncTelemMs_      = 0;
     uint32_t lastDeepTelemMs_      = 0;
-    uint32_t lastAnyVehBatchRecvMs_ = 0;
-    uint32_t lastAnyPedBatchRecvMs_ = 0;
 };
 
 } // namespace gciv

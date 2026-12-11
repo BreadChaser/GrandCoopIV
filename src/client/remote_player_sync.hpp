@@ -487,7 +487,7 @@ public:
                     // let TaskGoStraightToCoord below drive natural GTA IV footwork animations!
 
                     // Ducking & combat/locomotion tasks (throttled to avoid animation reset)
-                    bool wantDuck = (rp.state.flags & PF_DUCKING) != 0;
+                    bool wantDuck = policy::ShouldRemotePedDuck(rp.state.flags);
                     if (iv::IsCharDucking(rp.ped) != wantDuck) {
                         iv::SetCharDucking(rp.ped, wantDuck);
                     }
