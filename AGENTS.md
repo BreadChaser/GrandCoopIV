@@ -73,6 +73,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     (`CREATE_PICKUP`/`REMOVE_PICKUP`) replication owned by `ScriptEnvSync`.
   - `deep_telemetry.hpp` — compact F10 bug report & optional dev telemetry (`GCIV_DEV_TELEMETRY=1`).
   - `partner_ride.hpp` — Ride Along / Wingman, `G` passenger entry, teleport, summon, seat swap.
+  - `mission_vehicle_seats.hpp` / `src/shared/mission_seat_policy.hpp` — story seat claims and partner seat changes.
   - `char_studio.hpp` — partner character profile editor & sync.
   - `hud_menu.hpp` — F7 co-op menu, F6 studio menu, top status pill, toasts.
   - `net_client.hpp` — UDP client (connect, reliable sends, ping).

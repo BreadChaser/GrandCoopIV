@@ -282,6 +282,7 @@ public:
     void ResetAll(ResetReason reason = ResetReason::Disconnect) {
         const bool isHotReload = reason == ResetReason::HotReload;
         remoteSync_.Cleanup();
+        MissionVehicleSeats::Instance().Clear();
         // STEP 1 (FIRST): delete synced peds via SafeDeletePed so seated NPCs vacate cars
         // before synced vehicles are deleted!
         pedSync_.ResetAll();
@@ -628,6 +629,7 @@ public:
                 IsCutsceneActive(), iv::IsScreenFadedIn(), fadeRegroup_.Active()));
         if (!pauseWorldSync) {
             IVHooks::Instance().SetTickPhase("world.Rem");
+            if (!isHost) YieldLocalMissionSeat(localPed, nowMs);
             remoteSync_.Update(nowMs, dt, localPed, studio, net, isHost);
 
             // 5. Explosion probe/relay + shared vehicle radio sync (Host and Partner)
@@ -657,6 +659,17 @@ public:
             SendDeepTelemetry(nowMs, localPed, net);
         }
 #endif
+    }
+
+    void YieldRemoteMissionSeats(iv::Vehicle vehicle, uint16_t claims) {
+        for (auto& entry : remoteSync_.Players()) {
+            const auto ped = entry.second.ped;
+            if (!iv::DoesCharExist(ped) || !iv::IsCharInCar(ped, vehicle)) continue;
+            const int seat = MissionVehicleSeats::SeatOf(vehicle, ped);
+            if (policy::MissionSeatPolicy::IsClaimed(claims, seat)) {
+                MissionVehicleSeats::YieldSeat(ped, vehicle, claims);
+            }
+        }
     }
 
     // --- Accessors for PartnerRide & HudMenu ---
@@ -689,6 +702,46 @@ public:
         return false;
     }
 
+    uint16_t MissionSeatClaims(iv::Vehicle vehicle, uint32_t netId, uint32_t nowMs) const {
+        if (localIsHost_) return MissionVehicleSeats::Instance().Claims(vehicle, nowMs);
+
+        uint16_t claims = MissionVehicleSeats::Instance().ReceivedClaims(netId, nowMs);
+        const auto* host = GetHostRemotePlayer();
+        if (host && host->hasState && host->state.vehNetId == netId &&
+            (host->state.flags & PF_IN_VEHICLE) != 0 &&
+            nowMs - host->lastStateMs <= policy::DriverSeatArbitrationPolicy::kHostStateFreshMs) {
+            claims |= policy::MissionSeatPolicy::SeatBit(host->state.seatIndex);
+        }
+        for (uint32_t s = 0; s < 8; ++s) {
+            if (IsSeatReservedBySyncedPed(netId, s, nowMs)) claims |= 1u << s;
+        }
+        for (const auto& entry : pedSync_.PartnerPeds()) {
+            const auto& ped = entry.second;
+            constexpr uint16_t required = NPF_MISSION_PED | NPF_IN_VEHICLE;
+            if (ped.data.vehNetId == netId && ped.data.seatIndex == -1 &&
+                (ped.data.flags & (required | NPF_DEAD)) == required &&
+                nowMs - ped.lastRecvMs <= policy::PassengerEntryPolicy::kSyncedPedReserveFreshMs) {
+                claims |= policy::MissionSeatPolicy::kDriverBit;
+                break;
+            }
+        }
+        return claims;
+    }
+
+    void YieldLocalMissionSeat(iv::Ped localPed, uint32_t nowMs) {
+        if (!iv::IsCharInAnyCar(localPed)) return;
+        iv::Vehicle vehicle = 0;
+        iv::StoreCarCharIsInNoSave(localPed, &vehicle);
+        const uint32_t netId = GetNetIdForLocalVehicle(vehicle, false);
+        if (netId == 0 || !iv::DoesVehicleExist(vehicle)) return;
+        const uint16_t claims = MissionSeatClaims(vehicle, netId, nowMs);
+        const int seat = MissionVehicleSeats::SeatOf(vehicle, localPed);
+        if (policy::MissionSeatPolicy::IsClaimed(claims, seat)) {
+            MissionVehicleSeats::YieldSeat(localPed, vehicle, claims);
+            GCIV_LOG("Mission seat: Partner yielded seat %d in vehicle %u", seat, netId);
+        }
+    }
+
     // Pick a free passenger seat that NEVER displaces a mission character or synced ped.
     // During missions on 4-seat vehicles, prefers rear-right (2) then rear-left (1) first
     // so story NPCs (Roman, Michelle, Brucie, Little Jacob) keep the front seat (0).
@@ -699,18 +752,18 @@ public:
         uint32_t limit = std::min<uint32_t>(maxP, 8u);
         if (limit == 0) return -1;
         const uint32_t nowMs = GetTickCount();
-
+        const uint16_t claims = MissionSeatClaims(veh, vehNetId, nowMs);
         uint32_t openMask = 0u;
         for (uint32_t s = 0u; s < limit; ++s) {
             if (!iv::IsCarPassengerSeatFree(veh, s)) continue;
             iv::Ped occ = 0;
             iv::GetCharInCarPassengerSeat(veh, s, &occ);
             if (iv::DoesCharExist(occ)) continue;
-            if (IsSeatReservedBySyncedPed(vehNetId, s, nowMs)) continue;
+            if (policy::MissionSeatPolicy::IsClaimed(claims, static_cast<int>(s))) continue;
             openMask |= (1u << s);
         }
         const bool inMission = (hasWorldState_ && lastWorldState_.inMission != 0);
-        const bool frontReserved = IsSeatReservedBySyncedPed(vehNetId, 0u, nowMs);
+        const bool frontReserved = policy::MissionSeatPolicy::IsClaimed(claims, 0);
         return policy::PassengerEntryPolicy::ChooseSafePassengerSeat(
             limit, openMask, inMission, frontReserved, requestedSeat);
     }
@@ -1168,6 +1221,9 @@ private:
 
         // 1. Update Partner-owned vehicles smoothly on Host (e.g. Partner driving Wingman car)
         vehicleSync_.UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net, true);
+        MissionVehicleSeats::Instance().Flush(net, nowMs, [this](iv::Vehicle vehicle) {
+            return vehicleSync_.AllocateHostVehNetId(vehicle);
+        });
 
         // 2. Broadcast WorldState at 2 Hz
         if (nowMs - lastWorldSendMs_ >= 500) {

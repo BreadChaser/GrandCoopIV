@@ -64,6 +64,14 @@ public:
         TickCrashGuard::Instance().Register();
         ScriptEnvSync::Instance().Install();
         StoryMissionGuard::Instance().Install();
+        MissionVehicleSeats::Instance().Install([this](iv::Vehicle vehicle, uint16_t claims) {
+            world_.YieldRemoteMissionSeats(vehicle, claims);
+        }, [this](iv::Ped ped) {
+            for (const auto& entry : world_.GetRemotePlayers()) {
+                if (entry.second.ped == ped) return true;
+            }
+            return false;
+        });
 
         auto toastCb = [this](const std::string& msg) {
             hud_.PushToast(msg);
@@ -190,6 +198,7 @@ public:
         }
 
         // Restore hooked native-table slots and vectored handler FIRST before any teardown/unload.
+        MissionVehicleSeats::Instance().Uninstall();
         StoryMissionGuard::Instance().Uninstall();
         ScriptEnvSync::Instance().Uninstall();
         TickCrashGuard::Instance().Unregister();
@@ -257,6 +266,7 @@ private:
             HandlePacket(hdr, data, len, nowMs);
         }, deferGameplay);
         StoryMissionGuard::Instance().SetAuthority(net_.IsConnected(), net_.IsHost());
+        MissionVehicleSeats::Instance().SetAuthority(net_.IsConnected() && net_.IsHost());
     }
 
     void HandlePacket(const PacketHeader& hdr, const uint8_t* data, size_t len, uint32_t nowMs) {
@@ -394,6 +404,9 @@ private:
                     studio_.ApplyHostWardrobeHex(cmd.text + 10);
                     break;
                 }
+                const bool fromCurrentHost = !isHost && hdr.senderId == net_.GetHostPlayerId() &&
+                    policy::TimeDiffMs(hdr.seq, net_.GetHostSinceSequence()) > 0;
+                if (MissionVehicleSeats::Instance().Receive(cmd, fromCurrentHost, hdr.seq, nowMs)) break;
                 ride_.OnCoopCmd(cmd, hdr.senderId, net_, world_, nowMs);
                 break;
             }
@@ -507,6 +520,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
     } else if (ulReason == DLL_PROCESS_DETACH) {
         // Safety net: if the DLL is unmapped without GCIV_Shutdown, never
         // leave a dangling vectored handler pointer behind.
+        gciv::MissionVehicleSeats::Instance().Uninstall();
         gciv::StoryMissionGuard::Instance().Uninstall();
         gciv::ScriptEnvSync::Instance().UninstallSilent();
         gciv::TickCrashGuard::Instance().UnregisterSilent();

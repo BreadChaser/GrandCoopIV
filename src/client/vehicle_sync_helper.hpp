@@ -12,6 +12,7 @@
 #include "deep_telemetry.hpp"
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
+#include "mission_vehicle_seats.hpp"
 #include "net_client.hpp"
 #include "vehicle_sync_state.hpp"
 #include "world_env_helpers.hpp"
@@ -179,9 +180,15 @@ public:
                 if (hostVehExists) {
                     iv::GetDriverOfCar(hit->second, &curDrv);
                 }
-                const bool hostLocalPedIsDriver = (iv::DoesCharExist(localPed) && curDrv == localPed);
+                const bool missionDriver = iv::DoesCharExist(curDrv) &&
+                    (!hooks_.isRemotePlayerPed || !hooks_.isRemotePlayerPed(curDrv)) &&
+                    !IVHooks::Instance().IsPedAmbient(curDrv);
+                const uint16_t seatClaims = MissionVehicleSeats::Instance().Claims(
+                    hostVehExists ? hit->second : 0, nowMs);
+                const bool protectedDriver = policy::MissionSeatPolicy::HostOwnsDriver(
+                    curDrv != 0 && curDrv == localPed, missionDriver, seatClaims);
                 if (!policy::DriverSeatArbitrationPolicy::ShouldHostAcceptPartnerVehicleUpdate(
-                        hostVehExists, hostLocalPedIsDriver)) {
+                        hostVehExists, protectedDriver)) {
                     auto pit = partnerVehicles_.find(vd.netId);
                     if (pit != partnerVehicles_.end()) {
                         if (pit->second.streamingModel != 0) {
@@ -812,11 +819,16 @@ public:
 
             // Host immediately takes ownership of any car Host drives (Host-origin or Partner-origin)
             // so it never stays in partnerVehicles_ and can never snap back when Host steps out.
-            if (isHost && localIsDriver) {
+            const bool missionDriver = iv::DoesCharExist(drv) && !drvIsRemotePlayer &&
+                !IVHooks::Instance().IsPedAmbient(drv);
+            const uint16_t claims = isHost ? MissionVehicleSeats::Instance().Claims(e.handle, nowMs) : 0;
+            if (isHost && policy::MissionSeatPolicy::HostOwnsDriver(localIsDriver, missionDriver, claims)) {
                 IVHooks::Instance().ClearVehicleWaitingForCollision(e.handle);
                 iv::FreezeCarPosition(e.handle, false);
-                iv::ForceCarStatusPlayer(e.handle);
-                iv::LockCarDoors(e.handle, 1);
+                if (localIsDriver) {
+                    iv::ForceCarStatusPlayer(e.handle);
+                    iv::LockCarDoors(e.handle, 1);
+                }
                 if (e.streamingModel != 0) {
                     iv::MarkModelAsNoLongerNeeded(e.streamingModel);
                     e.streamingModel = 0;
@@ -837,53 +849,6 @@ public:
                 }
                 it = partnerVehicles_.erase(it);
                 continue;
-            }
-
-            // Partner dual-driver conflict: Host is authoritative driver -> yield to passenger seat!
-            if (!isHost && localIsDriver &&
-                policy::DriverSeatArbitrationPolicy::EvaluatePartnerInDriverSeat(
-                    e.netId, hasHostState, hostInVeh, hostVehNetId, hostSeatIndex,
-                    hostLastStateMs, nowMs) ==
-                    policy::DriverSeatArbitrationPolicy::PartnerDriverAction::YieldToPassenger) {
-                if (policy::DriverSeatArbitrationPolicy::CooldownElapsed(
-                        e.lastDriverYieldMs, nowMs,
-                        policy::DriverSeatArbitrationPolicy::kYieldActionCooldownMs)) {
-                    e.lastDriverYieldMs = (nowMs != 0u) ? nowMs : 1u;
-                    int freeSeat = hooks_.findSafePassengerSeat
-                                       ? hooks_.findSafePassengerSeat(e.handle, e.netId, -1)
-                                       : -1;
-                    if (freeSeat >= 0) {
-                        iv::LockCarDoors(e.handle, 1);
-                        iv::WarpCharIntoCarAsPassenger(localPed, e.handle, static_cast<uint32_t>(freeSeat));
-                        if (hooks_.notifyToast &&
-                            policy::DriverSeatArbitrationPolicy::CooldownElapsed(
-                                lastDriverYieldToastMs_, nowMs,
-                                policy::DriverSeatArbitrationPolicy::kYieldToastCooldownMs)) {
-                            lastDriverYieldToastMs_ = (nowMs != 0u) ? nowMs : 1u;
-                            hooks_.notifyToast("Host is driving - moved to passenger seat");
-                        }
-                        GCIV_LOG("WorldSync: Driver conflict on netId=%u -> yielded to passenger seat %d",
-                                 e.netId, freeSeat);
-                    } else {
-                        float cx = 0, cy = 0, cz = 0;
-                        iv::GetCarCoordinates(e.handle, &cx, &cy, &cz);
-                        iv::WarpCharFromCarToCoord(localPed, cx + 2.2f, cy,
-                            policy::PedVerticalSyncPolicy::CenterZToFeetZ(cz + 0.4f));
-                        if (hooks_.notifyToast &&
-                            policy::DriverSeatArbitrationPolicy::CooldownElapsed(
-                                lastDriverYieldToastMs_, nowMs,
-                                policy::DriverSeatArbitrationPolicy::kYieldToastCooldownMs)) {
-                            lastDriverYieldToastMs_ = (nowMs != 0u) ? nowMs : 1u;
-                            hooks_.notifyToast("Host is driving - vehicle is full (press F8 for Wingman)");
-                        }
-                        GCIV_LOG("WorldSync: Driver conflict on netId=%u -> car full, gently ejected",
-                                 e.netId);
-                    }
-                }
-                partnerDrivenNets_.erase(e.handle);
-                e.wasLocalDriver = false;
-                localIsDriver = false;
-                // Fall through to immediately resume Host kinematic pose sync.
             }
 
             const bool localEnteringDriver =
@@ -1257,7 +1222,6 @@ public:
         lastWindowPollMs_ = 0;
         hostWingmanNets_.clear();
         partnerDrivenNets_.clear();
-        lastDriverYieldToastMs_ = 0;
         demotedRide_ = {};
     }
 
@@ -1490,7 +1454,6 @@ private:
     uint32_t                 nextPartnerVehSeq_   = 1;
     uint32_t                 lastPartnerVehSendMs_ = 0;
     uint32_t                 lastAnyVehBatchRecvMs_ = 0;
-    uint32_t                 lastDriverYieldToastMs_ = 0;
 };
 
 } // namespace gciv

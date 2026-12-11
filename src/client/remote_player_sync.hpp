@@ -10,6 +10,7 @@
 #include "deep_telemetry.hpp"
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
+#include "mission_vehicle_seats.hpp"
 #include "net_client.hpp"
 #include "world_env_helpers.hpp"
 #include "world_sync_ext.hpp"
@@ -562,7 +563,7 @@ public:
                 iv::SetCharAmmo(rp.ped, desiredRemWep, 9999u);
             }
 
-            if (!UpdateVehicle(rp, localPed, isHost, nowMs, desiredRemWep, wantRemAim, wantRemShoot)) {
+            if (!UpdateVehicle(rp, isHost, nowMs, desiredRemWep, wantRemAim, wantRemShoot)) {
                 bool smoothCarExit = false;
                 if (iv::IsCharInAnyCar(rp.ped)) {
                     iv::Vehicle curV = 0;
@@ -784,7 +785,7 @@ public:
     }
 
 private:
-    bool UpdateVehicle(RemotePlayer& rp, iv::Ped localPed, bool isHost, uint32_t nowMs,
+    bool UpdateVehicle(RemotePlayer& rp, bool isHost, uint32_t nowMs,
                        uint32_t weapon, bool wantAim, bool wantShoot) {
         const int8_t seat = rp.state.seatIndex;
         const iv::Vehicle v = FindTargetVehicle(rp.state, isHost);
@@ -799,24 +800,20 @@ private:
         }
         rp.lastWalkTaskMs = 0;
 
-        iv::Ped occupant = 0;
-        if (seat == -1) {
-            iv::GetDriverOfCar(v, &occupant);
-        } else {
-            iv::GetCharInCarPassengerSeat(v, static_cast<uint32_t>(seat), &occupant);
-        }
-        const bool localHasSeat = seat == -1
-            ? !policy::DriverSeatArbitrationPolicy::CanRemotePedEnterDriverSeat(occupant == localPed)
-            : occupant == localPed;
+        const iv::Ped occupant = MissionVehicleSeats::Occupant(v, seat);
+        const uint16_t claims = isHost ? MissionVehicleSeats::Instance().Claims(v, nowMs) : 0;
+        const bool blocked = (iv::DoesCharExist(occupant) && occupant != rp.ped) ||
+                             policy::MissionSeatPolicy::IsClaimed(claims, seat);
 
         if (iv::IsCharInCar(rp.ped, v)) {
             ClearCarEnter(rp, false);
-            // A player can slide from the entry seat to a different seat.
-            if (occupant != rp.ped && !localHasSeat) WarpIntoSeat(rp.ped, v, seat);
-            UpdateDriveBy(rp, nowMs, weapon, wantAim, wantShoot);
+            if (!blocked) {
+                if (occupant != rp.ped) WarpIntoSeat(rp.ped, v, seat);
+                UpdateDriveBy(rp, nowMs, weapon, wantAim, wantShoot);
+            }
             return true;
         }
-        if (localHasSeat) {
+        if (blocked) {
             ClearCarEnter(rp, true);
             return true;
         }

@@ -196,6 +196,14 @@ public:
             teamDist, closestOtherDist);
         if (!bestTarget) return;
 
+        // Normal Enter gives the mission host the wheel of a story vehicle.
+        // The explicit passenger action still lets the host ride alongside.
+        if (net.IsHost() && iv::GetMissionFlag() && iv::IsCarAMissionCar(teamVeh)) {
+            MissionVehicleSeats::Instance().RequestHostDriver(me, teamVeh);
+            iv::TaskEnterCarAsDriver(me, teamVeh, 5000u);
+            return;
+        }
+
         int seat = world.FindSafePassengerSeat(teamVeh, teamNetId);
         if (policy::PassengerEntryPolicy::ShouldRedirectEnterToPassenger(
                 true, false, true, false, true, bestTarget, seat >= 0)) {

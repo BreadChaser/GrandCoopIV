@@ -31,7 +31,6 @@ struct SyncedVehicleEntry {
     bool              localDriveLogged = false;
     float             localDriveStartX = 0.0f;
     float             localDriveStartY = 0.0f;
-    uint32_t          lastDriverYieldMs = 0;
     bool              spawnedBySync = false;
     bool              borrowedRoleRide = false;
     bool              loadCollisionPinned = false;

@@ -5,6 +5,7 @@
 #include "shared/cutscene_policy.hpp"
 #include "shared/mission_blip_policy.hpp"
 #include "shared/mission_ped_outfit.hpp"
+#include "shared/mission_seat_policy.hpp"
 #include "shared/ped_combat_policy.hpp"
 #include "shared/sync_policies.hpp"
 #include "shared/protocol.hpp"
@@ -26,6 +27,26 @@ void Check(bool cond, const char* name) {
         ++g_failures;
         std::printf("FAIL: %s\n", name);
     }
+}
+
+void TestMissionSeatPolicy() {
+    using Seat = gciv::policy::MissionSeatPolicy;
+    const uint16_t front = Seat::SeatBit(0);
+    const uint16_t rearRight = Seat::SeatBit(2);
+    Check(Seat::AlternatePassenger(3, front) == 2, "story passenger moves partner to the rear");
+    Check(Seat::AlternatePassenger(3, front | rearRight) == 1, "the other rear seat may be used");
+    Check(Seat::AlternatePassenger(1, front) == Seat::kNoSeat, "a full coupe or bike requires an exit");
+    Check(Seat::AlternatePassenger(1, Seat::kDriverBit) == 0, "a bike passenger yields the driver to the host");
+    Check(Seat::AlternatePassenger(0, Seat::kDriverBit) == Seat::kNoSeat, "a one-person vehicle requires an exit");
+    Check(Seat::AlternatePassenger(4, front | rearRight | Seat::SeatBit(1)) == 3,
+          "a boat uses its actual passenger capacity");
+    Check(Seat::AlternatePassenger(4, 0x0Fu) == Seat::kNoSeat, "a full boat requires an exit");
+    Check(Seat::SeatBit(-2) == 0 && Seat::SeatBit(8) == 0, "no seat or an invalid seat cannot claim the driver");
+    Check(Seat::IsActive(0xFFFFFF00u, 0x100u), "a seat reservation survives tick wrap");
+    Check(!Seat::IsActive(1000, 1000 + Seat::kClaimMs), "an unfulfilled reservation expires");
+    Check(Seat::HostOwnsDriver(false, true, 0), "a partner cannot take steering from an original NPC driver");
+    Check(Seat::HostOwnsDriver(false, false, Seat::kDriverBit), "a scripted driver has priority before getting in");
+    Check(!Seat::HostOwnsDriver(false, false, front), "a passenger claim leaves steering with the partner");
 }
 
 void TestPedCombatPolicy() {
@@ -1764,6 +1785,7 @@ int main() {
     TestVehicleVisualPolicy();
     TestRemoteAnimPolicy();
     TestPedCombatPolicy();
+    TestMissionSeatPolicy();
     TestLocalMissionStartPolicy();
     TestCutsceneStagePolicy();
     TestCutsceneRoomPolicy();
