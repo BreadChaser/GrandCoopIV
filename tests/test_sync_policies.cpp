@@ -769,6 +769,20 @@ void TestRemoteAnimPolicy() {
     Check(!RemoteAnimPolicy::ShouldTriggerClimb(1.5f, 2.7f, false, false), "remoteAnim.climb.tooFastHoriz");
 }
 
+void TestLocalMissionStartPolicy() {
+    using gciv::policy::ShouldBlockLocalMissionStart;
+    Check(ShouldBlockLocalMissionStart(true, false, true),
+          "a co-op partner cannot trigger a mission from an older local save");
+    Check(!ShouldBlockLocalMissionStart(true, true, true),
+          "the current mission host can start local story missions");
+    Check(!ShouldBlockLocalMissionStart(false, false, true),
+          "disconnect restores access to the local campaign");
+    Check(!ShouldBlockLocalMissionStart(false, true, true),
+          "offline play can start missions even if the previous role was host");
+    Check(!ShouldBlockLocalMissionStart(true, false, false),
+          "partner activities outside the mission launcher keep the native result");
+}
+
 void TestCutsceneStagePolicy() {
     using gciv::policy::CutsceneStagePolicy;
     Check(!CutsceneStagePolicy::IsNativePlayback(false, false),
@@ -1616,6 +1630,7 @@ int main() {
     TestScriptObjectSyncPolicy();
     TestVehicleVisualPolicy();
     TestRemoteAnimPolicy();
+    TestLocalMissionStartPolicy();
     TestCutsceneStagePolicy();
     TestCutsceneRoomPolicy();
     TestCutsceneNamePolicy();

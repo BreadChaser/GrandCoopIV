@@ -100,5 +100,29 @@ inline void Install(HookSlot& hook, uint32_t hash, IVHooks::NativeHandler detour
     *slot = reinterpret_cast<uint32_t>(stub->code);
 }
 
+inline PersistentHookStub* InstallCallSite(uint8_t* call, uint32_t original) {
+    if (call[0] != 0xE8) return nullptr;
+    const uint32_t next = reinterpret_cast<uint32_t>(call + 5);
+    uint32_t displacement = 0;
+    std::memcpy(&displacement, call + 1, sizeof(displacement));
+    const uint32_t target = next + displacement;
+    if (target != original) {
+        auto* stub = TryReuseExistingStub(target);
+        return stub && stub->origHandler == original ? stub : nullptr;
+    }
+
+    auto* stub = AllocPersistentStub(original, 0);
+    if (!stub) return nullptr;
+    DWORD oldProtection = 0;
+    if (!VirtualProtect(call, 5, PAGE_EXECUTE_READWRITE, &oldProtection)) {
+        VirtualFree(stub, 0, MEM_RELEASE);
+        return nullptr;
+    }
+    displacement = reinterpret_cast<uint32_t>(stub->code) - next;
+    std::memcpy(call + 1, &displacement, sizeof(displacement));
+    FlushInstructionCache(GetCurrentProcess(), call, 5);
+    VirtualProtect(call, 5, oldProtection, &oldProtection);
+    return stub;
+}
 
 } // namespace gciv::native_hook

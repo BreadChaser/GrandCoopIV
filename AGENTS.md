@@ -59,9 +59,10 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `script_env_sync.hpp` — reload-safe persistent native-table trampolines (IPLs,
     cutscene rooms, GXT/subtitles/mission titles, cash, doors, story building swaps,
     fires) + cutscene-skip lock patch.
+  - `story_mission_guard.hpp` — keeps the local story launcher idle while connected as a partner.
   - `conversation_sync.hpp` — direct `g_ScriptedConversation` (`exeBase+0xE84A60`) Host
     capture, order-independent `CNV2` Partner reassembly, and Host-paced world dialogue.
-  - `script_native_hook.hpp` — persistent native-table trampolines shared by scripted sync hooks.
+  - `script_native_hook.hpp` — reload-safe trampolines for native-table slots and native call sites.
   - `bowling_prop_sync.hpp` / `bowling_score_sync.hpp` — host bowling prop poses and scorecard
     results, mirrored by partners using `src/shared/bowling_policy.hpp`.
   - `script_obj_pickup_sync.hpp` — scripted mission object (pos + heading) & mission pickup

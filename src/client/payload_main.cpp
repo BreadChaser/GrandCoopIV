@@ -8,6 +8,7 @@
 #include "crash_guard.hpp"
 #include "net_client.hpp"
 #include "scripted_camera_sync.hpp"
+#include "story_mission_guard.hpp"
 #include "char_studio.hpp"
 #include "world_sync.hpp"
 #include "world_sync_ext.hpp"
@@ -62,6 +63,7 @@ public:
         // restored FIRST in Shutdown / DllMain(DETACH) so hot-reload never leaves dangling pointers.
         TickCrashGuard::Instance().Register();
         ScriptEnvSync::Instance().Install();
+        StoryMissionGuard::Instance().Install();
 
         auto toastCb = [this](const std::string& msg) {
             hud_.PushToast(msg);
@@ -188,6 +190,7 @@ public:
         }
 
         // Restore hooked native-table slots and vectored handler FIRST before any teardown/unload.
+        StoryMissionGuard::Instance().Uninstall();
         ScriptEnvSync::Instance().Uninstall();
         TickCrashGuard::Instance().Unregister();
 
@@ -253,6 +256,7 @@ private:
         net_.Poll(nowMs, [this, nowMs](const PacketHeader& hdr, const uint8_t* data, size_t len) {
             HandlePacket(hdr, data, len, nowMs);
         }, deferGameplay);
+        StoryMissionGuard::Instance().SetAuthority(net_.IsConnected(), net_.IsHost());
     }
 
     void HandlePacket(const PacketHeader& hdr, const uint8_t* data, size_t len, uint32_t nowMs) {
@@ -502,6 +506,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
     } else if (ulReason == DLL_PROCESS_DETACH) {
         // Safety net: if the DLL is unmapped without GCIV_Shutdown, never
         // leave a dangling vectored handler pointer behind.
+        gciv::StoryMissionGuard::Instance().Uninstall();
         gciv::ScriptEnvSync::Instance().UninstallSilent();
         gciv::TickCrashGuard::Instance().UnregisterSilent();
     }
