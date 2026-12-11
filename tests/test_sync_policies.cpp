@@ -1,6 +1,7 @@
 // Host unit tests for the pure sync policies in src/shared/sync_policies.hpp.
 // Exit code 0 = all checks pass, non-zero = at least one failure.
 
+#include "shared/bowling_policy.hpp"
 #include "shared/cutscene_policy.hpp"
 #include "shared/sync_policies.hpp"
 #include "shared/protocol.hpp"
@@ -604,6 +605,43 @@ void TestVehicleWheelDrivePolicy() {
     CheckNear(VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(5.0f, 10.0f), 35.0f, "wheel.speedPositiveErr", 0.01f);
     Check(VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(5.0f, -100.0f) >= 0.2f, "wheel.speedFloorApplied");
     Check(VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(100.0f, 0.0f) <= 55.0f, "wheel.speedClampMax");
+}
+
+void TestBowlingSync() {
+    using gciv::policy::BowlingProp;
+    using gciv::policy::BowlingScore;
+    BowlingProp::Pose standing;
+    BowlingProp::Pose fallen = standing;
+    fallen.rotation = {1.0f, 0.0f, 0.0f, 0.0f};
+    fallen.room = 0x12AB3456u;
+    Check(fallen.Changed(standing), "bowling pin tipping over relays even without translation");
+    char packet[64]{};
+    fallen.Format(packet, sizeof(packet));
+    BowlingProp::Pose replica;
+    Check(replica.Parse(packet + 9) && !replica.Changed(fallen),
+          "bowling wire pose preserves full orientation and room");
+    replica.rotation[0] = -replica.rotation[0];
+    Check(!replica.Changed(fallen), "bowling pose does not resend equivalent quaternion");
+    Check(!replica.Parse("12AB3456:8000800080008000"), "bowling rejects zero quaternion");
+    Check(!replica.Parse("12AB3456:800080008000XXXX"), "bowling rejects bad hex");
+    Check(!replica.Parse("12AB3456:8000"), "bowling rejects truncated snapshots");
+
+    BowlingScore board;
+    board.Observe("TEN_PIN_04", .124f, .02f, 1);
+    board.Observe("TEN_PIN_04", .11f, .152f, 8);
+    board.Observe("TEN_PIN_24", .149f, .152f, -1);
+    board.Observe("TEN_PIN_04", .131f, .24f, 8);
+    board.Observe("TEN_PIN_04", .943f, .24f, 8);
+    board.Observe("TEN_PIN_23", .11f, .39f, -1);
+    board.Observe("TEN_PIN_04", .943f, .474f, 20);
+    Check(board.rows[0].rolls[11] == '8' && board.rows[0].rolls[15] == '-',
+          "bowling captures both roll cells from the native board");
+    Check(board.rows[0].rolls[12] == 0 && board.rows[0].rolls[13] == 0,
+          "bowling excludes header and per-frame subtotal from rolls");
+    Check(board.rows[0].total == 8 && board.rows[1].total == 20 &&
+              board.rows[1].rolls[11] == 'X', "bowling mirrors each player's cumulative score");
+    board.Observe("TEN_PIN_25", .228f, .39f, -1);
+    Check(board.rows[1].rolls[23] == '/', "bowling preserves spare marks");
 }
 
 void TestScriptObjectSyncPolicy() {
@@ -1540,6 +1578,7 @@ int main() {
     TestLocalGameplaySafetyPolicy();
     TestWardrobeCodec();
     TestVehicleWheelDrivePolicy();
+    TestBowlingSync();
     TestScriptObjectSyncPolicy();
     TestVehicleVisualPolicy();
     TestRemoteAnimPolicy();

@@ -1,11 +1,14 @@
 #pragma once
 
+#include "bowling_prop_sync.hpp"
+#include "bowling_score_sync.hpp"
 #include "conversation_sync.hpp"
 #include "deep_telemetry.hpp"
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
 #include "script_obj_pickup_sync.hpp"
+#include "script_native_hook.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/cutscene_policy.hpp"
 #include "../shared/sync_policies.hpp"
@@ -70,8 +73,6 @@ public:
 
     bool Install() {
         if (installed_) return true;
-        auto& hooks = IVHooks::Instance();
-
         // Prime IVHooks's handler cache BEFORE swapping native table slots so our
         // own iv::* calls always invoke the original game handlers directly with zero recursion.
         // Note: We intentionally do NOT hook LOAD_SCENE / START_LOAD_SCENE so hospital
@@ -83,9 +84,9 @@ public:
         InstallOne(4,  0x6A9F01AFu, &HookRequestAdditionalText);
         InstallOne(5,  0x73B01573u, &HookPrintNow);
         InstallOne(6,  0x71076BBAu, &HookPrintHelp);
-        // Slots 7-13 & 15 (conversation/phone natives) intentionally not hooked:
-        // ConversationSync polls g_ScriptedConversation directly so pre-loaded
-        // .sco scripts (spcellphone.sco, main.sco) are captured 100% reliably.
+        InstallOne(7, 0x5A495ABEu, &HookBowlingNumber);
+        InstallOne(8, 0x0F002557u, &HookBowlingText);
+        InstallOne(9, 0x372C7B2Au, &HookObjectVisible);
         InstallOne(14, 0x10974B70u, &HookSetStateOfClosestDoorOfType);
         InstallOne(16, 0x5E077484u, &HookSwapNearestBuildingModel);
         InstallOne(17, 0x24742BB9u, &HookStartScriptFire);
@@ -108,7 +109,6 @@ public:
             if (slots_[i].stub != nullptr) ++ok;
         }
         installed_ = (ok > 0);
-        (void)hooks;
         GCIV_LOG("ScriptEnvSync: Installed %d/%d reload-safe native hooks (skipPatch=%d)",
                  ok, kActiveHooks, skipPatchAddr_ ? 1 : 0);
         return ok > 0;
@@ -132,6 +132,7 @@ public:
     void Uninstall() {
         SetCutsceneSkipBlocked(false);
         if (!installed_) return;
+        bowlingProps_.ResetRemote();
         for (int i = 0; i < kNumHooks; ++i) {
             if (slots_[i].stub) {
                 // Atomically clear detour pointer while KEEPING the persistent VirtualAlloc
@@ -170,6 +171,9 @@ public:
         pendingPartnerSwapLogs_.clear();
         objPickup_.Reset();
         convSync_.Reset();
+        bowlingScore_.Reset();
+        bowlingProps_.ResetRemote();
+        lastHostSinceSequence_ = 0;
         lastRelayedCash_    = -1;
         lastCashPollMs_     = 0;
         lastGxtPollMs_      = 0;
@@ -197,12 +201,23 @@ public:
         partnerLoadedIpls_.clear();
     }
 
+    bool IsHostBowling(uint32_t nowMs) const { return bowlingScore_.Active(nowMs); }
+
     void SetCaptureEnabled(bool enabled) {
         captureEnabled_.store(enabled);
     }
 
-    void OnConversationAuthority(const NetClient& net, uint32_t nowMs) {
+    void OnAuthority(const NetClient& net, uint32_t nowMs) {
         convSync_.OnAuthority(net, nowMs);
+        if (net.GetHostSinceSequence() == lastHostSinceSequence_) return;
+        lastHostSinceSequence_ = net.GetHostSinceSequence();
+        bowlingProps_.ResetRemote();
+        bowlingScore_.Reset();
+    }
+
+    void OnBowlingProp(const CoopCmdPayload& cmd, uint32_t sender, uint32_t sequence,
+                       const NetClient& net, uint32_t nowMs) {
+        bowlingProps_.Apply(cmd, sender, sequence, net, nowMs);
     }
 
     void OnConversationFragment(const CoopCmdPayload& cmd, uint32_t sender, uint32_t sequence,
@@ -418,6 +433,8 @@ public:
         }
 
         // Poll tracked Host mission objects/pickups every 650ms for movement/deletion/collection
+        bowlingScore_.TickHost(nowMs, net);
+        bowlingProps_.TickHost(nowMs, net, lx, ly, lz, bowlingScore_.Active(nowMs));
         objPickup_.PollHostObjects(nowMs, net, lx, ly, lz);
         objPickup_.PollHostPickups(nowMs, net, lx, ly, lz);
 
@@ -756,6 +773,7 @@ public:
     // Non-blocking Partner mission object/pickup model streaming & spawning + proximity building swaps
     void TickPartner(uint32_t nowMs, float lx, float ly, float lz, bool partnerInCutscene, NetClient* net = nullptr) {
         objPickup_.TickPartner(nowMs, lx, ly, lz, partnerInCutscene);
+        if (!partnerInCutscene) bowlingProps_.TickPartner(nowMs, lx, ly, lz);
         convSync_.TickPartner(nowMs, lx, ly, lz, partnerInCutscene, net);
         if (!pendingPartnerSwapLogs_.empty() && net && net->IsConnected()) {
             for (const auto& lg : pendingPartnerSwapLogs_) {
@@ -832,7 +850,7 @@ public:
 private:
     static constexpr int kCharInCarSlot = 27;
     static constexpr int kNumHooks    = 28;
-    static constexpr int kActiveHooks = 20;
+    static constexpr int kActiveHooks = 23;
     static constexpr uint32_t kQueueCap = 128;
 
     struct DoorRecord {
@@ -849,67 +867,6 @@ private:
         uint32_t toModel   = 0;
     };
 
-    static constexpr uint32_t kStubMagic   = 0x56494347u; // "GCIV"
-    static constexpr uint32_t kStubVersion = 1u;
-
-    // Allocated ONCE per hooked native in persistent VirtualAlloc(RWX) memory and
-    // NEVER freed for the lifetime of GTAIV.exe, because GTA IV's .sco scrProgram
-    // caches native function pointers in m_pNatives[] when scripts load.
-    struct PersistentHookStub {
-        uint32_t magic;       // +0x00
-        uint32_t version;     // +0x04
-        uint32_t origHandler; // +0x08
-        uint32_t detourFn;    // +0x0C (atomically set to 0 on DLL unload!)
-        uint8_t  code[32];    // +0x10 (entry point stored in GTA IV native table)
-    };
-
-    struct HookSlot {
-        PersistentHookStub*    stub = nullptr;
-        IVHooks::NativeHandler orig = nullptr;
-    };
-
-    static PersistentHookStub* TryReuseExistingStub(uint32_t curAddr) {
-        if (curAddr < 0x10000u) return nullptr;
-        uintptr_t baseAddr = static_cast<uintptr_t>(curAddr) - offsetof(PersistentHookStub, code);
-        MEMORY_BASIC_INFORMATION mbi{};
-        if (!VirtualQuery(reinterpret_cast<const void*>(baseAddr), &mbi, sizeof(mbi))) return nullptr;
-        if (mbi.State != MEM_COMMIT) return nullptr;
-        DWORD prot = mbi.Protect & 0xFFu;
-        if (prot != PAGE_EXECUTE_READWRITE && prot != PAGE_EXECUTE_READ && prot != PAGE_READWRITE) return nullptr;
-        auto* cand = reinterpret_cast<PersistentHookStub*>(baseAddr);
-        if (cand->magic == kStubMagic && cand->version == kStubVersion && cand->origHandler != 0) {
-            return cand;
-        }
-        return nullptr;
-    }
-
-    static PersistentHookStub* AllocPersistentStub(uint32_t origHandler, uint32_t detourFn) {
-        auto* stub = reinterpret_cast<PersistentHookStub*>(
-            VirtualAlloc(nullptr, sizeof(PersistentHookStub), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-        if (!stub) return nullptr;
-        stub->magic       = kStubMagic;
-        stub->version     = kStubVersion;
-        stub->origHandler = origHandler;
-        stub->detourFn    = detourFn;
-
-        // 17-byte x86 tail-call trampoline (clobbers only caller-saved EAX):
-        //   A1 <detourAddr>     mov eax, [stub->detourFn]
-        //   85 C0               test eax, eax
-        //   74 02               je +2
-        //   FF E0               jmp eax
-        //   FF 25 <origAddr>    jmp dword ptr [stub->origHandler]
-        uint32_t detourAddr = reinterpret_cast<uint32_t>(&stub->detourFn);
-        uint32_t origAddr   = reinterpret_cast<uint32_t>(&stub->origHandler);
-        uint8_t* c = stub->code;
-        c[0]  = 0xA1; std::memcpy(c + 1, &detourAddr, 4);
-        c[5]  = 0x85; c[6]  = 0xC0;
-        c[7]  = 0x74; c[8]  = 0x02;
-        c[9]  = 0xFF; c[10] = 0xE0;
-        c[11] = 0xFF; c[12] = 0x25; std::memcpy(c + 13, &origAddr, 4);
-        FlushInstructionCache(GetCurrentProcess(), stub->code, 17);
-        return stub;
-    }
-
     void LocateCutsceneSkipPatchSite() {
         if (skipPatchAddr_) return;
         HMODULE exe = GetModuleHandleA(nullptr);
@@ -924,35 +881,7 @@ private:
     }
 
     void InstallOne(int idx, uint32_t hash, IVHooks::NativeHandler detour) {
-        auto& hooks = IVHooks::Instance();
-        uint32_t* slot = hooks.FindNativeTableSlot(hash);
-        if (!slot || *slot == 0) return;
-
-        PersistentHookStub* stub = TryReuseExistingStub(*slot);
-        if (stub) {
-            auto orig = reinterpret_cast<IVHooks::NativeHandler>(stub->origHandler);
-            hooks.CacheNativeHandler(hash, orig);
-            slots_[idx].stub = stub;
-            slots_[idx].orig = orig;
-            InterlockedExchange(reinterpret_cast<volatile LONG*>(&stub->detourFn),
-                                reinterpret_cast<LONG>(detour));
-            return;
-        }
-
-        IVHooks::NativeHandler orig = hooks.GetNativeHandler(hash);
-        if (!orig || *slot != reinterpret_cast<uint32_t>(orig)) {
-            GCIV_LOG("ScriptEnvSync: Slot mismatch for 0x%08X (slot=0x%08X orig=0x%08X) - skipping",
-                     hash, *slot, reinterpret_cast<uint32_t>(orig));
-            return;
-        }
-
-        stub = AllocPersistentStub(reinterpret_cast<uint32_t>(orig), reinterpret_cast<uint32_t>(detour));
-        if (!stub) return;
-
-        hooks.CacheNativeHandler(hash, orig);
-        slots_[idx].stub = stub;
-        slots_[idx].orig = orig;
-        *slot = reinterpret_cast<uint32_t>(stub->code);
+        native_hook::Install(slots_[idx], hash, detour);
     }
 
     // Fast portable readable-memory probe for pointers captured outside
@@ -1215,8 +1144,45 @@ private:
         if (self.slots_[21].orig) self.slots_[21].orig(ctx);
     }
 
+    template<int Slot, bool Numeric>
+    static void CaptureBowlingText(NativeContext* ctx) {
+        auto& self = Instance();
+        if (self.captureEnabled_.load(std::memory_order_relaxed) &&
+            ctx && ctx->m_pArgs && ctx->m_nArgCount >= (Numeric ? 4u : 3u)) {
+            const auto* args = reinterpret_cast<const uint32_t*>(ctx->m_pArgs);
+            const auto* key = reinterpret_cast<const char*>(static_cast<uintptr_t>(args[2]));
+            if (IsReadableMemory(key, 11) && std::strncmp(key, "TEN_PIN_", 8) == 0) {
+                float x = 0.0f, y = 0.0f;
+                std::memcpy(&x, &args[0], sizeof(x));
+                std::memcpy(&y, &args[1], sizeof(y));
+                self.bowlingScore_.Capture(key, x, y, Numeric ? static_cast<int>(args[3]) : -1);
+            }
+        }
+        if (self.slots_[Slot].orig) self.slots_[Slot].orig(ctx);
+    }
+
+    static void __cdecl HookBowlingNumber(NativeContext* ctx) { CaptureBowlingText<7, true>(ctx); }
+    static void __cdecl HookBowlingText(NativeContext* ctx) { CaptureBowlingText<8, false>(ctx); }
+
+    static void __cdecl HookObjectVisible(NativeContext* ctx) {
+        auto& self = Instance();
+        if (!self.slots_[9].orig) return;
+        if (!ctx || !ctx->m_pArgs || ctx->m_nArgCount < 2) {
+            self.slots_[9].orig(ctx);
+            return;
+        }
+        auto* args = reinterpret_cast<uint32_t*>(ctx->m_pArgs);
+        const uint32_t original = args[1];
+        args[1] = self.bowlingProps_.ScriptVisibility(static_cast<iv::Object>(args[0]), original != 0u);
+        self.slots_[9].orig(ctx);
+        args[1] = original;
+    }
+
     static void CaptureCreateObject(ScriptEnvSync& self, NativeContext* ctx, int slotIdx, bool noOffset) {
-        bool cap = (self.captureEnabled_.load(std::memory_order_relaxed) && ctx && ctx->m_pArgs && ctx->m_nArgCount >= 5);
+        const bool hasArgs = ctx && ctx->m_pArgs && ctx->m_nArgCount >= 5;
+        const uint32_t* args = hasArgs ? reinterpret_cast<const uint32_t*>(ctx->m_pArgs) : nullptr;
+        const bool bowling = args && BowlingPropSync::IsBowlingModel(args[0]);
+        const bool cap = args && (bowling || self.captureEnabled_.load(std::memory_order_relaxed));
         uint32_t model = 0;
         float ox = 0.0f, oy = 0.0f, oz = 0.0f;
         const int32_t* outPtr = nullptr;
@@ -1230,7 +1196,9 @@ private:
         if (self.slots_[slotIdx].orig) self.slots_[slotIdx].orig(ctx);
         if (cap && model != 0 && outPtr && IsReadableMemory(outPtr, sizeof(int32_t))) {
             int32_t h = *outPtr;
-            if (h != 0) {
+            if (bowling) {
+                self.bowlingProps_.OnCreate(model, h);
+            } else if (h != 0) {
                 QueuedEvent ev{};
                 ev.kind = EvKind::ObjCreate;
                 ev.a = model;
@@ -1462,7 +1430,7 @@ private:
     bool              skipBlocked_ = false;
     FindBuildingFn    findBuildingFn_ = nullptr;
     std::vector<SwapLogEntry> pendingPartnerSwapLogs_;
-    HookSlot          slots_[kNumHooks]{};
+    native_hook::HookSlot slots_[kNumHooks]{};
     std::atomic<bool> captureEnabled_{ false };
     std::atomic<bool> loggedStaleCharInCar_{ false };
 
@@ -1476,6 +1444,9 @@ private:
     std::map<uint64_t, SwapRecord> activeHostSwaps_;
     std::map<uint64_t, SwapRecord> partnerSwaps_;
     ScriptObjPickupSync objPickup_;
+    BowlingPropSync    bowlingProps_{};
+    BowlingScoreSync   bowlingScore_{};
+    uint32_t           lastHostSinceSequence_ = 0;
     ConversationSync    convSync_;
     int32_t  lastRelayedCash_    = -1;
     uint32_t lastCashPollMs_     = 0;

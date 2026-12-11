@@ -61,6 +61,9 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     fires) + cutscene-skip lock patch.
   - `conversation_sync.hpp` — direct `g_ScriptedConversation` (`exeBase+0xE84A60`) Host
     capture and order-independent `CNV2` Partner reassembly for phone calls & world dialogue.
+  - `script_native_hook.hpp` — persistent native-table trampolines shared by scripted sync hooks.
+  - `bowling_prop_sync.hpp` / `bowling_score_sync.hpp` — host bowling prop poses and scorecard
+    results, mirrored by partners using `src/shared/bowling_policy.hpp`.
   - `script_obj_pickup_sync.hpp` — scripted mission object (pos + heading) & mission pickup
     (`CREATE_PICKUP`/`REMOVE_PICKUP`) replication owned by `ScriptEnvSync`.
   - `deep_telemetry.hpp` — compact F10 bug report & optional dev telemetry (`GCIV_DEV_TELEMETRY=1`).

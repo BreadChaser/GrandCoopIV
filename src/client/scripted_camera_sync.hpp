@@ -24,7 +24,8 @@ public:
         poseChanged_ = true;
     }
 
-    void Tick(uint32_t nowMs, NetClient& net, bool enabled, bool nativeSceneOrRegroup, bool paused) {
+    void Tick(uint32_t nowMs, NetClient& net, bool enabled, bool nativeSceneOrRegroup,
+              bool paused, bool bowling) {
         if (!net.IsConnected()) return;
         if (net.GetHostPlayerId() != sourceHost_) {
             sourceHost_ = net.GetHostPlayerId();
@@ -32,7 +33,7 @@ public:
         }
         if (net.IsHost()) {
             ReleaseCamera(nativeSceneOrRegroup);
-            TickHost(nowMs, net, enabled, nativeSceneOrRegroup, paused);
+            TickHost(nowMs, net, enabled, nativeSceneOrRegroup, paused, bowling);
         } else {
             broadcasting_ = false;
             TickPartner(nowMs, enabled, nativeSceneOrRegroup, paused);
@@ -65,8 +66,9 @@ private:
         return iv::DoesCamExist(draw) ? draw : 0;
     }
 
-    void TickHost(uint32_t nowMs, NetClient& net, bool enabled, bool nativeScene, bool paused) {
-        if (!enabled || !Policy::ShouldBroadcast(iv::GetMissionFlag(), nativeScene, paused,
+    void TickHost(uint32_t nowMs, NetClient& net, bool enabled, bool nativeScene, bool paused,
+                  bool bowling) {
+        if (!enabled || !Policy::ShouldBroadcast(iv::GetMissionFlag() || bowling, nativeScene, paused,
                                                 !nativeScene && !paused && ScriptCameraBranchActive() &&
                                                 ActiveDrawCamera() != 0)) {
             if (broadcasting_) {

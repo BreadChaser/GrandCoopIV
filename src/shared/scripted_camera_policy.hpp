@@ -16,8 +16,8 @@ struct ScriptedCameraPolicy {
                (pose.active == 0 ? pose.fov == 0.0f : pose.fov >= 1.0f && pose.fov <= 150.0f);
     }
 
-    static bool ShouldBroadcast(bool inMission, bool namedScene, bool paused, bool hasDrawCam) {
-        return inMission && !namedScene && !paused && hasDrawCam;
+    static bool ShouldBroadcast(bool activityActive, bool namedScene, bool paused, bool hasDrawCam) {
+        return activityActive && !namedScene && !paused && hasDrawCam;
     }
 
     static bool CanView(const MissionCameraPayload& pose, uint32_t age,
