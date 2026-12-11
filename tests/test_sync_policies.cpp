@@ -499,6 +499,43 @@ void TestVehicleDoorOpenPolicy() {
     Check(VehicleDoorOpenPolicy::DiffToShut(0xFFu, 0xC0u) == 0x3Fu, "vehDoor.maskShutMixed");
 }
 
+void TestVehicleWindowPolicy() {
+    using gciv::policy::VehicleWindowPolicy;
+
+    Check(VehicleWindowPolicy::kMaxWindowCount == 4, "vehWin.maxCount");
+    Check(VehicleWindowPolicy::kAllWindowsMask == 0x0Fu, "vehWin.allMask");
+
+    // Initial intact -> broken broadcasts every newly shattered window.
+    Check(VehicleWindowPolicy::DiffNewlySmashed(0x00u, 0x0Fu) == 0x0Fu, "vehWin.initialAllBroken");
+    Check(VehicleWindowPolicy::DiffNewlySmashed(0x00u, 0x01u) == 0x01u, "vehWin.initialFL");
+    Check(VehicleWindowPolicy::ShouldBroadcast(0x00u, 0x02u), "vehWin.shouldBroadcastNew");
+
+    // Repeated already-broken state must not re-broadcast.
+    Check(VehicleWindowPolicy::DiffNewlySmashed(0x0Fu, 0x0Fu) == 0x00u, "vehWin.repeatNoDiff");
+    Check(!VehicleWindowPolicy::ShouldBroadcast(0x03u, 0x03u), "vehWin.repeatNoBroadcast");
+
+    // Upper bits (4..7) are masked out of both masks.
+    Check(VehicleWindowPolicy::DiffNewlySmashed(0x00u, 0xF0u) == 0x00u, "vehWin.maskUpperCur");
+    Check(VehicleWindowPolicy::DiffNewlySmashed(0xF0u, 0xFFu) == 0x0Fu, "vehWin.maskUpperMixed");
+    Check(VehicleWindowPolicy::DiffNewlySmashed(0xF0u, 0xF0u) == 0x00u, "vehWin.maskUpperRepeat");
+
+    // Repair reset: mask drops to zero, then a fresh smash broadcasts again.
+    Check(VehicleWindowPolicy::DiffNewlySmashed(0x0Fu, 0x00u) == 0x00u, "vehWin.repairNoDiff");
+    Check(!VehicleWindowPolicy::ShouldBroadcast(0x0Fu, 0x00u), "vehWin.repairNoBroadcast");
+    Check(VehicleWindowPolicy::DiffNewlySmashed(0x00u, 0x0Fu) == 0x0Fu, "vehWin.resmashAfterRepair");
+}
+
+void TestWeaponPolicy() {
+    using gciv::policy::IsValidGiveableWeapon;
+    Check(!IsValidGiveableWeapon(0u), "weapon.rejectZero");
+    Check(IsValidGiveableWeapon(1u), "weapon.acceptMin");
+    Check(IsValidGiveableWeapon(7u), "weapon.acceptMid");
+    Check(IsValidGiveableWeapon(36u), "weapon.acceptMax");
+    Check(!IsValidGiveableWeapon(37u), "weapon.rejectAboveMax");
+    Check(!IsValidGiveableWeapon(46u), "weapon.rejectUnarmed46");
+    Check(!IsValidGiveableWeapon(U32_MAX_V), "weapon.rejectSentinel");
+}
+
 void TestScriptObjectSyncPolicy() {
     using gciv::policy::ScriptObjectSyncPolicy;
     Check(!ScriptObjectSyncPolicy::ShouldReplicateObject(0u, 100.f, 100.f, 10.f, 100.f, 100.f, 10.f, true),
@@ -759,6 +796,8 @@ int main() {
     TestCrashThrottleWraparound();
     TestVehicleDamageMask();
     TestVehicleDoorOpenPolicy();
+    TestVehicleWindowPolicy();
+    TestWeaponPolicy();
     TestScriptObjectSyncPolicy();
     TestVehicleVisualPolicy();
     TestRemoteAnimPolicy();

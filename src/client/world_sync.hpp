@@ -45,6 +45,7 @@ struct SyncedVehicleEntry {
     float             lastAppliedEngineHealth = 1000.0f;
     uint8_t           lastAppliedDamageMask = 0;
     uint8_t           lastAppliedOpenDoorMask = 0;
+    uint8_t           lastBrokenWindowMask = 0;
     ext::VehiclePoseRing poses;
 };
 
@@ -131,6 +132,8 @@ public:
         hostVehKinPrev_.clear();
         hostVehOpenDoorMask_.clear();
         lastOpenDoorPollMs_ = 0;
+        hostVehWindowMask_.clear();
+        lastWindowPollMs_ = 0;
         hostWingmanNets_.clear();
         hostPedHandleToNet_.clear();
         hostPedNetToHandle_.clear();
@@ -559,6 +562,22 @@ public:
             }
             return;
         }
+        if (sysPayload && std::strncmp(sysPayload, "VWN:", 4) == 0) {
+            unsigned vehNetId = 0, maskHex = 0;
+            if (std::sscanf(sysPayload + 4, "%u:%X", &vehNetId, &maskHex) == 2 && vehNetId != 0) {
+                auto it = partnerVehicles_.find(vehNetId);
+                if (it != partnerVehicles_.end() && iv::DoesVehicleExist(it->second.handle)) {
+                    uint8_t broken = static_cast<uint8_t>(maskHex & policy::VehicleWindowPolicy::kAllWindowsMask);
+                    for (uint32_t w = 0; w < policy::VehicleWindowPolicy::kMaxWindowCount; ++w) {
+                        if ((broken & (1u << w)) != 0 && iv::IsVehWindowIntact(it->second.handle, w)) {
+                            iv::SmashCarWindow(it->second.handle, w);
+                        }
+                    }
+                    it->second.lastBrokenWindowMask = broken;
+                }
+            }
+            return;
+        }
         ScriptEnvSync::Instance().ApplyOnPartner(sysPayload, cmd, cutscene_.PartnerIn());
     }
 
@@ -899,6 +918,9 @@ private:
 
         // 7. Open/shut car door/hood/trunk sync (throttled 700ms, closest 6 vehicles within 65m)
         PollHostVehicleOpenDoors(nowMs, hlx, hly, hlz, net);
+
+        // 8. Shattered vehicle window sync (throttled 350ms, closest 6 vehicles within 65m)
+        PollHostVehicleWindows(nowMs, hlx, hly, hlz, net);
     }
 
     void PollHostVehicleOpenDoors(uint32_t nowMs, float hx, float hy, float hz, NetClient& net) {
@@ -932,6 +954,43 @@ private:
                 cmd.netId = nearVehs[i].netId;
                 std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:VDO:%u:%X",
                               nearVehs[i].netId, static_cast<unsigned>(mask));
+                net.SendReliable(MsgType::CoopCmd, cmd);
+            }
+        }
+    }
+
+    void PollHostVehicleWindows(uint32_t nowMs, float hx, float hy, float hz, NetClient& net) {
+        if (!net.IsConnected() || remoteSync_.Players().empty()) return;
+        if (lastWindowPollMs_ != 0 && (nowMs - lastWindowPollMs_) < 350u) return;
+        lastWindowPollMs_ = nowMs;
+
+        struct NearVeh { uint32_t netId; iv::Vehicle h; float dSq; };
+        std::vector<NearVeh> nearVehs;
+        nearVehs.reserve(hostVehNetToHandle_.size());
+        for (const auto& kv : hostVehNetToHandle_) {
+            if (!iv::DoesVehicleExist(kv.second)) continue;
+            float vx = 0, vy = 0, vz = 0;
+            iv::GetCarCoordinates(kv.second, &vx, &vy, &vz);
+            float dSq = Math::DistSq3D(hx, hy, hz, vx, vy, vz);
+            if (dSq <= 65.0f * 65.0f) nearVehs.push_back({ kv.first, kv.second, dSq });
+        }
+        std::sort(nearVehs.begin(), nearVehs.end(), [](const NearVeh& a, const NearVeh& b) { return a.dSq < b.dSq; });
+        size_t limit = std::min<size_t>(nearVehs.size(), 6u);
+        for (size_t i = 0; i < limit; ++i) {
+            uint8_t broken = 0;
+            for (uint32_t w = 0; w < policy::VehicleWindowPolicy::kMaxWindowCount; ++w) {
+                if (!iv::IsVehWindowIntact(nearVehs[i].h, w)) broken |= static_cast<uint8_t>(1u << w);
+            }
+            auto it = hostVehWindowMask_.find(nearVehs[i].netId);
+            uint8_t prev = (it != hostVehWindowMask_.end()) ? it->second : 0;
+            uint8_t newly = policy::VehicleWindowPolicy::DiffNewlySmashed(prev, broken);
+            hostVehWindowMask_[nearVehs[i].netId] = broken;
+            if (newly != 0) {
+                CoopCmdPayload cmd{};
+                cmd.kind  = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
+                cmd.netId = nearVehs[i].netId;
+                std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:VWN:%u:%X",
+                              nearVehs[i].netId, static_cast<unsigned>(broken));
                 net.SendReliable(MsgType::CoopCmd, cmd);
             }
         }
@@ -1012,6 +1071,7 @@ private:
                 hostVehOwners_.erase(it->second);
                 hostWingmanNets_.erase(it->second);
                 hostVehOpenDoorMask_.erase(it->second);
+                hostVehWindowMask_.erase(it->second);
                 hostVehKinPrev_.erase(it->first);
                 it = hostVehHandleToNet_.erase(it);
             } else {
@@ -1432,6 +1492,7 @@ private:
                         hostVehHandleToNet_.erase(e.handle);
                         hostVehNetToHandle_.erase(e.netId);
                         hostVehOwners_.erase(e.netId);
+                        hostVehWindowMask_.erase(e.netId);
                     }
                     iv::Vehicle copy = e.handle;
                     iv::DeleteCar(&copy);
@@ -1629,6 +1690,7 @@ private:
                     e.lastAppliedEngineHealth = hostEh;
                     e.lastAppliedDamageMask   = 0;
                     e.lastKnownHealth         = 1000;
+                    e.lastBrokenWindowMask    = 0;
                 }
                 bool crossSmoke = (hostEh < 400.0f) != (e.lastAppliedEngineHealth < 400.0f);
                 bool crossFire  = (hostEh < 0.0f)   != (e.lastAppliedEngineHealth < 0.0f);
@@ -2076,6 +2138,8 @@ private:
     AmbientWorldPruner     ambientPruner_;
     std::unordered_map<uint32_t, uint8_t> hostVehOpenDoorMask_;
     uint32_t               lastOpenDoorPollMs_ = 0;
+    std::unordered_map<uint32_t, uint8_t> hostVehWindowMask_;
+    uint32_t               lastWindowPollMs_ = 0;
 
     ext::ExplosionSyncHelper explosionHelper_;
     ext::RadioSyncHelper     radioHelper_;

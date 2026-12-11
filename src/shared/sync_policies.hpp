@@ -640,5 +640,33 @@ struct CutsceneNamePolicy {
     }
 };
 
+// ---------------------------------------------------------------------------
+// WeaponPolicy: portable whitelist for weapon ids that can be handed straight
+// to GIVE_WEAPON_TO_CHAR / SET_CURRENT_CHAR_WEAPON. GTA IV uses 1..36 for real
+// giveable weapons; 0 and 46 (0x2E, unarmed) must never reach the natives.
+// ---------------------------------------------------------------------------
+inline bool IsValidGiveableWeapon(uint32_t wep) {
+    return wep >= 1u && wep <= 36u;
+}
+
+// ---------------------------------------------------------------------------
+// VehicleWindowPolicy: 4-bit broken-window mask (0..3 = FL, FR, RL, RR) diffing
+// so the Host only relays windows that actually shattered. Portable and
+// wire-free: the mask travels inside an existing @SYS:VWN: toast string.
+// ---------------------------------------------------------------------------
+struct VehicleWindowPolicy {
+    static constexpr uint32_t kMaxWindowCount = 4;
+    static constexpr uint8_t  kAllWindowsMask = 0x0Fu;
+
+    static uint8_t DiffNewlySmashed(uint8_t prevBrokenMask, uint8_t curBrokenMask) {
+        return static_cast<uint8_t>((curBrokenMask & kAllWindowsMask) &
+                                    static_cast<uint8_t>(~(prevBrokenMask & kAllWindowsMask)));
+    }
+
+    static bool ShouldBroadcast(uint8_t prevBrokenMask, uint8_t curBrokenMask) {
+        return DiffNewlySmashed(prevBrokenMask, curBrokenMask) != 0;
+    }
+};
+
 } // namespace policy
 } // namespace gciv

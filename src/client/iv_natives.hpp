@@ -538,6 +538,9 @@ inline void FixCarTyre(Vehicle veh, uint32_t wheelIdx) {
 inline void SmashCarWindow(Vehicle veh, uint32_t winIdx) {
     Call<void>(0x2CDF628Cu, veh, winIdx);
 }
+inline bool IsVehWindowIntact(Vehicle veh, uint32_t winIdx) {
+    return Call<bool>(0x1D0B131Au, veh, winIdx);
+}
 inline void GetMaximumNumberOfPassengers(Vehicle veh, uint32_t* maxPass) {
     Call<void>(0x554014F1u, veh, maxPass);
 }
@@ -789,6 +792,9 @@ inline void RemovePickup(Pickup pickup) {
 }
 inline bool HasPickupBeenCollected(Pickup pickup) {
     return Call<bool>(0x2F2226E5u, pickup);
+}
+inline bool DoesPickupExist(Pickup pickup) {
+    return pickup != 0 && Call<bool>(0x7B567F1Au, pickup);
 }
 inline void GetPickupCoordinates(Pickup pickup, float* x, float* y, float* z) {
     Call<void>(0x0F636C38u, pickup, x, y, z);
