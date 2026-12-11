@@ -63,6 +63,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `script_env_sync.hpp` — reload-safe persistent native-table trampolines (IPLs,
     cutscene rooms, GXT/subtitles/mission titles, cash, doors, story building swaps,
     fires) + cutscene-skip lock patch.
+  - `mission_combat_objectives.hpp` — vehicle hit credit for story chase scripts.
   - `story_mission_guard.hpp` — keeps the local story launcher idle while connected as a partner.
   - `conversation_sync.hpp` — direct `g_ScriptedConversation` (`exeBase+0xE84A60`) Host
     capture, order-independent `CNV2` Partner reassembly, and Host-paced dialogue with

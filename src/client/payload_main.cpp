@@ -64,6 +64,7 @@ public:
         TickCrashGuard::Instance().Register();
         ScriptEnvSync::Instance().Install();
         StoryMissionGuard::Instance().Install();
+        MissionCombatObjectives::Instance().Install();
         MissionVehicleSeats::Instance().Install([this](iv::Vehicle vehicle, uint16_t claims) {
             world_.YieldRemoteMissionSeats(vehicle, claims);
         }, [this](iv::Ped ped) {
@@ -198,6 +199,7 @@ public:
         }
 
         // Restore hooked native-table slots and vectored handler FIRST before any teardown/unload.
+        MissionCombatObjectives::Instance().Uninstall();
         MissionVehicleSeats::Instance().Uninstall();
         StoryMissionGuard::Instance().Uninstall();
         ScriptEnvSync::Instance().Uninstall();
@@ -520,6 +522,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
     } else if (ulReason == DLL_PROCESS_DETACH) {
         // Safety net: if the DLL is unmapped without GCIV_Shutdown, never
         // leave a dangling vectored handler pointer behind.
+        gciv::MissionCombatObjectives::Instance().Uninstall();
         gciv::MissionVehicleSeats::Instance().Uninstall();
         gciv::StoryMissionGuard::Instance().Uninstall();
         gciv::ScriptEnvSync::Instance().UninstallSilent();

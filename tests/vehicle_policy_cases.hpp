@@ -1,9 +1,34 @@
 #pragma once
 
 #include "shared/mission_seat_policy.hpp"
+#include "shared/mission_combat_objectives.hpp"
 #include "shared/sync_policies.hpp"
 
 namespace gciv::tests {
+
+inline void TestMissionCombatObjectives(void (*Check)(bool, const char*)) {
+    using Objectives = policy::MissionCombatObjectives;
+    Check(Objectives::AcceptVehicleHit("roman7", true, true, true, 1000, 1500),
+          "the Uncle Vlad chase can observe a recent hit by the partner");
+    Check(Objectives::AcceptVehicleHit("vlad3", true, true, true, 1000, 1500),
+          "the laundry van can observe a recent hit by the partner");
+    Check(!Objectives::AcceptVehicleHit("roman6", true, true, true, 1000, 1500),
+          "unrelated mission scripts keep their native attribution");
+    Check(!Objectives::AcceptVehicleHit("roman7", false, true, true, 1000, 1500),
+          "queries for NPC attacks keep their native attribution");
+    Check(!Objectives::AcceptVehicleHit("roman7", true, true, false, 1000, 1500),
+          "ambient vehicles cannot trigger the chase");
+    Check(!Objectives::AcceptVehicleHit("roman7", true, false, true, 1000, 1500),
+          "a deleted target cannot trigger the chase");
+    Check(!Objectives::AcceptVehicleHit("roman7", true, true, true, 1000, 2501),
+          "a stale hit cannot trigger a later objective");
+    Check(Objectives::ShouldStreamPed(170.0f, 30.0f, true),
+          "a pursuing partner can still see mission peds ahead of the host");
+    Check(!Objectives::ShouldStreamPed(170.0f, 30.0f, false),
+          "ambient peds stay bounded to the host's area");
+    Check(!Objectives::ShouldStreamPed(170.0f, 96.0f, true),
+          "distant mission peds remain bounded around both players");
+}
 
 inline void TestMissionSeatPolicy(void (*Check)(bool, const char*)) {
     using Seat = gciv::policy::MissionSeatPolicy;

@@ -7,6 +7,7 @@
 // action is injected via small callbacks in Hooks.
 
 #include "../shared/mission_ped_outfit.hpp"
+#include "../shared/mission_combat_objectives.hpp"
 #include "../shared/ped_combat_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
@@ -160,8 +161,11 @@ public:
             if (skipPeds.count(p)) continue;
             float px = 0, py = 0, pz = 0;
             iv::GetCharCoordinates(p, &px, &py, &pz);
-            float dHost = Math::Dist3D(hx, hy, hz, px, py, pz);
-            if (dHost > 95.0f) continue;
+            const float dHost = Math::Dist3D(hx, hy, hz, px, py, pz);
+            const bool isMission = !IVHooks::Instance().IsPedAmbient(p);
+            const float minDist = policy::EntityPriorityRanker::MinDistToPlayers(
+                px, py, pz, anchors.data(), anchors.size());
+            if (!policy::MissionCombatObjectives::ShouldStreamPed(dHost, minDist, isMission)) continue;
 
             bool combat      = iv::IsPedInCombat(p);
             bool shootingNow = iv::IsCharShooting(p);
@@ -171,7 +175,6 @@ public:
                 (shotIt != hostPedLastShotMs_.end() &&
                  policy::AimShootAnimPolicy::IsShotLatched(shotIt->second, nowMs, 380u));
             bool dead        = iv::IsCharDead(p);
-            bool isMission = !IVHooks::Instance().IsPedAmbient(p);
             uint32_t wep   = 0;
             iv::GetCurrentCharWeapon(p, &wep);
 
@@ -207,8 +210,6 @@ public:
             // Skip uninteresting dead ambient peds unless already tracked
             if (dead && !isMission && hostPedHandleToNet_.find(p) == hostPedHandleToNet_.end()) continue;
 
-            float minDist = policy::EntityPriorityRanker::MinDistToPlayers(
-                px, py, pz, anchors.data(), anchors.size());
             float score = policy::EntityPriorityRanker::ScorePed(
                 minDist, combat, shooting, wep != 0, vehNet != 0, isMission);
             cands.push_back({ p, score, combat, shooting, isMission, vehNet, seat });

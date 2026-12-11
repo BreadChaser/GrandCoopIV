@@ -2,6 +2,7 @@
 
 #include "char_studio.hpp"
 #include "combat_coop_helper.hpp"
+#include "mission_combat_objectives.hpp"
 #include "config.hpp"
 #include "cutscene_sync.hpp"
 #include "deep_telemetry.hpp"
@@ -283,6 +284,7 @@ public:
         const bool isHotReload = reason == ResetReason::HotReload;
         remoteSync_.Cleanup();
         MissionVehicleSeats::Instance().Clear();
+        MissionCombatObjectives::Instance().Reset();
         // STEP 1 (FIRST): delete synced peds via SafeDeletePed so seated NPCs vacate cars
         // before synced vehicles are deleted!
         pedSync_.ResetAll();
@@ -511,6 +513,10 @@ public:
             auto it = vehicleSync_.HostVehNetToHandle().find(dmg.targetNetId);
             if (it != vehicleSync_.HostVehNetToHandle().end() && iv::DoesVehicleExist(it->second)) {
                 iv::Vehicle v = it->second;
+                if (iv::IsCarDead(v)) return;
+                if (iv::GetMissionFlag() && iv::IsCarAMissionCar(v)) {
+                    MissionCombatObjectives::Instance().RecordVehicleHit(v, GetTickCount());
+                }
                 uint32_t curHp = 0;
                 iv::GetCarHealth(v, &curHp);
                 int newHp = static_cast<int>(curHp) - static_cast<int>(dmg.damage);
@@ -1372,6 +1378,10 @@ private:
         // Pause ambient car/ped RequestModel floods while local MP character or remote player model is loading
         const bool pauseAmbientStreams = studio.HasPendingModelLoad() || remoteSync_.HasPendingModelLoad();
 
+        // Capture locally attributed damage before applying the next host snapshot.
+        vehicleSync_.CheckPartnerVehicleDamage(localPed, net,
+            policy::AimShootAnimPolicy::IsShotLatched(lastLocalShotMs_, nowMs));
+
         // 2. Smooth synced vehicle update + Partner-driven vehicle upstream sync
         IVHooks::Instance().SetTickPhase("world.P_Veh");
         vehicleSync_.UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net, false, pauseAmbientStreams, &reloadRide_);
@@ -1380,10 +1390,6 @@ private:
         // 3. Synced mission/combat peds + Partner combat damage detection
         IVHooks::Instance().SetTickPhase("world.P_Ped");
         pedSync_.UpdatePartnerSyncedPeds(nowMs, dt, localPed, net, pauseAmbientStreams);
-
-        // 4. Detect Partner damage dealt to synced vehicles
-        IVHooks::Instance().SetTickPhase("world.P_Dmg");
-        vehicleSync_.CheckPartnerVehicleDamage(localPed, net);
 
         // 4b. Flush any queued Host -> Partner weapon grants once out of cutscene/model-swap
         IVHooks::Instance().SetTickPhase("world.P_Wpn");

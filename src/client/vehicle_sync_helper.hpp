@@ -1130,11 +1130,11 @@ public:
     }
 
     // --- PARTNER: detect damage the local player dealt to synced vehicles ---
-    void CheckPartnerVehicleDamage(iv::Ped localPed, NetClient& net) {
+    void CheckPartnerVehicleDamage(iv::Ped localPed, NetClient& net, bool shotLatched) {
         // Filter out accidental bump/ram false damage: while seated, only
         // deliberate shots count; on foot, only real attacks with a weapon.
         const bool localInVeh    = iv::IsCharInAnyCar(localPed);
-        const bool localShooting = iv::IsCharShooting(localPed);
+        const bool localShooting = shotLatched || iv::IsCharShooting(localPed);
         const bool localMelee    = iv::IsCharInMeleeCombat(localPed);
         uint32_t localWeapon = 0;
         iv::GetCurrentCharWeapon(localPed, &localWeapon);
@@ -1144,20 +1144,22 @@ public:
         for (auto& kv : partnerVehicles_) {
             SyncedVehicleEntry& e = kv.second;
             if (!iv::DoesVehicleExist(e.handle)) continue;
+            uint32_t curHp = 1000;
+            iv::GetCarHealth(e.handle, &curHp);
+            const uint32_t priorHp = e.lastKnownHealth;
+            e.lastKnownHealth = curHp;
             if (iv::HasCarBeenDamagedByChar(e.handle, localPed)) {
                 iv::ClearCarLastDamageEntity(e.handle);
-                uint32_t curHp = 1000;
-                iv::GetCarHealth(e.handle, &curHp);
-                int delta = static_cast<int>(e.lastKnownHealth) - static_cast<int>(curHp);
-                e.lastKnownHealth = curHp;
                 if (!relayDamage) continue;
-                if (delta < 25) delta = 40;
+                // Some shots mark the vehicle as hit without reducing body HP.
+                const uint32_t delta = priorHp > curHp ? priorHp - curHp : (localShooting ? 1u : 0u);
+                if (delta == 0) continue;
 
                 EntityDamagePayload dmg{};
                 dmg.attackerPlayerId = net.GetLocalPlayerId();
                 dmg.targetNetId      = e.netId;
                 iv::GetCurrentCharWeapon(localPed, &dmg.weaponHash);
-                dmg.damage           = static_cast<int16_t>(std::min(delta, 1000));
+                dmg.damage           = static_cast<int16_t>(std::min(delta, 1000u));
                 dmg.isVehicle        = 1;
                 dmg.isHeadshot       = 0;
                 net.SendReliable(MsgType::EntityDamage, dmg);

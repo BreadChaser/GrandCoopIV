@@ -1412,6 +1412,7 @@ int main() {
     TestRemoteAnimPolicy();
     TestPedCombatPolicy();
     gciv::tests::TestMissionSeatPolicy(Check);
+    gciv::tests::TestMissionCombatObjectives(Check);
     TestLocalMissionStartPolicy();
     TestCutsceneStagePolicy();
     TestCutsceneRoomPolicy();
