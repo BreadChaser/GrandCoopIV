@@ -6,6 +6,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
@@ -660,9 +661,13 @@ public:
         outHandles.clear();
         if (!ppPool) return;
         fwBasePool* pool = *ppPool;
-        if (!pool || !pool->m_aFlags || pool->m_nCount <= 0 || pool->m_nCount > 65536) return;
+        if (!pool || reinterpret_cast<uintptr_t>(pool) < 0x10000u) return;
+        if (reinterpret_cast<uintptr_t>(pool->m_aFlags) < 0x10000u) return;
+        if (pool->m_bAllocated == 0) return;
+        if (pool->m_nCount <= 0 || pool->m_nCount > 4096) return;
 
-        outHandles.reserve(static_cast<size_t>(pool->m_nUsed > 0 ? pool->m_nUsed : 64));
+        int32_t reserveCount = std::min<int32_t>(pool->m_nUsed > 0 ? pool->m_nUsed : 64, pool->m_nCount);
+        outHandles.reserve(static_cast<size_t>(reserveCount));
         for (int32_t i = 0; i < pool->m_nCount; ++i) {
             uint8_t flag = pool->m_aFlags[i];
             if ((flag & 0x80u) == 0u) {
@@ -687,7 +692,12 @@ public:
     bool IsPedAmbient(int32_t handle) const {
         if (!pPedPool_ || handle <= 0) return false;
         fwBasePool* pool = *pPedPool_;
-        if (!pool || !pool->m_aStorage || !pool->m_aFlags || pool->m_nEntrySize < 0xA64) return false;
+        if (!pool || reinterpret_cast<uintptr_t>(pool) < 0x10000u) return false;
+        if (pool->m_bAllocated == 0) return false;
+        if (pool->m_nCount <= 0 || pool->m_nCount > 4096) return false;
+        if (pool->m_nEntrySize < 0xA64 || pool->m_nEntrySize > 0x4000) return false;
+        if (reinterpret_cast<uintptr_t>(pool->m_aStorage) < 0x10000u) return false;
+        if (reinterpret_cast<uintptr_t>(pool->m_aFlags) < 0x10000u) return false;
         int32_t idx = handle >> 8;
         if (idx < 0 || idx >= pool->m_nCount) return false;
         uint8_t flag = pool->m_aFlags[idx];

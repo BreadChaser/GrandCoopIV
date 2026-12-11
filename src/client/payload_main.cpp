@@ -143,7 +143,7 @@ public:
 
         // Tick subsystems (skip HUD menu hotkeys/drawing while GTA pause menu is open)
         IVHooks::Instance().SetTickPhase("studio.Tick");
-        studio_.Tick(nowMs, isConn, net_.IsHost());
+        studio_.Tick(nowMs, isConn, net_.IsHost(), world_.IsCutsceneActive());
         IVHooks::Instance().SetTickPhase("world.Tick");
         world_.Tick(nowMs, dt, net_, studio_, cfg_);
         IVHooks::Instance().SetTickPhase("ride.Tick");

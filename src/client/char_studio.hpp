@@ -3,6 +3,7 @@
 #include "iv_natives.hpp"
 #include "net_client.hpp"
 #include "../shared/protocol.hpp"
+#include "../shared/sync_policies.hpp"
 
 #include <algorithm>
 #include <array>
@@ -329,7 +330,7 @@ public:
     }
 
     // Per-frame non-blocking model streaming + Host protagonist enforcement
-    void Tick(uint32_t nowMs, bool isConnected, bool isHost) {
+    void Tick(uint32_t nowMs, bool isConnected, bool isHost, bool cutsceneActive = false) {
         if (cutsceneLocked_) return;
         if (isConnected) {
             OnRoleChanged(isHost);
@@ -351,9 +352,11 @@ public:
 
         if (pendingModelHash_ == 0) return;
 
-        // Avoid swapping player model while inside a vehicle or dead
+        // Avoid swapping player model while inside a vehicle, dead or in a cutscene
         iv::Ped me = iv::GetLocalPlayerPed();
         if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) return;
+        if (iv::IsCharInAnyCar(me)) return;
+        if (cutsceneActive) return;
 
         if (!iv::IsModelInCdimage(pendingModelHash_)) {
             GCIV_LOG("CharStudio: Model 0x%08X not in CD image", pendingModelHash_);
@@ -364,6 +367,7 @@ public:
         if (!iv::HasModelLoaded(pendingModelHash_)) {
             if (nowMs >= modelRequestMs_ && (nowMs - modelRequestMs_ > 5000)) {
                 GCIV_LOG("CharStudio: Model 0x%08X load timed out", pendingModelHash_);
+                iv::MarkModelAsNoLongerNeeded(pendingModelHash_);
                 pendingModelHash_ = 0;
                 return;
             }
@@ -384,7 +388,7 @@ public:
             me = iv::GetLocalPlayerPed();
             if (iv::DoesCharExist(me)) {
                 if (curArmour > 0) iv::AddArmourToChar(me, curArmour);
-                if (curWeapon != 0) {
+                if (policy::IsValidGiveableWeapon(curWeapon)) {
                     iv::GiveWeaponToChar(me, curWeapon, 120, false);
                     iv::SetCurrentCharWeapon(me, curWeapon, true);
                 }

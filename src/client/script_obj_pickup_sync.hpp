@@ -158,7 +158,7 @@ public:
         if (lastPickupPollMs_ != 0 && (nowMs - lastPickupPollMs_) < kPollIntervalMs) return;
         lastPickupPollMs_ = nowMs;
         for (auto it = activeHostPickups_.begin(); it != activeHostPickups_.end(); ) {
-            if (iv::HasPickupBeenCollected(it->second.handle)) {
+            if (!iv::DoesPickupExist(it->second.handle) || iv::HasPickupBeenCollected(it->second.handle)) {
                 uint32_t pid = it->first;
                 hostPickupHandleToId_.erase(it->second.handle);
                 it = activeHostPickups_.erase(it);
@@ -182,6 +182,7 @@ public:
         }
         for (const auto& kv : activeHostPickups_) {
             const HostPickupRecord& rec = kv.second;
+            if (!iv::DoesPickupExist(rec.handle) || iv::HasPickupBeenCollected(rec.handle)) continue;
             char buf[52];
             std::snprintf(buf, sizeof(buf), "PKP+:%u:%X:%u", kv.first, rec.model, rec.type);
             SendSysCmd(net, targetPlayerId, buf, rec.x, rec.y, rec.z, 0, kv.first);
@@ -360,7 +361,7 @@ private:
 
     static void DestroyPartnerPickup(PartnerPickupRecord& pp) {
         if (pp.streamingModel != 0) iv::MarkModelAsNoLongerNeeded(pp.streamingModel);
-        if (pp.handle != 0) iv::RemovePickup(pp.handle);
+        if (pp.handle != 0 && iv::DoesPickupExist(pp.handle)) iv::RemovePickup(pp.handle);
         pp.streamingModel = 0;
         pp.handle = 0;
     }
@@ -415,7 +416,14 @@ private:
     void TickPartnerPickups(uint32_t nowMs, float lx, float ly, float lz) {
         for (auto& kv : partnerPickups_) {
             PartnerPickupRecord& pp = kv.second;
-            if (pp.failed || pp.handle != 0) continue;
+            if (pp.handle != 0) {
+                if (!iv::DoesPickupExist(pp.handle) || iv::HasPickupBeenCollected(pp.handle)) {
+                    pp.handle = 0;
+                    pp.failed = true;
+                }
+                continue;
+            }
+            if (pp.failed) continue;
             float dx = pp.x - lx, dy = pp.y - ly, dz = pp.z - lz;
             if ((dx * dx + dy * dy + dz * dz) > (kPartnerSpawnDistM * kPartnerSpawnDistM)) continue;
             if (!iv::IsModelInCdimage(pp.model)) { pp.failed = true; continue; }

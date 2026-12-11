@@ -194,7 +194,7 @@ the release zip or fetch the latest official GitHub release automatically:
 
 1. Make sure **FusionFix** (`dinput8.dll`) is installed in your
    `Grand Theft Auto IV/GTAIV/` folder (next to `GTAIV.exe`).
-2. Download `GrandCoopIV-v1_0_6.zip` from
+2. Download `GrandCoopIV-v1_0_7.zip` from
    [**GrandCoopIV Releases**](https://github.com/BreadChaser/GrandCoopIV/releases/latest).
 3. Copy `client/GrandCoopIV.asi` into `Grand Theft Auto IV/GTAIV/plugins/` so
    you have:
@@ -211,7 +211,7 @@ the release zip or fetch the latest official GitHub release automatically:
 
 **Server host (only one person)**
 
-1. From `GrandCoopIV-v1_0_6.zip`, extract `server/windows/` (Windows) or
+1. From `GrandCoopIV-v1_0_7.zip`, extract `server/windows/` (Windows) or
    `server/linux/` (Linux) into its own folder (for example
    `C:\grandcoopiv-server` or `~/grandcoopiv-server`), keeping the `client/`
    subfolder (`client/GrandCoopIV.Client.dll`) next to the server binary.

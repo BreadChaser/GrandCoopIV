@@ -9,6 +9,7 @@
 // through lightweight std::function hooks, so there is ZERO circular include.
 
 #include "iv_natives.hpp"
+#include "../shared/sync_policies.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -105,22 +106,33 @@ public:
         // +0.8x reinforcement scaling (1.8x total enemies, capped at +10 per mission encounter)
         size_t targetExtra = std::min<size_t>(10u, (hostScaledEnemies_.size() * 8u) / 10u);
         size_t spawnedThisTick = 0;
+        size_t attempts = 0;
+        const size_t maxAttempts = activeOrigEnemies.size() * 2u + 4u;
         while (hostReinforcementPeds_.size() < targetExtra && spawnedThisTick < 2u &&
-               allPeds.size() + spawnedThisTick < 72u) {
-            iv::Ped src = activeOrigEnemies[hostReinforcementPeds_.size() % activeOrigEnemies.size()];
+               allPeds.size() + spawnedThisTick < 72u && attempts < maxAttempts) {
+            iv::Ped src = activeOrigEnemies[(hostReinforcementPeds_.size() + attempts) % activeOrigEnemies.size()];
+            ++attempts;
             uint32_t model = 0, wep = 0;
             iv::GetCharModel(src, &model);
             iv::GetCurrentCharWeapon(src, &wep);
-            if (model == 0 || !iv::HasModelLoaded(model)) break;
+            if (model == 0 || !iv::IsThisModelAPed(model)) continue;
+            if (model == iv::Models::StoryProtagonistForEpisode(0) ||
+                model == iv::Models::StoryProtagonistForEpisode(1) ||
+                model == iv::Models::StoryProtagonistForEpisode(2) ||
+                model == iv::Models::MultiplayerMale() ||
+                model == iv::Models::MultiplayerFemale()) {
+                continue;
+            }
+            if (!iv::HasModelLoaded(model)) continue;
             float sx = 0, sy = 0, sz = 0;
             iv::GetCharCoordinates(src, &sx, &sy, &sz);
             float ang = static_cast<float>(hostReinforcementPeds_.size() * 137 % 360) * 0.01745329f;
             iv::Ped clone = 0;
             iv::CreateChar(4, model, sx + std::cos(ang) * 2.2f, sy + std::sin(ang) * 2.2f, sz, &clone, true);
-            if (!iv::DoesCharExist(clone)) break;
+            if (!iv::DoesCharExist(clone)) continue;
             iv::SetCharDefaultComponentVariation(clone);
             iv::SetCharHealth(clone, 200);
-            if (wep != 0) {
+            if (policy::IsValidGiveableWeapon(wep)) {
                 iv::GiveWeaponToChar(clone, wep, 250, false);
                 iv::SetCurrentCharWeapon(clone, wep, true);
             }
