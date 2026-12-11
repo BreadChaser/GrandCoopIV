@@ -53,6 +53,7 @@ public:
     }
 
     uint32_t Id() const { return id_; }
+    int16_t LastLine() const { return lastLine_; }
 
 private:
     uint32_t id_ = 0;
@@ -68,6 +69,7 @@ struct ConversationAssembly {
     static constexpr uint8_t  kSplitSubKeyFlag  = 0x80u;
     static constexpr uint32_t kGxtWaitMaxMs     = 1200u;
     static constexpr uint32_t kStaleAssemblyMs  = 5000u;
+    static constexpr uint32_t kResumeCueMaxMs   = 1200u;
     static constexpr uint32_t kClearPrintsGuard = 1000u;
 
     struct Line {
@@ -88,8 +90,10 @@ struct ConversationAssembly {
     uint8_t  expectedLines    = 0;
     bool     started          = false;
     bool     hostPaced        = false;
+    bool     recovering       = false;
     uint8_t  cuedLine         = 0;
     uint8_t  firstPlayedLine  = 0;
+    uint8_t  nextUnplayedLine = 0;
 
     char     speakers[kMaxSpeakers][64]{};
     bool     speakerSeen[kMaxSpeakers]{};
@@ -121,8 +125,10 @@ struct ConversationAssembly {
         expectedLines = 0;
         started = false;
         hostPaced = false;
+        recovering = false;
         cuedLine = 0;
         firstPlayedLine = 0;
+        nextUnplayedLine = 0;
         for (uint32_t s = 0; s < kMaxSpeakers; ++s) {
             speakers[s][0] = '\0';
             speakerSeen[s] = false;
@@ -210,8 +216,37 @@ struct ConversationAssembly {
 
     uint32_t FirstPlaybackLine() const { return hostPaced ? cuedLine : 0u; }
 
+    void PrepareResume() {
+        recovering = true;
+        started = false;
+    }
+
+    uint32_t PlaybackEndLine() const {
+        return recovering ? FirstPlaybackLine() + 1u : expectedLines;
+    }
+
+    void MarkPlaybackStarted(uint32_t firstLine) {
+        firstPlayedLine = static_cast<uint8_t>(firstLine);
+        started = true;
+        ObservePlaybackLine(0);
+    }
+
+    void ObservePlaybackLine(int16_t localLine) {
+        if (!hostPaced || localLine < 0) return;
+        const uint32_t index = firstPlayedLine + static_cast<uint32_t>(localLine);
+        if (index >= nextUnplayedLine && index < expectedLines) {
+            nextUnplayedLine = static_cast<uint8_t>(index + 1u);
+        }
+    }
+
+    bool HasResumeCue(uint32_t nowMs) const {
+        if (!started || !hostPaced || cuedLine < nextUnplayedLine || cuedLine >= expectedLines) return false;
+        const int32_t age = WrapDiffMs(nowMs, receivedMs);
+        return age >= 0 && age < static_cast<int32_t>(kResumeCueMaxMs);
+    }
+
     bool HoldNextLine(int16_t localLine) const {
-        if (!hostPaced || !started || localLine < 0) return false;
+        if (!hostPaced || !started || recovering || localLine < 0) return false;
         const uint32_t playing = firstPlayedLine + static_cast<uint32_t>(localLine);
         return playing >= cuedLine && playing + 1u < expectedLines;
     }

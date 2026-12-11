@@ -557,6 +557,30 @@ void TestWardrobeCodec() {
     Check(!WardrobeCodec::DecodeHex(nullptr, outD, outT), "wardrobe.rejectNull");
 }
 
+void TestInterruptedPacedDialogue() {
+    gciv::policy::ConversationAssembly dialogue;
+    Check(dialogue.OnHeader(9, false, true, false, 2, 7, 1000, true), "cnvResume.header");
+    dialogue.MarkPlaybackStarted(0);
+    Check(!dialogue.HasResumeCue(1020), "cnvResume.neverReplayFirstLine");
+    Check(dialogue.OnCue(9, 4, 17000), "cnvResume.fourthCue");
+    dialogue.ObservePlaybackLine(4);
+    Check(!dialogue.HasResumeCue(17001), "cnvResume.neverReplayInterruptedLine");
+    Check(dialogue.OnCue(9, 5, 22000), "cnvResume.nextCue");
+    Check(dialogue.HasResumeCue(22030) && dialogue.FirstPlaybackLine() == 5, "cnvResume.resumeFromFifthLine");
+    Check(!dialogue.HasResumeCue(23200), "cnvResume.rejectStaleCue");
+    dialogue.PrepareResume();
+    Check(dialogue.PlaybackEndLine() == 6, "cnvResume.playOneCuedLine");
+    dialogue.MarkPlaybackStarted(5);
+    Check(!dialogue.HoldNextLine(0), "cnvResume.recoveryDoesNotHoldFinishedClip");
+    Check(!dialogue.HasResumeCue(22040), "cnvResume.atMostOncePerCue");
+    Check(dialogue.OnCue(9, 6, 24000) && dialogue.HasResumeCue(24010), "cnvResume.finalCue");
+    dialogue.PrepareResume();
+    dialogue.MarkPlaybackStarted(6);
+    Check(!dialogue.HasResumeCue(24011), "cnvResume.completedDoesNotRestart");
+    dialogue.Reset();
+    Check(!dialogue.HasResumeCue(24012), "cnvResume.abortClearsResumeState");
+}
+
 void TestMissionPedOutfit() {
     gciv::policy::MissionPedOutfit outfit;
     constexpr uint32_t merchant = 100, otherModel = 200;
@@ -1663,6 +1687,7 @@ int main() {
     TestLocalGameplaySafetyPolicy();
     TestWardrobeCodec();
     TestMissionPedOutfit();
+    TestInterruptedPacedDialogue();
     TestVehicleWheelDrivePolicy();
     TestBowlingSync();
     TestScriptObjectSyncPolicy();

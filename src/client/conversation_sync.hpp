@@ -366,6 +366,9 @@ public:
     void TickPartner(uint32_t nowMs, float lx, float ly, float lz,
                      bool partnerInCutscene, NetClient* net) {
         const bool ownsPlayback = ObserveOwnedPlayback();
+        if (ownsPlayback && partnerAsm_.convId == playbackOwner_.Id()) {
+            partnerAsm_.ObservePlaybackLine(playbackOwner_.LastLine());
+        }
         PaceOwnedPlayback(ownsPlayback);
         // Prune loaded or timed-out pending GXT entries
         for (auto it = partnerPendingGxts_.begin(); it != partnerPendingGxts_.end();) {
@@ -378,7 +381,16 @@ public:
             }
         }
 
-        if (partnerAsm_.convId == 0u || partnerAsm_.started) return;
+        if (partnerAsm_.convId == 0u) return;
+        if (partnerAsm_.started) {
+            if (ownsPlayback || partnerInCutscene || !partnerPendingGxts_.empty() ||
+                !partnerAsm_.HasResumeCue(nowMs)) return;
+            // The native conversation can end while Host is still speaking. A later
+            // cue lets us continue without replaying heard lines or interrupting local speech.
+            int16_t localLine = -1;
+            if (NativePlaybackSignature(localLine) != 0u) return;
+            partnerAsm_.PrepareResume();
+        }
 
         // Drop incomplete or cutscene-blocked assemblies after 5s so they never play stale
         if (partnerAsm_.IsStale(nowMs)) {
@@ -391,7 +403,7 @@ public:
         if (partnerInCutscene) return;
         if (!partnerAsm_.IsComplete() || !partnerPendingGxts_.empty()) return;
         const uint32_t firstLine = partnerAsm_.FirstPlaybackLine();
-        const uint32_t endLine = partnerAsm_.expectedLines;
+        const uint32_t endLine = partnerAsm_.PlaybackEndLine();
 
         // Clear any stuck m_bActive before starting (Start() at 0x009A8B33 fails if m_bActive != 0!)
         iv::AbortScriptedConversation(false);
@@ -424,8 +436,7 @@ public:
         const bool activeNow = (signature != 0u);
         playbackOwner_.Record(partnerAsm_.convId, signature, lineNow);
 
-        partnerAsm_.firstPlayedLine = static_cast<uint8_t>(firstLine);
-        partnerAsm_.started = true;
+        partnerAsm_.MarkPlaybackStarted(firstLine);
         lastStartedConvMs_  = (nowMs != 0u) ? nowMs : 1u;
 
         GCIV_LOG("ConversationSync: Partner started conv#%u (phone=%d sub=%d spk=%u lines=%u active=%d l0='%s' from=%u)",

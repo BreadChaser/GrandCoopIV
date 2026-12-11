@@ -62,7 +62,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     fires) + cutscene-skip lock patch.
   - `story_mission_guard.hpp` — keeps the local story launcher idle while connected as a partner.
   - `conversation_sync.hpp` — direct `g_ScriptedConversation` (`exeBase+0xE84A60`) Host
-    capture, order-independent `CNV2` Partner reassembly, and Host-paced world dialogue.
+    capture, order-independent `CNV2` Partner reassembly, and Host-paced dialogue with
+    recovery on the next cue after native playback ends early.
   - `script_native_hook.hpp` — reload-safe trampolines for native-table slots and native call sites.
   - `bowling_prop_sync.hpp` / `bowling_score_sync.hpp` — host bowling prop poses and scorecard
     results, mirrored by partners using `src/shared/bowling_policy.hpp`.
