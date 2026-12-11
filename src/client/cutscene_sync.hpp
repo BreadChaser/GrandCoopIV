@@ -73,7 +73,7 @@ public:
 
     bool IsPartnerWaitingToSkipCutscene() const {
         return IsPartnerPlaybackActive() &&
-               (partnerCutsceneHostEnded_ || queuedCutscenePending_);
+               (partnerCutsceneHostEnded_ || HasQueuedCutscene());
     }
 
     bool IsPartnerWaitingForHostCutscene() const {
@@ -176,12 +176,14 @@ public:
                          curName.c_str(), ce.posX, ce.posY, ce.posZ);
             }
         } else if (hostCutsceneActive_) {
-            // Debounce 1500ms: multi-part GTA IV cutscenes briefly report finished between scenes
+            // A different native name marks a new scene. Unnamed gaps can still
+            // occur between sections of the same scene.
+            const bool namedReplacement = !curName.empty() && curName != hostCutsceneName_;
             if (hostCutsceneEndPendingMs_ == 0) {
                 hostCutsceneEndPendingMs_ = nowMs;
-                return;
             }
-            if (nowMs - hostCutsceneEndPendingMs_ < 1500) {
+            if (!policy::CutsceneStagePolicy::CanEndHostCutscene(
+                    namedReplacement, hostCutsceneEndPendingMs_, nowMs)) {
                 return;
             }
             hostCutsceneEndPendingMs_ = 0;
@@ -212,12 +214,14 @@ public:
             GCIV_LOG("WorldSync: Host cutscene ended '%s'", hostCutsceneName_.c_str());
             ScriptEnvSync::Instance().EndHostCutsceneExtraRoom(hostCutsceneName_);
             hostCutsceneName_.clear();
+            if (namedReplacement) SendPreload(net, curName, localPed);
         }
     }
 
     void OnPreload(const CoopCmdPayload& cmd, const ClientConfig& cfg, CharStudio& studio,
                    uint32_t nowMs, uint32_t seq) {
-        if (!cfg.cutsceneSync || partnerInCutscene_) return;
+        if (!cfg.cutsceneSync || !policy::CutsceneStagePolicy::CanAcceptPreload(
+                partnerInCutscene_, partnerCutsceneHostEnded_, partnerCutsceneStage_)) return;
         char name[sizeof(cmd.text) - 10u + 1u]{};
         std::memcpy(name, cmd.text + 10, sizeof(name) - 1u);
         if (!policy::CutsceneNamePolicy::IsValidCutsceneName(name) ||
@@ -225,6 +229,10 @@ public:
             !eventOrder_.Accept(seq)) return;
         if (cancelFadeRegroup_) cancelFadeRegroup_();
         pendingRegroupAfterCutscene_.active = false;
+        if (partnerInCutscene_) {
+            QueueCutscene(name, cmd.x, cmd.y, cmd.z, false);
+            return;
+        }
         StartSequence(name, cmd.x, cmd.y, cmd.z, studio, nowMs, false);
     }
 
@@ -251,8 +259,13 @@ public:
             if (!cfg.cutsceneSync) return;
             std::string reqName(nameBuf);
 
+            if (HasQueuedCutscene() && queuedCutscene_.name == reqName) {
+                queuedCutscene_.confirmed = true;
+                return;
+            }
+
             // Ignore duplicate start for the exact cutscene already loading/playing
-            if (!partnerCutsceneHostEnded_ && !queuedCutscenePending_ &&
+            if (!partnerCutsceneHostEnded_ && !HasQueuedCutscene() &&
                 partnerInCutscene_ && partnerCutsceneName_ == reqName &&
                 partnerCutsceneStage_ >= 1 && partnerCutsceneStage_ <= 5) {
                 if (!partnerStartConfirmed_) {
@@ -269,13 +282,7 @@ public:
             // can queue here and let TickPartner finish the load/playback before clearing it.
             if (partnerScene_.pending ||
                 policy::CutsceneStagePolicy::ShouldQueueReplacement(partnerCutsceneStage_)) {
-                queuedCutscenePending_ = true;
-                queuedCutsceneName_    = reqName;
-                queuedCutsceneX_       = ceX;
-                queuedCutsceneY_       = ceY;
-                queuedCutsceneZ_       = ceZ;
-                GCIV_LOG("WorldSync: Queued next cutscene '%s' behind '%s'",
-                         nameBuf, partnerCutsceneName_.c_str());
+                QueueCutscene(reqName, ceX, ceY, ceZ, true);
                 return;
             }
 
@@ -283,8 +290,7 @@ public:
         } else {
             // STOP is authoritative for the latest start, including when it is still queued.
             partnerCutsceneHostEnded_ = true;
-            queuedCutscenePending_ = false;
-            queuedCutsceneName_.clear();
+            queuedCutscene_ = {};
 
             if (cfg.autoFollowHost && validPosition) {
                 ScheduleRegroup(ceX, ceY, ceZ, ce.hostInVehicle ? ce.hostVehNetId : 0,
@@ -362,7 +368,7 @@ private:
         const uint32_t storyModel = iv::Models::StoryProtagonistForEpisode(
             IVHooks::Instance().GetCurrentEpisodeMemory());
         if (policy::CutsceneStagePolicy::ShouldAbortPreloadStage(
-                1, partnerCutsceneHostEnded_, queuedCutscenePending_)) {
+                1, partnerCutsceneHostEnded_, HasQueuedCutscene())) {
             ReleaseStoryModel();
             partnerCutsceneReadyMs_ = nowMs + 100;
             partnerCutsceneStage_ = 7;
@@ -437,7 +443,7 @@ private:
 
     void InitPartnerCutscene(uint32_t nowMs, iv::Player pid, CharStudio& studio) {
         if (WaitForLocalPlayback()) return;
-        const bool superseded = partnerCutsceneHostEnded_ || queuedCutscenePending_;
+        const bool superseded = partnerCutsceneHostEnded_ || HasQueuedCutscene();
         if (superseded) {
             if (!FinishPartnerSceneLoad(nowMs, false)) return;
             partnerCutsceneReadyMs_ = nowMs + 100;
@@ -466,7 +472,7 @@ private:
 
     void StartLoadedCutscene(uint32_t nowMs, NetClient& net) {
         const bool loaded = iv::HasCutsceneLoaded();
-        const bool superseded = partnerCutsceneHostEnded_ || queuedCutscenePending_;
+        const bool superseded = partnerCutsceneHostEnded_ || HasQueuedCutscene();
         if (loaded && !superseded && !partnerStartConfirmed_) return;
         if (loaded && !superseded) {
             // Start cutscene cleanly with ZERO blocking LoadScene/LoadAllObjectsNow after StartCutscene()
@@ -539,7 +545,7 @@ private:
         if (partnerCutsceneOwnsPlayer_ && !partnerObservedLocalPlayback_) {
             iv::SetPlayerControl(pid, false);
         }
-        if (partnerCutsceneHostEnded_ || queuedCutscenePending_) {
+        if (partnerCutsceneHostEnded_ || HasQueuedCutscene()) {
             partnerCutsceneReadyMs_ = nowMs + 250;
             partnerCutsceneStage_ = 7;
         }
@@ -554,7 +560,7 @@ private:
             return;
         }
         const int nextStage = policy::CutsceneStagePolicy::NextStageAfterClear(
-            partnerCutsceneHostEnded_, queuedCutscenePending_);
+            partnerCutsceneHostEnded_, HasQueuedCutscene());
         const bool waitHost = (nextStage == 5);
         partnerCutsceneStage_ = nextStage;
         partnerCutsceneReadyMs_ = nowMs + 500;
@@ -573,14 +579,7 @@ private:
         if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0 ||
             IsNativeCutsceneBusy()) return;
         ReleaseStoryModel();
-        if (queuedCutscenePending_) {
-            queuedCutscenePending_ = false;
-            std::string nextName = queuedCutsceneName_;
-            queuedCutsceneName_.clear();
-            StartSequence(nextName, queuedCutsceneX_, queuedCutsceneY_, queuedCutsceneZ_,
-                          studio, nowMs);
-            return;
-        }
+        if (StartQueuedCutscene(nowMs, studio)) return;
         if (partnerCutsceneOwnsPlayer_) {
             iv::SetPlayerInvincible(pid, false);
             iv::SetPlayerControl(pid, true);
@@ -599,14 +598,7 @@ private:
         partnerCutsceneFinishPendingMs_ = 0;
         partnerCutsceneOwnsPlayer_ = false;
         ScriptEnvSync::Instance().FlushDeferredPartnerIplRemovals();
-        if (queuedCutscenePending_) {
-            queuedCutscenePending_ = false;
-            std::string nextName = queuedCutsceneName_;
-            queuedCutsceneName_.clear();
-            StartSequence(nextName, queuedCutsceneX_, queuedCutsceneY_, queuedCutsceneZ_,
-                          studio, nowMs);
-            return;
-        }
+        if (StartQueuedCutscene(nowMs, studio)) return;
         if (partnerCutsceneSwappedModel_ && !pendingRegroupAfterCutscene_.active && !net.IsHost()) {
             studio.RestoreLocalProfileAfterCutscene();
         } else {
@@ -615,6 +607,23 @@ private:
         partnerCutsceneSwappedModel_ = false;
         BeginPendingRegroup(nowMs);
         GCIV_LOG("WorldSync: Cutscene teardown & regroup complete");
+    }
+
+    bool HasQueuedCutscene() const { return !queuedCutscene_.name.empty(); }
+
+    void QueueCutscene(const std::string& name, float x, float y, float z, bool confirmed) {
+        queuedCutscene_ = {name, x, y, z, confirmed};
+        GCIV_LOG("WorldSync: Queued cutscene %s '%s' behind '%s'",
+                 confirmed ? "start" : "preload", name.c_str(), partnerCutsceneName_.c_str());
+    }
+
+    bool StartQueuedCutscene(uint32_t nowMs, CharStudio& studio) {
+        if (!HasQueuedCutscene()) return false;
+        const auto cutscene = std::move(queuedCutscene_);
+        queuedCutscene_ = {};
+        StartSequence(cutscene.name, cutscene.x, cutscene.y, cutscene.z,
+                      studio, nowMs, cutscene.confirmed);
+        return true;
     }
 
     void ResetHostMonitor() {
@@ -626,8 +635,7 @@ private:
 
     void EndPartnerPlayback() {
         partnerCutsceneHostEnded_ = true;
-        queuedCutscenePending_ = false;
-        queuedCutsceneName_.clear();
+        queuedCutscene_ = {};
         pendingRegroupAfterCutscene_ = {};
     }
 
@@ -738,6 +746,7 @@ private:
         CoopCmdPayload cmd{};
         cmd.kind = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
         iv::GetCharCoordinates(localPed, &cmd.x, &cmd.y, &cmd.z);
+        policy::CutsceneRoomPolicy::ApplyPreloadAnchor(name, cmd.x, cmd.y, cmd.z);
         if (!policy::CutsceneRoomPolicy::HasSceneAnchor(cmd.x, cmd.y, cmd.z)) return;
         ScriptEnvSync::Instance().BindHostExtraRoomToCutscene(name);
         ScriptEnvSync::Instance().ReplayToPartners(net, 0);
@@ -777,9 +786,12 @@ private:
     std::string partnerCutsceneName_;
     uint32_t    partnerLastCutCamCheckMs_ = 0;
 
-    bool        queuedCutscenePending_ = false;
-    std::string queuedCutsceneName_;
-    float       queuedCutsceneX_ = 0, queuedCutsceneY_ = 0, queuedCutsceneZ_ = 0;
+    struct QueuedCutscene {
+        std::string name;
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        bool confirmed = false;
+    };
+    QueuedCutscene queuedCutscene_;
 
     PendingCutsceneRegroup pendingRegroupAfterCutscene_{};
     policy::LatestSequence eventOrder_;

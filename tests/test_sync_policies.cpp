@@ -858,6 +858,26 @@ void TestCutsceneStagePolicy() {
           "cutscene preload expires if host never starts");
     Check(!CutsceneStagePolicy::PreloadExpired(true, 100u, 7100u),
           "a confirmed cutscene cannot expire as a preload");
+    Check(CutsceneStagePolicy::CanAcceptPreload(false, false, 0),
+          "an idle partner accepts the next cutscene preload");
+    Check(CutsceneStagePolicy::CanAcceptPreload(true, true, 7),
+          "the next cutscene may queue after native cleanup");
+    Check(CutsceneStagePolicy::CanAcceptPreload(true, true, 8),
+          "the next cutscene may queue before restoring the partner profile");
+    Check(!CutsceneStagePolicy::CanAcceptPreload(true, false, 7),
+          "a preload cannot replace a cutscene the host has not ended");
+    Check(CutsceneStagePolicy::CanAcceptPreload(true, true, 4),
+          "a preload may queue while the partner finishes playing the previous cutscene");
+    Check(CutsceneStagePolicy::CanAcceptPreload(true, true, 6),
+          "a preload may queue while the partner's native cleanup is pending");
+    Check(!CutsceneStagePolicy::CanAcceptPreload(true, true, 3),
+          "a preload cannot stack behind an unfinished native load");
+    Check(CutsceneStagePolicy::CanEndHostCutscene(true, 2000u, 2000u),
+          "a different named scene can preload as soon as the previous host scene ends");
+    Check(!CutsceneStagePolicy::CanEndHostCutscene(false, 2000u, 3499u),
+          "an unnamed gap inside a multipart cutscene stays debounced");
+    Check(CutsceneStagePolicy::CanEndHostCutscene(false, U32_MAX_V - 999u, 500u),
+          "an unnamed gap can expire across tick wrap");
 
     // Preload stages abort only on Host end with no queued follow-up.
     Check(CutsceneStagePolicy::ShouldAbortPreloadStage(1, true, false), "cutStage.abort.stage1");
@@ -930,6 +950,13 @@ void TestCutsceneRoomPolicy() {
           "cutRoom.rejectMissingSceneAnchor");
     Check(!CutsceneRoomPolicy::IsNearScene(60.0f, 60.0f, 20.0f, 0.0f, 0.0f, 0.0f),
           "cutRoom.rejectUnsetRoom");
+    float x = 988.65f, y = -294.64f, z = 20.39f;
+    CutsceneRoomPolicy::ApplyPreloadAnchor("FAU1_A", x, y, z);
+    Check(x == 988.65f && y == -294.64f && z == 20.39f,
+          "Crime and Punishment opens near the host");
+    CutsceneRoomPolicy::ApplyPreloadAnchor("FAU1_B", x, y, z);
+    Check(x == 1329.143f && y == -846.5187f && z == 7.1105f,
+          "the second Crime and Punishment cutscene preloads at Faustin's house");
 }
 
 void TestCutsceneNamePolicy() {

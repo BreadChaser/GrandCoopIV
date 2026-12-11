@@ -2,6 +2,8 @@
 
 #include "sync_policies.hpp"
 
+#include <string_view>
+
 namespace gciv::policy {
 
 // ---------------------------------------------------------------------------
@@ -16,6 +18,14 @@ struct CutsceneStagePolicy {
 
     static bool PreloadExpired(bool startConfirmed, uint32_t preloadMs, uint32_t nowMs) {
         return !startConfirmed && nowMs - preloadMs >= 7000u;
+    }
+
+    static bool CanAcceptPreload(bool partnerBusy, bool hostEnded, int stage) {
+        return !partnerBusy || (hostEnded && stage >= 4);
+    }
+
+    static bool CanEndHostCutscene(bool namedReplacement, uint32_t pendingSinceMs, uint32_t nowMs) {
+        return namedReplacement || nowMs - pendingSinceMs >= 1500u;
     }
 
     static bool ShouldAbortPreloadStage(int stage, bool hostEnded, bool hasQueuedNext) {
@@ -55,6 +65,19 @@ struct CutsceneRoomPolicy {
     static bool HasSceneAnchor(float x, float y, float z) {
         return WireSanitizer::IsValidWorldPos(x, y, z) &&
                (std::fabs(x) > 0.5f || std::fabs(y) > 0.5f || std::fabs(z) > 0.5f);
+    }
+
+    static void ApplyPreloadAnchor(std::string_view name, float& x, float& y, float& z) {
+        struct Anchor { std::string_view name; float x, y, z; };
+        // These cutscenes use a script streaming point away from the Host's ped.
+        static constexpr Anchor anchors[] = {{"FAU1_B", 1329.143f, -846.5187f, 7.1105f}};
+        for (const auto& anchor : anchors) {
+            if (name != anchor.name) continue;
+            x = anchor.x;
+            y = anchor.y;
+            z = anchor.z;
+            return;
+        }
     }
 
     static bool IsNearScene(float sceneX, float sceneY, float sceneZ,
