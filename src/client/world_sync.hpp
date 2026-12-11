@@ -370,11 +370,13 @@ public:
         Notify(name + " left the session.");
     }
 
-    void OnRoleUpdate(uint32_t newHostId, uint32_t localId, uint32_t seq) {
+    void OnRoleUpdate(uint32_t newHostId, uint32_t localId, uint32_t seq, uint32_t nowMs) {
+        const bool wasHost = localIsHost_;
         if (newHostId != hostPlayerId_) cutscene_.OnHostChanged(seq);
         hostPlayerId_ = newHostId;
         if (localId != 0u) localIsHost_ = (newHostId == localId);
         remoteSync_.SetHostPlayerId(newHostId);
+        if (wasHost != localIsHost_) PreserveRoleHandoffRide(nowMs);
         // Clear old partner-side caches if becoming Host
         if (newHostId != 0) {
             missionBlips_.Cleanup();
@@ -476,7 +478,7 @@ public:
     }
 
     void OnVehicleBatch(const VehicleBatchPayload& batch, uint32_t senderId, uint32_t localId, bool isHost, uint32_t nowMs) {
-        vehicleSync_.OnVehicleBatch(batch, senderId, localId, isHost, nowMs, cutscene_.PartnerIn());
+        vehicleSync_.OnVehicleBatch(batch, senderId, localId, hostPlayerId_, isHost, nowMs, cutscene_.PartnerIn());
     }
 
     void OnPedBatch(const PedBatchPayload& batch, bool isHost, uint32_t nowMs) {
@@ -918,6 +920,24 @@ public:
     }
 
 private:
+    void PreserveRoleHandoffRide(uint32_t nowMs) {
+        const iv::Ped localPed = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(localPed) || !iv::IsCharInAnyCar(localPed)) return;
+        iv::Vehicle ride = 0;
+        iv::StoreCarCharIsInNoSave(localPed, &ride);
+        if (!iv::DoesVehicleExist(ride)) return;
+        if (localIsHost_) {
+            const uint32_t retainedId = vehicleSync_.RetainPromotedHostRide(ride);
+            nextNetId_ = policy::HotReloadRidePolicy::NextHostNetIdAfterReload(nextNetId_, 0, retainedId);
+            return;
+        }
+
+        const RemotePlayer* host = GetHostRemotePlayer();
+        if (host && host->hasState && (host->state.flags & PF_IN_VEHICLE) != 0) {
+            vehicleSync_.RetainDemotedHostRide(ride, host->state.vehNetId, host->lastStateMs, nowMs);
+        }
+    }
+
     void RestoreReloadedHostRide(uint32_t nowMs, iv::Ped localPed) {
         reloadRide_.active = false;
         if (!reloadRide_.fromHotReload || nowMs - reloadRide_.savedTickMs > 15000u) return;

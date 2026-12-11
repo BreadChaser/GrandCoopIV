@@ -13,6 +13,7 @@
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
+#include "vehicle_sync_state.hpp"
 #include "world_env_helpers.hpp"
 #include "world_sync_ext.hpp"
 
@@ -27,49 +28,6 @@
 #include <vector>
 
 namespace gciv {
-
-struct SyncedVehicleEntry {
-    uint32_t          netId = 0;
-    SyncedVehicleData data{};
-    uint32_t          lastRecvMs = 0;
-    iv::Vehicle       handle = 0;
-    uint32_t          streamingModel = 0;
-    uint32_t          streamStartMs = 0;
-    uint32_t          nextSpawnTryMs = 0;
-    bool              lastLightsOn = false;
-    bool              lastEngineOn = false;
-    bool              lastSirenOn = false;
-    bool              lastDoorsLocked = false;
-    uint8_t           lastC1 = 255, lastC2 = 255, lastC3 = 255, lastC4 = 255;
-    uint32_t          lastLightRefreshMs = 0;
-    uint32_t          lastKnownHealth = 1000;
-    float             lastAppliedEngineHealth = 1000.0f;
-    uint8_t           lastAppliedDamageMask = 0;
-    uint8_t           lastAppliedOpenDoorMask = 0;
-    uint8_t           lastBrokenWindowMask = 0;
-    bool              wasLocalDriver = false;
-    uint32_t          localDriveStartMs = 0;
-    bool              localDriveLogged = false;
-    float             localDriveStartX = 0.0f;
-    float             localDriveStartY = 0.0f;
-    uint32_t          lastDriverYieldMs = 0;
-    bool              spawnedBySync = false;
-    bool              loadCollisionPinned = false;
-    ext::VehiclePoseRing poses;
-};
-
-struct ReloadRideHandoff {
-    bool        active            = false;
-    bool        fromHotReload     = false;
-    bool        wasHost           = false;
-    bool        wasRidingWithHost = false;
-    iv::Vehicle handle            = 0;
-    uint32_t    oldVehNetId       = 0;
-    uint32_t    modelHash         = 0;
-    int8_t      seatIndex         = -2;
-    uint32_t    savedTickMs       = 0;
-    uint32_t    initMs            = 0;
-};
 
 class VehicleSyncHelper {
 public:
@@ -106,6 +64,37 @@ public:
         hostVehHandleToNet_.emplace(veh, id);
         hostVehNetToHandle_.emplace(id, veh);
         return true;
+    }
+
+    uint32_t RetainPromotedHostRide(iv::Vehicle occupiedVehicle) {
+        const uint32_t partnerNetId = GetNetIdForLocalVehicle(occupiedVehicle, false);
+        demotedRide_ = {};
+        const uint32_t hostNetId = NetIdForHostHandle(occupiedVehicle);
+        const auto mapped = hostVehNetToHandle_.find(partnerNetId);
+        const iv::Vehicle mappedHostHandle = mapped != hostVehNetToHandle_.end() ? mapped->second : 0;
+        if (!policy::RideRoleHandoffPolicy::CanPreserveRide(
+                partnerNetId, hostNetId, occupiedVehicle, mappedHostHandle)) return 0;
+
+        hostVehHandleToNet_.emplace(occupiedVehicle, partnerNetId);
+        hostVehNetToHandle_.emplace(partnerNetId, occupiedVehicle);
+        const auto retained = partnerVehicles_.find(partnerNetId);
+        if (retained != partnerVehicles_.end() && retained->second.handle == occupiedVehicle) {
+            RemovePartnerRideAliases(retained->second, partnerNetId);
+        }
+        GCIV_LOG("WorldSync: Preserved promoted Host ride handle=%d netId=%u", occupiedVehicle, partnerNetId);
+        return partnerNetId;
+    }
+
+    void RetainDemotedHostRide(iv::Vehicle occupiedVehicle, uint32_t newHostNetId,
+                              uint32_t newHostStateMs, uint32_t nowMs) {
+        demotedRide_ = {};
+        const uint32_t oldNetId = NetIdForHostHandle(occupiedVehicle);
+        const auto mapped = partnerVehicles_.find(oldNetId);
+        if (mapped != partnerVehicles_.end() && mapped->second.handle != occupiedVehicle &&
+            iv::DoesVehicleExist(mapped->second.handle)) return;
+        if (policy::RideRoleHandoffPolicy::WasSharedWithNewHost(oldNetId, newHostNetId, newHostStateMs, nowMs)) {
+            demotedRide_ = {occupiedVehicle, oldNetId, nowMs};
+        }
     }
 
     // Register a Host-spawned Wingman vehicle so it gets prioritized in VehicleBatch.
@@ -146,6 +135,7 @@ public:
             auto it = hostVehNetToHandle_.find(netId);
             if (it != hostVehNetToHandle_.end() && iv::DoesVehicleExist(it->second)) return it->second;
         }
+        if (!isHost && netId == demotedRide_.netId && demotedRide_.Available(GetTickCount())) return demotedRide_.handle;
         auto pit = partnerVehicles_.find(netId);
         if (pit != partnerVehicles_.end() && iv::DoesVehicleExist(pit->second.handle)) return pit->second.handle;
         return 0;
@@ -157,6 +147,7 @@ public:
             auto it = hostVehHandleToNet_.find(veh);
             if (it != hostVehHandleToNet_.end()) return it->second;
         }
+        if (!isHost && veh == demotedRide_.handle && demotedRide_.Available(GetTickCount())) return demotedRide_.netId;
         for (const auto& kv : partnerVehicles_) {
             if (kv.second.handle == veh) return kv.first;
         }
@@ -170,7 +161,7 @@ public:
 
     // --- Incoming VehicleBatch ---
     void OnVehicleBatch(const VehicleBatchPayload& batch, uint32_t senderId, uint32_t localId,
-                        bool isHost, uint32_t nowMs, bool partnerInCutscene) {
+                        uint32_t hostId, bool isHost, uint32_t nowMs, bool partnerInCutscene) {
         uint8_t cnt = std::min<uint8_t>(batch.count, MAX_VEHICLES_PER_BATCH);
 
         if (isHost) {
@@ -251,6 +242,7 @@ public:
             if (vd.netId == 0) continue;
             if (partnerInCutscene && partnerVehicles_.find(vd.netId) == partnerVehicles_.end()) continue;
             auto& entry = partnerVehicles_[vd.netId];
+            if (senderId == hostId) AttachDemotedRide(entry, vd, nowMs);
             entry.netId      = vd.netId;
             entry.data       = vd;
             entry.lastRecvMs = nowMs;
@@ -668,7 +660,10 @@ public:
                 }
                 // ALWAYS call DeleteCar even if !DoesVehicleExist so GTA IV's 256-slot
                 // CScriptEntities wait table (0x012BD0C4) never leaks stale vehicle slots!
-                if ((!isHost || isPartnerOrigin) && e.handle != 0) {
+                if (e.borrowedRoleRide && e.loadCollisionPinned && iv::DoesVehicleExist(e.handle)) {
+                    iv::SetLoadCollisionForCarFlag(e.handle, false);
+                }
+                if ((!isHost || isPartnerOrigin) && e.handle != 0 && !e.borrowedRoleRide) {
                     bool existed = iv::DoesVehicleExist(e.handle);
                     if (existed && e.loadCollisionPinned) {
                         iv::SetLoadCollisionForCarFlag(e.handle, false);
@@ -699,7 +694,7 @@ public:
             if (!iv::DoesVehicleExist(e.handle)) {
                 // Reclaim stale CScriptEntities (0x012BD0C4) slot before respawning into this entry!
                 bool isPartnerOrigin = (e.netId & 0x80000000u) != 0;
-                if ((!isHost || isPartnerOrigin) && e.handle != 0) {
+                if ((!isHost || isPartnerOrigin) && e.handle != 0 && !e.borrowedRoleRide) {
                     iv::Vehicle stale = e.handle;
                     iv::DeleteCar(&stale);
                     e.handle = 0;
@@ -783,6 +778,7 @@ public:
                 }
                 e.loadCollisionPinned = pinCarCol;
                 e.spawnedBySync       = true;
+                e.borrowedRoleRide    = false;
                 IVHooks::Instance().ClearVehicleWaitingForCollision(v);
                 iv::FreezeCarPosition(v, false);
                 iv::SetVehicleQuaternion(v, e.data.qx, e.data.qy, e.data.qz, e.data.qw);
@@ -1226,7 +1222,7 @@ public:
                 IVHooks::Instance().ClearVehicleWaitingForCollision(localVeh);
                 iv::FreezeCarPosition(localVeh, false);
                 iv::LockCarDoors(localVeh, 1);
-                if (!isHotReload) {
+                if (!isHotReload && !kv.second.borrowedRoleRide) {
                     iv::Vehicle copy = localVeh;
                     iv::MarkCarAsNoLongerNeeded(&copy);
                 }
@@ -1236,8 +1232,10 @@ public:
                 iv::SetLoadCollisionForCarFlag(kv.second.handle, false);
                 kv.second.loadCollisionPinned = false;
             }
-            iv::Vehicle copy = kv.second.handle;
-            iv::DeleteCar(&copy);
+            if (!kv.second.borrowedRoleRide) {
+                iv::Vehicle copy = kv.second.handle;
+                iv::DeleteCar(&copy);
+            }
         }
         // Release any Host-spawned Wingman mission vehicles so they never stay pinned across sessions
         for (uint32_t wingNet : hostWingmanNets_) {
@@ -1260,6 +1258,7 @@ public:
         hostWingmanNets_.clear();
         partnerDrivenNets_.clear();
         lastDriverYieldToastMs_ = 0;
+        demotedRide_ = {};
     }
 
     // --- Accessors used by WorldSync / telemetry ---
@@ -1271,11 +1270,37 @@ public:
     const std::unordered_map<uint32_t, iv::Vehicle>& HostVehNetToHandle() const { return hostVehNetToHandle_; }
 
 private:
-    struct HostVehKinPrev {
-        float    lastHeading = 0.0f;
-        float    lastSpeed   = 0.0f;
-        uint32_t lastMs      = 0;
-    };
+    DemotedRideHandoff demotedRide_;
+
+    void AttachDemotedRide(SyncedVehicleEntry& entry, const SyncedVehicleData& incoming, uint32_t nowMs) {
+        if (incoming.netId != demotedRide_.netId || !demotedRide_.Available(nowMs)) return;
+        if (entry.handle != demotedRide_.handle && iv::DoesVehicleExist(entry.handle)) return;
+        uint32_t model = 0;
+        iv::GetCarModel(demotedRide_.handle, &model);
+        if (model != incoming.modelHash) return;
+        if (entry.handle != demotedRide_.handle) {
+            entry.spawnedBySync = false;
+            entry.loadCollisionPinned = false;
+        }
+        entry.handle = demotedRide_.handle;
+        RemovePartnerRideAliases(entry, incoming.netId);
+        entry.borrowedRoleRide = !entry.spawnedBySync;
+        entry.poses.Clear();
+        demotedRide_ = {};
+    }
+
+    void RemovePartnerRideAliases(SyncedVehicleEntry& ride, uint32_t netId) {
+        for (auto it = partnerVehicles_.begin(); it != partnerVehicles_.end();) {
+            if (it->first == netId || it->second.handle != ride.handle) {
+                ++it;
+                continue;
+            }
+            if (it->second.streamingModel != 0) iv::MarkModelAsNoLongerNeeded(it->second.streamingModel);
+            ride.spawnedBySync |= it->second.spawnedBySync;
+            ride.loadCollisionPinned |= it->second.loadCollisionPinned;
+            it = partnerVehicles_.erase(it);
+        }
+    }
 
     bool NoRemotePlayers() const {
         return hooks_.hasRemotePlayers ? !hooks_.hasRemotePlayers() : true;

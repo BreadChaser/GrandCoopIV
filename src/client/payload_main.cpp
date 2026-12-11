@@ -301,7 +301,7 @@ private:
                 char hname[33] = {};
                 std::memcpy(hname, r.hostUsername, 32);
                 scriptedCamera_.OnRoleChanged(r.hostPlayerId, hdr.seq);
-                world_.OnRoleUpdate(r.hostPlayerId, localId, hdr.seq);
+                world_.OnRoleUpdate(r.hostPlayerId, localId, hdr.seq, nowMs);
                 studio_.OnRoleChanged(r.hostPlayerId == localId);
                 if (r.hostPlayerId == localId) {
                     hud_.PushToast("You are now the Mission Host!");

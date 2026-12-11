@@ -1272,6 +1272,21 @@ struct HotReloadRidePolicy {
     }
 };
 
+struct RideRoleHandoffPolicy {
+    static bool CanPreserveRide(uint32_t candidateNetId, uint32_t currentNetId,
+                                int32_t occupiedHandle, int32_t candidateMappedHandle) {
+        return candidateNetId != 0 && occupiedHandle != 0 &&
+               (currentNetId == 0 || currentNetId == candidateNetId) &&
+               (candidateMappedHandle == 0 || candidateMappedHandle == occupiedHandle);
+    }
+
+    static bool WasSharedWithNewHost(uint32_t localNetId, uint32_t peerNetId,
+                                     uint32_t peerStateMs, uint32_t nowMs) {
+        return localNetId != 0 && localNetId == peerNetId &&
+               (nowMs - peerStateMs) <= DriverSeatArbitrationPolicy::kHostStateFreshMs;
+    }
+};
+
 // Pure lifecycle policy for partnerVehicles_ entries on Host and Partner.
 // Prevents a stale Partner override from staying trapped by protectLocal on Host
 // and snapping Host's car backward when Host steps out, while also ensuring

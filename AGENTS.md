@@ -33,6 +33,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     open-door & window polling, Partner synced-vehicle spawning/interpolation,
     damage/tyre/door/fire apply and Partner-driven upstream sync. Wired into
     `WorldSync` through small hooks (zero circular include).
+  - `vehicle_sync_state.hpp` — tracked vehicle snapshots and occupied-car handoffs
+    during role changes and payload reloads.
   - `ped_sync_helper.hpp` — `PedSyncHelper` + `SyncedPedEntry`: Host ped scanning /
     batch packing and Partner synced-ped spawning, interpolation, damage relay and
     cleanup. Wired into `WorldSync` through small hooks (zero circular include).

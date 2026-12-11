@@ -1100,6 +1100,19 @@ static void TestHotReloadRidePolicy() {
           "hotReloadRide.ignorePartnerAllocatorRange");
 }
 
+static void TestRideRoleHandoffPolicy() {
+    using Ride = gciv::policy::RideRoleHandoffPolicy;
+    Check(Ride::CanPreserveRide(311u, 0u, 1759, 0), "roleRide.promotedWingmanKeepsNetId");
+    Check(Ride::CanPreserveRide(311u, 311u, 1759, 1759), "roleRide.sameMappingIsIdempotent");
+    Check(!Ride::CanPreserveRide(311u, 100u, 1759, 0), "roleRide.respectsExistingHostMapping");
+    Check(!Ride::CanPreserveRide(311u, 0u, 1759, 2094), "roleRide.rejectsDifferentVehicleAtNetId");
+    Check(!Ride::CanPreserveRide(0u, 0u, 1759, 0), "roleRide.givesUntrackedCarANewId");
+    Check(!Ride::CanPreserveRide(311u, 0u, 0, 0), "roleRide.requiresOccupiedCar");
+    Check(Ride::WasSharedWithNewHost(311u, 311u, 5000u, 5100u), "roleRide.demotedPeerRetainsSharedCar");
+    Check(!Ride::WasSharedWithNewHost(311u, 100u, 5000u, 5100u), "roleRide.differentCarIsNotAdopted");
+    Check(!Ride::WasSharedWithNewHost(311u, 311u, 5000u, 7600u), "roleRide.staleShareCannotClaimVehicle");
+}
+
 static void TestVehicleOverrideLifecyclePolicy() {
     using gciv::policy::VehicleOverrideLifecyclePolicy;
     using Action = VehicleOverrideLifecyclePolicy::ExpiryAction;
@@ -1455,6 +1468,7 @@ int main() {
     TestPedVerticalAndBlipPolicies();
     TestDriverSeatArbitrationPolicy();
     TestHotReloadRidePolicy();
+    TestRideRoleHandoffPolicy();
     TestVehicleOverrideLifecyclePolicy();
     TestConversationAssembly();
     TestPassengerEntryPolicy();
