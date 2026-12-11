@@ -771,6 +771,12 @@ void TestRemoteAnimPolicy() {
 
 void TestCutsceneStagePolicy() {
     using gciv::policy::CutsceneStagePolicy;
+    Check(!CutsceneStagePolicy::PreloadExpired(false, 100u, 7099u),
+          "cutscene preload can wait for the authoritative start");
+    Check(CutsceneStagePolicy::PreloadExpired(false, 100u, 7100u),
+          "cutscene preload expires if host never starts");
+    Check(!CutsceneStagePolicy::PreloadExpired(true, 100u, 7100u),
+          "a confirmed cutscene cannot expire as a preload");
 
     // Preload stages abort only on Host end with no queued follow-up.
     Check(CutsceneStagePolicy::ShouldAbortPreloadStage(1, true, false), "cutStage.abort.stage1");

@@ -125,6 +125,10 @@ public:
         bool loaded = iv::HasCutsceneLoaded();
         bool finished = iv::HasCutsceneFinished();
         bool activeNow = !curName.empty() && loaded && !finished;
+        if (curName.empty()) hostPreloadName_.clear();
+        else if (!activeNow && !hostCutsceneActive_ && curName != hostPreloadName_) {
+            SendPreload(net, curName, localPed);
+        }
 
         if (activeNow) {
             hostCutsceneEndPendingMs_ = 0;
@@ -208,6 +212,19 @@ public:
         }
     }
 
+    void OnPreload(const CoopCmdPayload& cmd, const ClientConfig& cfg, CharStudio& studio,
+                   uint32_t nowMs, uint32_t seq) {
+        if (!cfg.cutsceneSync || partnerInCutscene_) return;
+        char name[sizeof(cmd.text) - 10u + 1u]{};
+        std::memcpy(name, cmd.text + 10, sizeof(name) - 1u);
+        if (!policy::CutsceneNamePolicy::IsValidCutsceneName(name) ||
+            !policy::CutsceneRoomPolicy::HasSceneAnchor(cmd.x, cmd.y, cmd.z) ||
+            !eventOrder_.Accept(seq)) return;
+        if (cancelFadeRegroup_) cancelFadeRegroup_();
+        pendingRegroupAfterCutscene_.active = false;
+        StartSequence(name, cmd.x, cmd.y, cmd.z, studio, nowMs, false);
+    }
+
     // --- Partner: incoming CutsceneEvent (start / stop / switch / queue) ---
     void OnEvent(const CutsceneEventPayload& ce, const ClientConfig& cfg,
                  CharStudio& studio, uint32_t nowMs, uint32_t seq) {
@@ -235,7 +252,10 @@ public:
             if (!partnerCutsceneHostEnded_ && !queuedCutscenePending_ &&
                 partnerInCutscene_ && partnerCutsceneName_ == reqName &&
                 partnerCutsceneStage_ >= 1 && partnerCutsceneStage_ <= 5) {
-                GCIV_LOG("WorldSync: Ignoring duplicate start for cutscene '%s'", nameBuf);
+                if (!partnerStartConfirmed_) {
+                    partnerStartConfirmed_ = true;
+                    GCIV_LOG("WorldSync: Host confirmed start for cutscene '%s'", nameBuf);
+                }
                 return;
             }
 
@@ -285,7 +305,11 @@ public:
         // Live fallback from Host's 20Hz PlayerState: if CutsceneEvent(STOP) was ever lost or
         // arrived out of order, detect that Host is no longer in a cutscene after 2.5s so Partner
         // can NEVER get stuck forever on a black standby screen!
-        if (!partnerCutsceneHostEnded_ && (nowMs - partnerCutsceneStartMs_) >= 3000u) {
+        if (policy::CutsceneStagePolicy::PreloadExpired(partnerStartConfirmed_, partnerPreloadMs_, nowMs)) {
+            partnerCutsceneHostEnded_ = true;
+        }
+        if (partnerStartConfirmed_ && !partnerCutsceneHostEnded_ &&
+            (nowMs - partnerCutsceneStartMs_) >= 3000u) {
             const bool hostGone =
                 hostProbe_ && hostProbe_() == HostCutsceneProbeState::NotInCutscene;
             if (hostGone) {
@@ -440,6 +464,7 @@ private:
     void StartLoadedCutscene(uint32_t nowMs, NetClient& net) {
         const bool loaded = iv::HasCutsceneLoaded();
         const bool superseded = partnerCutsceneHostEnded_ || queuedCutscenePending_;
+        if (loaded && !superseded && !partnerStartConfirmed_) return;
         if (loaded && !superseded) {
             // Start cutscene cleanly with ZERO blocking LoadScene/LoadAllObjectsNow after StartCutscene()
             // so video and audio stay 100% in sync from frame 0!
@@ -593,6 +618,7 @@ private:
         hostCutsceneEndPendingMs_ = 0;
         hostCutsceneActive_ = false;
         hostCutsceneName_.clear();
+        hostPreloadName_.clear();
     }
 
     void EndPartnerPlayback() {
@@ -679,13 +705,15 @@ private:
     }
 
     void StartSequence(const std::string& reqName, float x, float y, float z,
-                       CharStudio& studio, uint32_t nowMs) {
+                       CharStudio& studio, uint32_t nowMs, bool confirmed = true) {
         ReleaseStoryModel();
         partnerCutsceneName_    = reqName;
         partnerCutsceneX_       = x;
         partnerCutsceneY_       = y;
         partnerCutsceneZ_       = z;
         partnerCutsceneStartMs_ = nowMs;
+        partnerPreloadMs_ = nowMs;
+        partnerStartConfirmed_ = confirmed;
         partnerCutsceneReadyMs_ = nowMs;
         partnerObservedLocalPlayback_ = false;
         partnerHostNotInCutSinceMs_ = 0;
@@ -697,9 +725,23 @@ private:
         partnerInCutscene_      = true;
         studio.SetCutsceneLock(true);
 
-        GCIV_LOG("WorldSync: Preparing synced cutscene '%s' at (%.1f,%.1f,%.1f)",
-                 reqName.c_str(), x, y, z);
+        GCIV_LOG("WorldSync: %s synced cutscene '%s' at (%.1f,%.1f,%.1f)",
+                 confirmed ? "Preparing" : "Preloading", reqName.c_str(), x, y, z);
         if (notify_) notify_(std::string("Syncing cutscene: ") + reqName);
+    }
+
+    void SendPreload(NetClient& net, const std::string& name, iv::Ped localPed) {
+        if (!policy::CutsceneNamePolicy::IsValidCutsceneName(name.c_str())) return;
+        CoopCmdPayload cmd{};
+        cmd.kind = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
+        iv::GetCharCoordinates(localPed, &cmd.x, &cmd.y, &cmd.z);
+        if (!policy::CutsceneRoomPolicy::HasSceneAnchor(cmd.x, cmd.y, cmd.z)) return;
+        ScriptEnvSync::Instance().BindHostExtraRoomToCutscene(name);
+        ScriptEnvSync::Instance().ReplayToPartners(net, 0);
+        std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:CPRE:%s", name.c_str());
+        net.SendReliable(MsgType::CoopCmd, cmd);
+        hostPreloadName_ = name;
+        GCIV_LOG("WorldSync: Host offered cutscene preload '%s'", name.c_str());
     }
 
     AllocVehNetIdFn     allocVehNetId_;
@@ -710,6 +752,7 @@ private:
 
     bool        hostCutsceneActive_ = false;
     std::string hostCutsceneName_;
+    std::string hostPreloadName_;
     uint32_t    hostCutsceneEndPendingMs_ = 0;
 
     bool        partnerInCutscene_ = false;
@@ -719,6 +762,8 @@ private:
     uint32_t    partnerCutsceneFinishPendingMs_ = 0;
     uint32_t    partnerHostNotInCutSinceMs_ = 0;
     uint32_t    partnerCutsceneStreamingStoryModel_ = 0;
+    uint32_t    partnerPreloadMs_ = 0;
+    bool        partnerStartConfirmed_ = false;
     bool        partnerObservedLocalPlayback_ = false;
     bool        partnerCutsceneOwnsPlayer_ = false;
     bool        partnerCutscenePlaybackStarted_ = false;

@@ -545,6 +545,11 @@ public:
         cutscene_.OnEvent(ce, cfg, studio, nowMs, seq);
     }
 
+    void OnCutscenePreload(const CoopCmdPayload& cmd, const ClientConfig& cfg,
+                           CharStudio& studio, uint32_t nowMs, uint32_t seq) {
+        cutscene_.OnPreload(cmd, cfg, studio, nowMs, seq);
+    }
+
     // Smooth fade regroup (with hard 2.5s timeout so screen NEVER stays faded out)
     void BeginFadeRegroup(float x, float y, float z, uint32_t vehNetId, int8_t seatIdx, uint32_t nowMs) {
         if (!localIsHost_ && cutscene_.IsCutsceneActive()) {

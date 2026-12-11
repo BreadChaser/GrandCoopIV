@@ -376,6 +376,14 @@ private:
                     ScriptEnvSync::Instance().OnBowlingProp(cmd, hdr.senderId, hdr.seq, net_, nowMs);
                     break;
                 }
+                if (cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
+                    std::strncmp(cmd.text, "@SYS:CPRE:", 10) == 0) {
+                    if (!isHost && hdr.senderId == net_.GetHostPlayerId() &&
+                        policy::TimeDiffMs(hdr.seq, net_.GetHostSinceSequence()) > 0) {
+                        world_.OnCutscenePreload(cmd, cfg_, studio_, nowMs, hdr.seq);
+                    }
+                    break;
+                }
                 if (!isHost && cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
                     std::strncmp(cmd.text, "@SYS:HWRD:", 10) == 0) {
                     studio_.ApplyHostWardrobeHex(cmd.text + 10);
