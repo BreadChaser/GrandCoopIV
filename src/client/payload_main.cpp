@@ -157,7 +157,7 @@ public:
         const bool cutsceneActive = world_.IsCutsceneActive();
         IVHooks::Instance().SetTickPhase("mission.Camera");
         scriptedCamera_.Tick(nowMs, net_, cfg_.cutsceneSync,
-                             cutsceneActive || world_.IsRegrouping(), pauseMenuOpen,
+                             cutsceneActive, world_.IsRegrouping(), pauseMenuOpen,
                              ScriptEnvSync::Instance().IsHostBowling(nowMs));
         IVHooks::Instance().SetTickPhase("ride.Tick");
         if (!cutsceneActive) ride_.Tick(nowMs, net_, world_);

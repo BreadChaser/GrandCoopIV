@@ -24,19 +24,20 @@ public:
         poseChanged_ = true;
     }
 
-    void Tick(uint32_t nowMs, NetClient& net, bool enabled, bool nativeSceneOrRegroup,
+    void Tick(uint32_t nowMs, NetClient& net, bool enabled, bool namedScene, bool regrouping,
               bool paused, bool bowling) {
         if (!net.IsConnected()) return;
         if (net.GetHostPlayerId() != sourceHost_) {
             sourceHost_ = net.GetHostPlayerId();
             remotePose_ = {};
         }
+        const auto scene = Policy::BlockDuringScene(namedScene, regrouping);
         if (net.IsHost()) {
-            ReleaseCamera(nativeSceneOrRegroup);
-            TickHost(nowMs, net, enabled, nativeSceneOrRegroup, paused, bowling);
+            ReleaseCamera(scene.preservesNativeCamera);
+            TickHost(nowMs, net, enabled, scene.blocksPlayback, paused, bowling);
         } else {
             broadcasting_ = false;
-            TickPartner(nowMs, enabled, nativeSceneOrRegroup, paused);
+            TickPartner(nowMs, enabled, scene, paused);
         }
     }
 
@@ -100,11 +101,11 @@ private:
         net.SendUnreliable(MsgType::MissionCamera, pose);
     }
 
-    void TickPartner(uint32_t nowMs, bool enabled, bool nativeScene, bool paused) {
-        const bool blocked = !enabled || nativeScene || paused || !iv::IsScreenFadedIn() ||
+    void TickPartner(uint32_t nowMs, bool enabled, Policy::SceneBlock scene, bool paused) {
+        const bool blocked = !enabled || scene.blocksPlayback || paused || !iv::IsScreenFadedIn() ||
                              remotePose_.episode != LocalEpisode();
         if (blocked || !remotePose_.active || nowMs - receivedMs_ >= Policy::ExpiryMs) {
-            ReleaseCamera(nativeScene);
+            ReleaseCamera(scene.preservesNativeCamera);
             return;
         }
         iv::Ped localPed = iv::GetLocalPlayerPed();

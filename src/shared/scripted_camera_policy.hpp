@@ -8,6 +8,15 @@ struct ScriptedCameraPolicy {
     static constexpr uint32_t ExpiryMs = 550;
     static constexpr float ViewRange = 90.0f;
 
+    struct SceneBlock {
+        bool blocksPlayback;
+        bool preservesNativeCamera;
+    };
+
+    static constexpr SceneBlock BlockDuringScene(bool namedScene, bool regrouping) {
+        return {namedScene || regrouping, namedScene};
+    }
+
     static bool IsValid(const MissionCameraPayload& pose) {
         return pose.active <= 1 && pose.episode <= 2 &&
                WireSanitizer::IsValidWorldPos(pose.posX, pose.posY, pose.posZ) &&

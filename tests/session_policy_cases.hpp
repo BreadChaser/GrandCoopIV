@@ -28,6 +28,10 @@ inline void TestScriptedCameraPolicy(void (*Check)(bool, const char*)) {
     Check(!P::ShouldBroadcast(true, true, false, true), "scriptedCamera.leavesNamedSceneAlone");
     Check(!P::ShouldBroadcast(false, false, false, true), "scriptedCamera.ignoresFreeroamModes");
     Check(!P::ShouldBroadcast(true, false, true, true), "scriptedCamera.ignoresPause");
+    const auto regroup = P::BlockDuringScene(false, true);
+    Check(regroup.blocksPlayback && !regroup.preservesNativeCamera, "scriptedCamera.regroupRestoresGameplay");
+    const auto namedScene = P::BlockDuringScene(true, true);
+    Check(namedScene.blocksPlayback && namedScene.preservesNativeCamera, "scriptedCamera.regroupKeepsNativeCutscene");
     Check(P::CanView(pose, 20, 1221.5f, 84.1f, 37.1f, false, false), "scriptedCamera.nearStore");
     Check(!P::CanView(pose, 20, 808.9f, -265.0f, 14.9f, false, false), "scriptedCamera.awaitRegroup");
     Check(!P::CanView(pose, P::ExpiryMs, 1221.5f, 84.1f, 37.1f, false, false), "scriptedCamera.lostStopExpires");
