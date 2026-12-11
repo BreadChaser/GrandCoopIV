@@ -10,6 +10,7 @@
 #include "ped_sync_helper.hpp"
 #include "script_env_sync.hpp"
 #include "vehicle_sync_helper.hpp"
+#include "weapon_sync_helper.hpp"
 #include "world_env_helpers.hpp"
 #include "remote_player_sync.hpp"
 #include "world_sync_ext.hpp"
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <string>
@@ -43,6 +45,36 @@ public:
         vhooks.suppressExplosionAt = [this](float x, float y, float z, uint32_t nowMs) {
             explosionHelper_.SuppressAt(x, y, z, nowMs);
         };
+        vhooks.isRemotePlayerPed = [this](iv::Ped p) {
+            for (const auto& kv : remoteSync_.Players()) {
+                if (kv.second.ped == p) return true;
+            }
+            return false;
+        };
+        vhooks.ejectSeatedPartnerPeds = [this](iv::Vehicle v) {
+            pedSync_.EjectPedsFromVehicle(v);
+        };
+        vhooks.getHostVehNetId = [this]() -> uint32_t {
+            const RemotePlayer* host = GetHostRemotePlayer();
+            if (host && host->hasState && (host->state.flags & PF_IN_VEHICLE) != 0) {
+                return host->state.vehNetId;
+            }
+            return 0u;
+        };
+        vhooks.findSafePassengerSeat = [this](iv::Vehicle v, uint32_t netId, int reqSeat) {
+            return FindSafePassengerSeat(v, netId, reqSeat);
+        };
+        vhooks.getHostVehicleState = [this](bool& outInVeh, uint32_t& outVehNetId,
+                                            int8_t& outSeatIndex, uint32_t& outLastStateMs) -> bool {
+            const RemotePlayer* host = GetHostRemotePlayer();
+            if (!host || !host->hasState) return false;
+            outInVeh       = (host->state.flags & PF_IN_VEHICLE) != 0;
+            outVehNetId    = host->state.vehNetId;
+            outSeatIndex   = host->state.seatIndex;
+            outLastStateMs = host->lastStateMs;
+            return true;
+        };
+        vhooks.notifyToast = [this](const std::string& msg) { Notify(msg); };
         vhooks.deepCounters = &deepCounters_;
         vehicleSync_.Configure(std::move(vhooks));
 
@@ -61,6 +93,10 @@ public:
         };
         phooks.vehicleByNetId = [this](uint32_t netId) {
             return vehicleSync_.GetLocalVehicleByNetId(netId, false);
+        };
+        phooks.getHostPed = [this]() -> iv::Ped {
+            const RemotePlayer* host = GetHostRemotePlayer();
+            return (host && host->ped != 0) ? host->ped : 0;
         };
         phooks.deepCounters = &deepCounters_;
         pedSync_.Configure(std::move(phooks));
@@ -85,6 +121,15 @@ public:
             return GetLocalVehicleByNetId(netId, isHost);
         };
         rhooks.cutsceneActive = [this]() { return IsCutsceneActive(); };
+        rhooks.freePedPoolSlot = [this]() {
+            iv::Ped me = iv::GetLocalPlayerPed();
+            if (!iv::DoesCharExist(me)) return false;
+            float lx = 0, ly = 0, lz = 0;
+            iv::GetCharCoordinates(me, &lx, &ly, &lz);
+            bool a = pedSync_.EvictLowestPriorityPartnerPed(lx, ly, lz);
+            bool b = pedSync_.EvictLowestPriorityPartnerPed(lx, ly, lz);
+            return a || b;
+        };
         rhooks.deepCounters   = &deepCounters_;
         remoteSync_.Configure(std::move(rhooks));
     }
@@ -116,10 +161,116 @@ public:
 
     void SetToastCallback(ToastFn fn) { toastFn_ = std::move(fn); }
 
-    void ResetAll() {
+    void SaveReloadRideHandoff(bool isHotReload, bool isHost) {
+        if (!isHotReload) {
+            SetEnvironmentVariableA("GCIV_HOTRELOAD_RIDE", nullptr);
+            return;
+        }
+        iv::Ped me = iv::GetLocalPlayerPed();
+        iv::Vehicle localVeh = 0;
+        uint32_t oldNetId = 0, modelHash = 0;
+        int seatIdx = -2;
+        int ridingWithHost = 0;
+        if (iv::DoesCharExist(me) && iv::IsCharInAnyCar(me)) {
+            iv::StoreCarCharIsInNoSave(me, &localVeh);
+            if (iv::DoesVehicleExist(localVeh)) {
+                iv::GetCarModel(localVeh, &modelHash);
+                oldNetId = GetNetIdForLocalVehicle(localVeh, isHost);
+                iv::Ped drv = 0;
+                iv::GetDriverOfCar(localVeh, &drv);
+                if (drv == me) {
+                    seatIdx = -1;
+                } else {
+                    uint32_t maxP = 0;
+                    iv::GetMaximumNumberOfPassengers(localVeh, &maxP);
+                    if (maxP > 8u) maxP = 8u;
+                    for (uint32_t s = 0; s < maxP; ++s) {
+                        iv::Ped occ = 0;
+                        iv::GetCharInCarPassengerSeat(localVeh, s, &occ);
+                        if (occ == me) { seatIdx = static_cast<int>(s); break; }
+                    }
+                    if (seatIdx < 0) seatIdx = 0;
+                }
+                if (!isHost && oldNetId != 0) {
+                    const RemotePlayer* host = GetHostRemotePlayer();
+                    if (host && host->hasState &&
+                        (host->state.flags & PF_IN_VEHICLE) != 0 &&
+                        host->state.vehNetId == oldNetId) {
+                        ridingWithHost = 1;
+                    }
+                }
+                // Gently halt a passenger car during the ~1s hot-reload gap (never FreezeCarPosition)
+                if (!isHost && seatIdx >= 0) {
+                    iv::SetCarForwardSpeed(localVeh, 0.0f);
+                }
+            }
+        }
+        char buf[128]{};
+        std::snprintf(buf, sizeof(buf), "%u %d %u %u %d %d %d %d",
+                      static_cast<unsigned>(GetTickCount()),
+                      static_cast<int>(localVeh),
+                      static_cast<unsigned>(oldNetId),
+                      static_cast<unsigned>(modelHash),
+                      seatIdx, ridingWithHost, 1, isHost ? 1 : 0);
+        SetEnvironmentVariableA("GCIV_HOTRELOAD_RIDE", buf);
+    }
+
+    void LoadReloadRideHandoff(const ClientConfig& cfg) {
+        reloadRide_ = ReloadRideHandoff{};
+        char buf[128]{};
+        DWORD n = GetEnvironmentVariableA("GCIV_HOTRELOAD_RIDE", buf, static_cast<DWORD>(sizeof(buf)));
+        SetEnvironmentVariableA("GCIV_HOTRELOAD_RIDE", nullptr);
+        if (n == 0 || n >= sizeof(buf)) return;
+
+        unsigned savedTick = 0, oldNet = 0, model = 0;
+        int vehH = 0, seat = -2, withHost = 0, fromHot = 0, wasH = 0;
+        if (std::sscanf(buf, "%u %d %u %u %d %d %d %d",
+                        &savedTick, &vehH, &oldNet, &model, &seat, &withHost, &fromHot, &wasH) != 8) {
+            return;
+        }
+        uint32_t now = GetTickCount();
+        if (static_cast<int32_t>(now - savedTick) < 0 || (now - savedTick) > 15000u) return;
+
+        if (fromHot && !wasH && cfg.cleanWorld && !IVHooks::Instance().IsLoadscreenShown()) {
+            iv::SetCarDensityMultiplier(0.0f);
+            iv::SetRandomCarDensityMultiplier(0.0f);
+            iv::SetParkedCarDensityMultiplier(0.0f);
+            iv::SetPedDensityMultiplier(0.0f);
+            iv::SetScenarioPedDensityMultiplier(0.0f, 0.0f);
+        }
+
+        if (vehH != 0 && iv::DoesVehicleExist(static_cast<iv::Vehicle>(vehH))) {
+            reloadRide_.active            = true;
+            reloadRide_.fromHotReload     = (fromHot != 0);
+            reloadRide_.wasHost           = (wasH != 0);
+            reloadRide_.wasRidingWithHost = (withHost != 0);
+            reloadRide_.handle            = static_cast<iv::Vehicle>(vehH);
+            reloadRide_.oldVehNetId       = oldNet;
+            reloadRide_.modelHash         = model;
+            reloadRide_.seatIndex         = static_cast<int8_t>(seat);
+            reloadRide_.savedTickMs       = savedTick;
+            reloadRide_.initMs            = now;
+            if (!reloadRide_.wasHost) {
+                iv::SetCarAsMissionCar(reloadRide_.handle);
+            }
+            GCIV_LOG("WorldSync: Restored ride handoff across hot-reload (veh=%d net=%u seat=%d withHost=%d)",
+                     reloadRide_.handle, reloadRide_.oldVehNetId, static_cast<int>(reloadRide_.seatIndex),
+                     reloadRide_.wasRidingWithHost ? 1 : 0);
+        }
+    }
+
+    void ReplayWeaponsToPartner(NetClient& net, uint32_t targetPlayerId) {
+        iv::Ped me = iv::GetLocalPlayerPed();
+        weaponSync_.ReplayHostWeaponsToPartner(me, net, targetPlayerId);
+    }
+
+    void ResetAll(bool isHotReload = false) {
         remoteSync_.Cleanup();
-        vehicleSync_.ResetAll();
+        // STEP 1 (FIRST): delete synced peds via SafeDeletePed so seated NPCs vacate cars
+        // before synced vehicles are deleted!
         pedSync_.ResetAll();
+        // STEP 2: delete synced vehicles (never deleting the car the local player is sitting in)
+        vehicleSync_.ResetAll(isHotReload);
         missionBlips_.Cleanup();
 
         cutscene_.Reset();
@@ -128,19 +279,33 @@ public:
             iv::SetPlayerControl(iv::GetPlayerId(), true);
             fadeRegroup_.SetActive(false);
         }
-        iv::SetCarDensityMultiplier(1.0f);
-        iv::SetRandomCarDensityMultiplier(1.0f);
-        iv::SetParkedCarDensityMultiplier(1.0f);
-        iv::SetPedDensityMultiplier(1.0f);
-        iv::SetScenarioPedDensityMultiplier(1.0f, 1.0f);
+        if (!isHotReload) {
+            iv::SetCarDensityMultiplier(1.0f);
+            iv::SetRandomCarDensityMultiplier(1.0f);
+            iv::SetParkedCarDensityMultiplier(1.0f);
+            iv::SetPedDensityMultiplier(1.0f);
+            iv::SetScenarioPedDensityMultiplier(1.0f, 1.0f);
+        }
         hasWorldState_ = false;
+        hasLastHostPos_ = false;
+        lastAutoRegroupMs_ = 0;
         iv::ReleaseWeather();
         iv::ReleaseTimeOfDay();
         explosionHelper_.Reset();
         radioHelper_.Reset();
         wantedGuard_.Clear();
         combatHelper_.Reset();
+        weaponSync_.Reset();
+        hostPlayerId_ = 0;
+        localIsHost_  = false;
+        knownNames_.clear();
         ScriptEnvSync::Instance().ResetSession();
+    }
+
+    void OnWelcome(uint32_t hostPlayerId, uint32_t localId) {
+        hostPlayerId_ = hostPlayerId;
+        localIsHost_  = (localId != 0u && hostPlayerId == localId);
+        remoteSync_.SetHostPlayerId(hostPlayerId_);
     }
 
     // --- Roster Events ---
@@ -155,21 +320,33 @@ public:
                 GCIV_LOG("WorldSync: Evicting stale ghost clone id=%u ('%s') replaced by id=%u",
                          it->first, it->second.username.c_str(), p.playerId);
                 remoteSync_.DestroyVisuals(it->second);
+                knownNames_.erase(it->first);
                 it = remoteSync_.Players().erase(it);
             } else {
                 ++it;
             }
         }
+        knownNames_[p.playerId] = newName;
+        if (p.isHost != 0) {
+            hostPlayerId_ = p.playerId;
+            localIsHost_  = false;
+            remoteSync_.SetHostPlayerId(hostPlayerId_);
+        }
         auto& rp = remoteSync_.Players()[p.playerId];
         rp.playerId = p.playerId;
         rp.username = newName;
-        rp.isHost   = (p.isHost != 0);
+        rp.isHost   = policy::RemoteRosterPolicy::ResolveIsHost(p.playerId, hostPlayerId_, p.isHost != 0);
         rp.episode  = p.episode;
         Notify(rp.username + " joined the co-op session.");
         GCIV_LOG("WorldSync: PlayerJoin id=%u name='%s' host=%d", rp.playerId, rp.username.c_str(), rp.isHost ? 1 : 0);
     }
 
     void OnPlayerLeave(uint32_t playerId) {
+        knownNames_.erase(playerId);
+        if (hostPlayerId_ == playerId) {
+            hostPlayerId_ = 0;
+            remoteSync_.SetHostPlayerId(0);
+        }
         auto it = remoteSync_.Players().find(playerId);
         if (it == remoteSync_.Players().end()) return;
         std::string name = it->second.username;
@@ -178,22 +355,25 @@ public:
         Notify(name + " left the session.");
     }
 
-    void OnRoleUpdate(uint32_t newHostId) {
-        for (auto& kv : remoteSync_.Players()) {
-            kv.second.isHost = (kv.first == newHostId);
-            if (iv::DoesBlipExist(kv.second.blip)) {
-                iv::ChangeBlipColour(kv.second.blip, kv.second.isHost ? 5 : 3);
-            }
-        }
+    void OnRoleUpdate(uint32_t newHostId, uint32_t localId = 0) {
+        hostPlayerId_ = newHostId;
+        if (localId != 0u) localIsHost_ = (newHostId == localId);
+        remoteSync_.SetHostPlayerId(newHostId);
         // Clear old partner-side caches if becoming Host
         if (newHostId != 0) {
             missionBlips_.Cleanup();
         }
+        weaponSync_.Reset();
     }
 
     // --- Incoming Gameplay Packets ---
-    void OnPlayerState(const PlayerStatePayload& ps, uint32_t localId, uint32_t nowMs) {
+    void OnPlayerState(const PlayerStatePayload& ps, uint32_t localId, uint32_t nowMs, uint32_t hostPlayerId = 0) {
         if (ps.playerId == 0 || ps.playerId == localId) return;
+        if (hostPlayerId != 0u && hostPlayerId != hostPlayerId_) {
+            hostPlayerId_ = hostPlayerId;
+            localIsHost_  = (localId != 0u && hostPlayerId == localId);
+            remoteSync_.SetHostPlayerId(hostPlayerId_);
+        }
         if (!policy::WireSanitizer::IsValidWorldPos(ps.posX, ps.posY, ps.posZ)) {
             GCIV_LOG("WorldSync: Dropped PlayerState id=%u with invalid world pos", ps.playerId);
             return;
@@ -210,8 +390,12 @@ public:
         auto& rp = remoteSync_.Players()[sp.playerId];
         if (rp.playerId == 0) {
             rp.playerId = sp.playerId;
-            rp.username = "Player " + std::to_string(sp.playerId);
+            auto nit = knownNames_.find(sp.playerId);
+            rp.username = (nit != knownNames_.end() && !nit->second.empty())
+                              ? nit->second
+                              : ("Player " + std::to_string(sp.playerId));
         }
+        rp.isHost      = policy::RemoteRosterPolicy::ResolveIsHost(sp.playerId, hostPlayerId_, rp.isHost);
         rp.state       = sp;
         rp.hasState    = true;
         rp.lastStateMs = nowMs;
@@ -289,13 +473,11 @@ public:
         auto it = remoteSync_.Players().find(bs.shooterPlayerId);
         if (it != remoteSync_.Players().end()) {
             RemotePlayer& rp = it->second;
-            if (iv::DoesCharExist(rp.ped) && !iv::IsCharInAnyCar(rp.ped)) {
-                uint32_t now = GetTickCount();
-                if (now - rp.lastTaskMs >= 150u) {
-                    rp.lastTaskMs = now;
-                    iv::TaskShootAtCoord(rp.ped, bs.toX, bs.toY, bs.toZ, 260u, 3u);
-                }
-            }
+            uint32_t now = GetTickCount();
+            rp.lastBulletShotMs = (now != 0u) ? now : 1u;
+            rp.state.aimX = bs.toX;
+            rp.state.aimY = bs.toY;
+            rp.state.aimZ = bs.toZ;
         }
     }
 
@@ -353,22 +535,33 @@ public:
         if (!iv::DoesCharExist(localPed)) return;
 
         const bool isHost = net.IsHost();
+        localIsHost_ = isHost;
+        if (net.GetHostPlayerId() != 0u && net.GetHostPlayerId() != hostPlayerId_) {
+            hostPlayerId_ = net.GetHostPlayerId();
+            remoteSync_.SetHostPlayerId(hostPlayerId_);
+        }
 
         // 1. Update smooth fade regroup state machine (if active)
         fadeRegroup_.Tick(nowMs, localPed,
-            [this](uint32_t netId) { return GetLocalVehicleByNetId(netId, false); });
+            [this, isHost](uint32_t netId) { return GetLocalVehicleByNetId(netId, isHost); },
+            [this](iv::Vehicle v, uint32_t netId, int reqSeat) {
+                return FindSafePassengerSeat(v, netId, reqSeat);
+            });
         telem::TickFrameStats(deepCounters_, nowMs, localPed, net);
 
-        // 2. Broadcast local player state at 20 Hz
+        // 2. Latch single-frame local gunshots every tick so 20 Hz PlayerState never misses semi-auto fire
+        if (iv::IsCharShooting(localPed)) {
+            lastLocalShotMs_ = (nowMs != 0u) ? nowMs : 1u;
+            if (nowMs - lastShotSentMs_ >= 80u) {
+                lastShotSentMs_ = nowMs;
+                SendLocalBulletShot(localPed, net);
+            }
+        }
+
+        // 3. Broadcast local player state at 20 Hz
         if (nowMs - lastPlayerSendMs_ >= 50) {
             lastPlayerSendMs_ = nowMs;
             SendLocalPlayerState(nowMs, localPed, net, isHost);
-        }
-
-        // 3. Replicate local gunshots as BulletShot events (throttled ~12 Hz)
-        if (iv::IsCharShooting(localPed) && (nowMs - lastShotSentMs_ >= 80)) {
-            lastShotSentMs_ = nowMs;
-            SendLocalBulletShot(localPed, net);
         }
 
         // 4. Update all remote players & floating nametags
@@ -408,16 +601,92 @@ public:
         return vehicleSync_.GetNetIdForLocalVehicle(veh, isHost);
     }
 
+    bool IsSeatReservedBySyncedPed(uint32_t vehNetId, uint32_t seatIdx, uint32_t nowMs = 0u) const {
+        if (vehNetId == 0) return false;
+        if (nowMs == 0u) nowMs = GetTickCount();
+        for (const auto& kv : pedSync_.PartnerPeds()) {
+            const SyncedPedEntry& pe = kv.second;
+            const bool localInVeh = (pe.handle != 0 && iv::DoesCharExist(pe.handle) &&
+                                     !iv::IsCharDead(pe.handle) && iv::IsCharInAnyCar(pe.handle));
+            if (policy::PassengerEntryPolicy::IsSyncedPedReservingSeat(
+                    (pe.data.flags & NPF_IN_VEHICLE) != 0,
+                    (pe.data.flags & NPF_DEAD) != 0,
+                    pe.data.vehNetId, pe.data.seatIndex,
+                    vehNetId, seatIdx,
+                    pe.lastRecvMs, nowMs,
+                    (pe.data.flags & NPF_MISSION_PED) != 0,
+                    localInVeh)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Pick a free passenger seat that NEVER displaces a mission character or synced ped.
+    // During missions on 4-seat vehicles, prefers rear-right (2) then rear-left (1) first
+    // so story NPCs (Roman, Michelle, Brucie, Little Jacob) keep the front seat (0).
+    int FindSafePassengerSeat(iv::Vehicle veh, uint32_t vehNetId, int requestedSeat = -1) const {
+        if (!iv::DoesVehicleExist(veh)) return -1;
+        uint32_t maxP = 0;
+        iv::GetMaximumNumberOfPassengers(veh, &maxP);
+        uint32_t limit = std::min<uint32_t>(maxP, 8u);
+        if (limit == 0) return -1;
+        const uint32_t nowMs = GetTickCount();
+
+        uint32_t openMask = 0u;
+        for (uint32_t s = 0u; s < limit; ++s) {
+            if (!iv::IsCarPassengerSeatFree(veh, s)) continue;
+            iv::Ped occ = 0;
+            iv::GetCharInCarPassengerSeat(veh, s, &occ);
+            if (iv::DoesCharExist(occ)) continue;
+            if (IsSeatReservedBySyncedPed(vehNetId, s, nowMs)) continue;
+            openMask |= (1u << s);
+        }
+        const bool inMission = (hasWorldState_ && lastWorldState_.inMission != 0);
+        const bool frontReserved = IsSeatReservedBySyncedPed(vehNetId, 0u, nowMs);
+        return policy::PassengerEntryPolicy::ChooseSafePassengerSeat(
+            limit, openMask, inMission, frontReserved, requestedSeat);
+    }
+
+    bool FindNearestTeammateDrivenVehicle(float lx, float ly, float lz, float maxDistM,
+                                          bool isHost, iv::Vehicle& outVeh,
+                                          uint32_t& outNetId, float& outDist) const {
+        outVeh = 0;
+        outNetId = 0;
+        outDist = maxDistM + 1.0f;
+        bool found = false;
+        for (const auto& kv : remoteSync_.Players()) {
+            const RemotePlayer& rp = kv.second;
+            if (!rp.hasState || (rp.state.flags & PF_IN_VEHICLE) == 0 || rp.state.vehNetId == 0) continue;
+            iv::Vehicle v = GetLocalVehicleByNetId(rp.state.vehNetId, isHost);
+            if (!iv::DoesVehicleExist(v) || iv::IsCarDead(v)) continue;
+            bool isDriver = (rp.state.seatIndex < 0);
+            if (!isDriver && iv::DoesCharExist(rp.ped)) {
+                iv::Ped drv = 0;
+                iv::GetDriverOfCar(v, &drv);
+                if (drv == rp.ped) isDriver = true;
+            }
+            if (!isDriver) continue;
+            float vx = 0, vy = 0, vz = 0;
+            iv::GetCarCoordinates(v, &vx, &vy, &vz);
+            float d = Math::Dist3D(lx, ly, lz, vx, vy, vz);
+            if (d <= maxDistM && d < outDist) {
+                outVeh   = v;
+                outNetId = rp.state.vehNetId;
+                outDist  = d;
+                found    = true;
+            }
+        }
+        return found;
+    }
+
     // Register a Host-spawned Wingman vehicle so it gets prioritized in VehicleBatch
     uint32_t RegisterHostWingmanVehicle(iv::Vehicle veh, uint32_t ownerPlayerId) {
         return vehicleSync_.RegisterWingmanVehicle(veh, ownerPlayerId);
     }
 
     const RemotePlayer* GetHostRemotePlayer() const {
-        for (const auto& kv : remoteSync_.Players()) {
-            if (kv.second.isHost) return &kv.second;
-        }
-        return nullptr;
+        return remoteSync_.GetHost(localIsHost_);
     }
 
     const std::unordered_map<uint32_t, RemotePlayer>& GetRemotePlayers() const { return remoteSync_.Players(); }
@@ -465,6 +734,7 @@ public:
             }
             return;
         }
+        if (weaponSync_.OnPartnerSysCmd(sysPayload)) return;
         ScriptEnvSync::Instance().ApplyOnPartner(sysPayload, cmd, cutscene_.PartnerIn());
     }
 
@@ -614,13 +884,16 @@ private:
             float rx = 0, ry = 0, rz = 0;
             iv::GetCamPos(cam, &cx, &cy, &cz);
             iv::GetCamRot(cam, &rx, &ry, &rz);
-            constexpr float kD2R = 0.017453292519943295f;
-            float p = rx * kD2R, y = rz * kD2R;
-            float cp = std::cos(p);
-            outX = cx + (-std::sin(y) * cp) * 60.0f;
-            outY = cy + ( std::cos(y) * cp) * 60.0f;
-            outZ = cz + ( std::sin(p))      * 60.0f;
-            return;
+            if (policy::WireSanitizer::IsValidWorldPos(cx, cy, cz) &&
+                (std::fabs(cx) > 0.1f || std::fabs(cy) > 0.1f)) {
+                constexpr float kD2R = 0.017453292519943295f;
+                float p = rx * kD2R, y = rz * kD2R;
+                float cp = std::cos(p);
+                outX = cx + (-std::sin(y) * cp) * 60.0f;
+                outY = cy + ( std::cos(y) * cp) * 60.0f;
+                outZ = cz + ( std::sin(p))      * 60.0f;
+                return;
+            }
         }
         iv::GetOffsetFromCharInWorldCoords(ped, 0.0f, 40.0f, 0.5f, &outX, &outY, &outZ);
     }
@@ -644,13 +917,31 @@ private:
         ps.armor   = static_cast<int16_t>(std::min<uint32_t>(arm, 30000));
         ps.episode = static_cast<uint8_t>(IVHooks::Instance().GetCurrentEpisodeMemory());
 
+        const bool inVeh = iv::IsCharInAnyCar(localPed);
+        const bool localShotNow = iv::IsCharShooting(localPed) ||
+            policy::AimShootAnimPolicy::IsShotLatched(lastLocalShotMs_, nowMs);
+
         uint32_t flags = PF_NONE;
         if (iv::IsCharDead(localPed))         flags |= PF_DEAD;
         if (iv::IsCharDucking(localPed))      flags |= PF_DUCKING;
-        if (iv::IsCharShooting(localPed))     flags |= PF_SHOOTING;
+        if (localShotNow)                     flags |= PF_SHOOTING;
         if (iv::IsCharInAir(localPed))        flags |= PF_JUMPING;
         if (iv::IsCharInMeleeCombat(localPed))flags |= PF_MELEE;
-        if (iv::IsPlayerTargettingAnything(iv::GetPlayerId())) flags |= PF_AIMING;
+        {
+            const iv::Player pid = iv::GetPlayerId();
+            bool localAiming = false;
+            if (!inVeh && policy::AimShootAnimPolicy::IsRangedFirearm(ps.weaponHash)) {
+                localAiming = localShotNow ||
+                              iv::IsPlayerTargettingAnything(pid) ||
+                              iv::IsControlPressed(0u, 6u) ||
+                              iv::IsControlPressed(0u, 87u);
+            } else if (inVeh && policy::AimShootAnimPolicy::IsDriveByWeapon(ps.weaponHash)) {
+                localAiming = localShotNow ||
+                              iv::IsControlPressed(0u, 38u) ||
+                              iv::IsControlPressed(0u, 183u);
+            }
+            if (localAiming) flags |= PF_AIMING;
+        }
         if (cutscene_.AnyActive()) flags |= PF_IN_CUTSCENE;
 
         float speed = 0.0f;
@@ -659,8 +950,7 @@ private:
         else if (speed > 1.8f) flags |= PF_ON_FOOT_RUN;
 
         ps.vehNetId  = 0;
-        ps.seatIndex = -1;
-        const bool inVeh = iv::IsCharInAnyCar(localPed);
+        ps.seatIndex = -2;
         if (inVeh) {
             flags |= PF_IN_VEHICLE;
             iv::Vehicle veh = 0;
@@ -672,6 +962,7 @@ private:
                 if (drv == localPed) {
                     ps.seatIndex = -1;
                 } else {
+                    ps.seatIndex = 0;
                     uint32_t maxP = 0;
                     iv::GetMaximumNumberOfPassengers(veh, &maxP);
                     for (uint32_t s = 0; s < std::min<uint32_t>(maxP, 8); ++s) {
@@ -706,8 +997,69 @@ private:
         iv::GetCharCoordinates(localPed, &hlx, &hly, &hlz);
         ScriptEnvSync::Instance().TickHost(nowMs, net, hlx, hly, hlz);
 
+        // 0b. Auto-regroup Partners if a mission script teleports Host > 120m in one tick
+        // (e.g., scripted dates, cab skips, interior transitions outside .cut cutscenes).
+        if (hasLastHostPos_ && !cutscene_.HostActive() && iv::GetMissionFlag() &&
+            !remoteSync_.Players().empty()) {
+            float jumpDist = Math::Dist3D(hlx, hly, hlz, lastHostPosX_, lastHostPosY_, lastHostPosZ_);
+            if (jumpDist > 120.0f && jumpDist < 20000.0f &&
+                (lastAutoRegroupMs_ == 0 || (nowMs - lastAutoRegroupMs_) >= 4000u)) {
+                lastAutoRegroupMs_ = nowMs;
+                CoopCmdPayload rg{};
+                rg.kind = static_cast<uint8_t>(CoopCmdKind::HostSwitchRegroup);
+                rg.x = hlx; rg.y = hly; rg.z = hlz;
+                if (iv::IsCharInAnyCar(localPed)) {
+                    iv::Vehicle v = 0;
+                    iv::StoreCarCharIsInNoSave(localPed, &v);
+                    if (iv::DoesVehicleExist(v)) {
+                        rg.netId     = vehicleSync_.AllocateHostVehNetId(v);
+                        rg.seatIndex = 0;
+                    }
+                }
+                net.SendReliable(MsgType::CoopCmd, rg);
+                GCIV_LOG("WorldSync: Host mission teleport (%.0fm) -> auto-regrouping Partners to (%.1f,%.1f,%.1f)",
+                         jumpDist, hlx, hly, hlz);
+            }
+        }
+        lastHostPosX_ = hlx; lastHostPosY_ = hly; lastHostPosZ_ = hlz;
+        hasLastHostPos_ = true;
+
+        // 0c. Live Host combat/mission/HP event telemetry so watcher catches fights & deaths immediately
+        if (nowMs - lastHostEventCheckMs_ >= 500u) {
+            lastHostEventCheckMs_ = nowMs;
+            const bool curMission = iv::GetMissionFlag();
+            if (curMission != lastHostMissionFlag_) {
+                lastHostMissionFlag_ = curMission;
+                telem::EmitEvent(net, hlx, hly, hlz, curMission ? "MISS_START" : "MISS_END");
+            }
+            uint32_t curHp = 200;
+            iv::GetCharHealth(localPed, &curHp);
+            const bool curDead = iv::IsCharDead(localPed) || curHp <= 100u;
+            uint32_t combatNear = 0;
+            if (curDead || curHp <= 140u || curMission) {
+                iv::GetAllPedHandles(tmpPeds_);
+                for (iv::Ped p : tmpPeds_) {
+                    if (p == localPed || iv::IsCharDead(p)) continue;
+                    if (!iv::IsPedInCombat(p) && !iv::IsCharShooting(p)) continue;
+                    float px = 0, py = 0, pz = 0;
+                    iv::GetCharCoordinates(p, &px, &py, &pz);
+                    if (Math::Dist3D(hlx, hly, hlz, px, py, pz) <= 45.0f) ++combatNear;
+                }
+            }
+            if (curDead && !lastHostDead_) {
+                telem::EmitEvent(net, hlx, hly, hlz, "HOST_DIED enemies=%u m=%d", combatNear, curMission ? 1 : 0);
+            } else if (!curDead && curHp <= 135u && (lastHostLowHpMs_ == 0 || nowMs - lastHostLowHpMs_ >= 4000u)) {
+                lastHostLowHpMs_ = nowMs;
+                telem::EmitEvent(net, hlx, hly, hlz, "HOST_LOW_HP hp=%u enemies=%u m=%d", curHp, combatNear, curMission ? 1 : 0);
+            } else if (combatNear >= 4u && (lastHostCombatEvtMs_ == 0 || nowMs - lastHostCombatEvtMs_ >= 5000u)) {
+                lastHostCombatEvtMs_ = nowMs;
+                telem::EmitEvent(net, hlx, hly, hlz, "HOST_COMBAT enemies=%u hp=%u m=%d", combatNear, curHp, curMission ? 1 : 0);
+            }
+            lastHostDead_ = curDead;
+        }
+
         // 1. Update Partner-owned vehicles smoothly on Host (e.g. Partner driving Wingman car)
-        vehicleSync_.UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net.GetLocalPlayerId(), true);
+        vehicleSync_.UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net, true);
 
         // 2. Broadcast WorldState at 2 Hz
         if (nowMs - lastWorldSendMs_ >= 500) {
@@ -721,7 +1073,8 @@ private:
             vehicleSync_.SendHostVehicleBatch(nowMs, localPed, net);
         }
 
-        // 4. Broadcast PedBatch at 15 Hz
+        // 4. Latch single-frame Host NPC gunshots every tick & broadcast PedBatch at 15 Hz
+        pedSync_.PollHostTrackedPedShots(nowMs);
         if (nowMs - lastPedSendMs_ >= 66) {
             lastPedSendMs_ = nowMs;
             pedSync_.SendHostPedBatch(nowMs, localPed, net);
@@ -738,6 +1091,9 @@ private:
 
         // 8. Shattered vehicle window sync (throttled 350ms, closest 6 vehicles within 65m)
         vehicleSync_.PollHostVehicleWindows(nowMs, hlx, hly, hlz, net);
+
+        // 9. Host -> Partner weapon acquisition & ammo sync (throttled 500ms, slots 1..8)
+        weaponSync_.TickHost(nowMs, localPed, net, !remoteSync_.Players().empty());
     }
 
     void SendHostWorldState(uint32_t nowMs, NetClient& net) {
@@ -792,7 +1148,7 @@ private:
                             dst.x         = pos.x;
                             dst.y         = pos.y;
                             dst.z         = pos.z;
-                            dst.color     = static_cast<uint8_t>(col & 0xFF);
+                            dst.color     = policy::BlipColourPolicy::HudColourToBlipColour(col);
                             dst.sprite    = static_cast<uint8_t>(iv::GetBlipSprite(b) & 0xFF);
                             dst.isMission = (ws.inMission || sp == 0 || sp == 8) ? 1 : 0;
                         }
@@ -831,7 +1187,7 @@ private:
             iv::SetPedDensityMultiplier(0.0f);
             iv::SetScenarioPedDensityMultiplier(0.0f, 0.0f);
 
-            if (nowMs - lastCleanWorldMs_ >= 600) {
+            if (nowMs - lastCleanWorldMs_ >= 400) {
                 lastCleanWorldMs_ = nowMs;
                 AmbientWorldPruner::Hooks pruneHooks;
                 pruneHooks.collectKeepPeds = [this](std::unordered_set<iv::Ped>& keep) {
@@ -843,6 +1199,7 @@ private:
                     }
                 };
                 pruneHooks.collectKeepVehicles = [this](std::unordered_set<iv::Vehicle>& keep) {
+                    if (reloadRide_.active && reloadRide_.handle != 0) keep.insert(reloadRide_.handle);
                     for (const auto& kv : vehicleSync_.PartnerVehicles()) {
                         if (kv.second.handle != 0) keep.insert(kv.second.handle);
                     }
@@ -851,15 +1208,22 @@ private:
             }
         }
 
+        // Pause ambient car/ped RequestModel floods while local MP character or remote player model is loading
+        const bool pauseAmbientStreams = studio.HasPendingModelLoad() || remoteSync_.HasPendingModelLoad();
+
         // 2. Smooth synced vehicle update + Partner-driven vehicle upstream sync
-        vehicleSync_.UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net.GetLocalPlayerId(), false);
+        vehicleSync_.UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net, false, pauseAmbientStreams, &reloadRide_);
         vehicleSync_.MaybeSendPartnerDrivenVehicle(nowMs, localPed, net);
 
         // 3. Synced mission/combat peds + Partner combat damage detection
-        pedSync_.UpdatePartnerSyncedPeds(nowMs, dt, localPed, net);
+        pedSync_.UpdatePartnerSyncedPeds(nowMs, dt, localPed, net, pauseAmbientStreams);
 
         // 4. Detect Partner damage dealt to synced vehicles
         vehicleSync_.CheckPartnerVehicleDamage(localPed, net);
+
+        // 4b. Flush any queued Host -> Partner weapon grants once out of cutscene/model-swap
+        weaponSync_.TickPartner(localPed, cutscene_.AnyActive(), studio.HasPendingModelLoad(),
+                                [this](const std::string& m) { Notify(m); });
 
         // 5. Prevent Partner from dying & breaking mission flow (GTA V-style instant co-op revive)
         combatHelper_.TickPartnerDeathGuard(nowMs, localPed);
@@ -868,7 +1232,7 @@ private:
         {
             float plx = 0, ply = 0, plz = 0;
             iv::GetCharCoordinates(localPed, &plx, &ply, &plz);
-            ScriptEnvSync::Instance().TickPartner(nowMs, plx, ply, plz, cutscene_.PartnerIn());
+            ScriptEnvSync::Instance().TickPartner(nowMs, plx, ply, plz, cutscene_.PartnerIn(), &net);
         }
 
         // 6. Partner cutscene standby is managed by OnCutsceneEvent (crash-safe)
@@ -898,6 +1262,8 @@ private:
     ext::RadioSyncHelper     radioHelper_;
     policy::WantedSyncGuard  wantedGuard_;
     CombatCoopHelper         combatHelper_;
+    WeaponSyncHelper         weaponSync_;
+    ReloadRideHandoff        reloadRide_{};
 
     worldtelem::Hooks MakeTelemetryHooks() {
         worldtelem::Hooks hooks;
@@ -927,12 +1293,24 @@ private:
     telem::DeepCounters deepCounters_{};
     uint32_t lastPlayerSendMs_     = 0;
     uint32_t lastShotSentMs_       = 0;
+    uint32_t lastLocalShotMs_      = 0;
     uint32_t lastWorldSendMs_      = 0;
     uint32_t lastVehSendMs_        = 0;
     uint32_t lastPedSendMs_        = 0;
     uint32_t lastCleanWorldMs_     = 0;
     uint32_t lastSyncTelemMs_      = 0;
     uint32_t lastDeepTelemMs_      = 0;
+    bool     hasLastHostPos_       = false;
+    float    lastHostPosX_         = 0.0f, lastHostPosY_ = 0.0f, lastHostPosZ_ = 0.0f;
+    uint32_t lastAutoRegroupMs_    = 0;
+    uint32_t lastHostEventCheckMs_ = 0;
+    uint32_t lastHostLowHpMs_      = 0;
+    uint32_t lastHostCombatEvtMs_  = 0;
+    bool     lastHostMissionFlag_  = false;
+    bool     lastHostDead_         = false;
+    uint32_t hostPlayerId_         = 0;
+    bool     localIsHost_          = false;
+    std::unordered_map<uint32_t, std::string> knownNames_;
 };
 
 } // namespace gciv

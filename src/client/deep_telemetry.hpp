@@ -197,11 +197,11 @@ inline void EmitFullSnapshot(NetClient& net, iv::Ped localPed, bool isHost,
     uint32_t radio = iv::IsCharInAnyCar(localPed) ? iv::GetPlayerRadioStationIndex() : 255u;
     uint32_t vmb = GetAvailVirtualMB();
 
-    if (vmb < 450 && !c.lowVmemReported) {
+    if (vmb < 950 && !c.lowVmemReported) {
         c.lowVmemReported = true;
         EmitEvent(net, lx, ly, lz, "LOW_VMEM %uMB vp=%u pp=%u", static_cast<unsigned>(vmb),
                   static_cast<unsigned>(vehPool), static_cast<unsigned>(pedPool));
-    } else if (vmb >= 650) {
+    } else if (vmb >= 1150) {
         c.lowVmemReported = false;
     }
 

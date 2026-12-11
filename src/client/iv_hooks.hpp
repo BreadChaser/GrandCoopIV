@@ -706,6 +706,39 @@ public:
         return pedObj[0xA60] == 1;
     }
 
+    // Clears CEntity::m_nFlags bit 0x8 (bFixedWaitingForCollision, offset +0x24 verified in 1.2.0.59)
+    // so FreezeCarPosition/FreezeCharPosition(false) can call ActivateObject (0x00B230B0) even if
+    // GTA IV's 256-slot CScriptEntities wait table (0x012BD0C4) was saturated before a hot-reload.
+    bool ClearEntityWaitingForCollision(fwBasePool** ppPool, int32_t handle) const {
+        if (!ppPool || handle <= 0) return false;
+        fwBasePool* pool = *ppPool;
+        if (!pool || reinterpret_cast<uintptr_t>(pool) < 0x10000u) return false;
+        if (pool->m_bAllocated == 0) return false;
+        if (pool->m_nCount <= 0 || pool->m_nCount > 4096) return false;
+        if (pool->m_nEntrySize < 0x40 || pool->m_nEntrySize > 0x4000) return false;
+        if (reinterpret_cast<uintptr_t>(pool->m_aStorage) < 0x10000u) return false;
+        if (reinterpret_cast<uintptr_t>(pool->m_aFlags) < 0x10000u) return false;
+        int32_t idx = handle >> 8;
+        if (idx < 0 || idx >= pool->m_nCount) return false;
+        uint8_t flag = pool->m_aFlags[idx];
+        if ((flag & 0x80u) != 0u || flag != static_cast<uint8_t>(handle & 0xFF)) return false;
+        uint8_t* entObj = pool->m_aStorage + static_cast<size_t>(idx) * static_cast<size_t>(pool->m_nEntrySize);
+        uint32_t* pFlags = reinterpret_cast<uint32_t*>(entObj + 0x24);
+        if ((*pFlags & 0x8u) != 0u) {
+            *pFlags &= ~0x8u;
+            return true;
+        }
+        return false;
+    }
+
+    bool ClearVehicleWaitingForCollision(int32_t vehHandle) const {
+        return ClearEntityWaitingForCollision(pVehiclePool_, vehHandle);
+    }
+
+    bool ClearPedWaitingForCollision(int32_t pedHandle) const {
+        return ClearEntityWaitingForCollision(pPedPool_, pedHandle);
+    }
+
 private:
 #ifndef GCIV_PAYLOAD_DLL
     void EnsureNativeFnVerified() {

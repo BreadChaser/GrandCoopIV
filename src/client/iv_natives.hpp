@@ -98,6 +98,11 @@ inline void ChangePlayerModel(Player player, uint32_t model) {
 inline bool IsPlayerTargettingAnything(Player player) {
     return Call<bool>(0x665F6BB7u, player);
 }
+// Verified against GTAIV.exe 1.2.0.59 (handler 0x00B984B0 -> impl 0x00B98BE0; table 0x01034668):
+// controlId: 6=INPUT_AIM, 87=INPUT_FREE_AIM, 38=INPUT_VEH_ATTACK, 183=INPUT_VEH_ATTACK3_KB
+inline bool IsControlPressed(uint32_t padIndex, uint32_t controlId) {
+    return Call<bool>(0x0E635761u, padIndex, controlId);
+}
 inline void StoreWantedLevel(Player player, uint32_t* outLevel) {
     Call<void>(0x12AA6D71u, player, outLevel);
 }
@@ -201,6 +206,22 @@ inline void FreezeCharPosition(Ped ped, bool frozen) {
 }
 inline void SetCharCollision(Ped ped, bool set) {
     Call<void>(0x2A7413EBu, ped, set);
+}
+// Verified against GTAIV.exe 1.2.0.59 (0x00BA21A0 -> 0x00BAD4F0 -> 0x00BAF850):
+// Enrolls ped in 16,000-slot CLoadCollision pool so FIXED_WAITING_FOR_COLLISION (bit 0x8) clears
+// even if the 256-slot global MissionCleanup wait list (0x012BD0C4) is saturated.
+inline void SetLoadCollisionForCharFlag(Ped ped, bool load) {
+    Call<void>(0x4AA762A4u, ped, load ? 1u : 0u);
+}
+// Verified against GTAIV.exe 1.2.0.59 (thunk 0x00BC7A50 -> 0x00BCE3B0 -> 0x00BCF6F0):
+// Clears CVehicle::bFixedIfNoCollision ([veh+0x118] & 0x8) and enrolls vehicle in CPortalTracker collision loading.
+inline void SetLoadCollisionForCarFlag(Vehicle veh, bool load) {
+    Call<void>(0x1E5C50B5u, veh, load ? 1u : 0u);
+}
+// Verified against GTAIV.exe 1.2.0.59 (thunk 0x00BC6530 -> 0x00BCC060):
+// Forces CVehicle::m_nStatus = 0 (STATUS_PLAYER) when driver is a player and status != 3.
+inline void ForceCarStatusPlayer(Vehicle veh) {
+    Call<void>(0x6C654678u, veh);
 }
 inline void SetCharVisible(Ped ped, bool visible) {
     Call<void>(0x04CF0105u, ped, visible);
@@ -328,8 +349,28 @@ inline void TaskCombat(Ped ped, Ped target) {
 inline bool IsPedRagdoll(Ped ped) {
     return Call<uint32_t>(0x3E251ADEu, ped) != 0;
 }
-inline void TaskShootAtCoord(Ped ped, float x, float y, float z, uint32_t durationMs, uint32_t shootMode = 3) {
+// Verified against GTAIV.exe 1.2.0.59 (CTaskComplexGun 0x00D4B420):
+// taskType = shootMode + 2; shootMode=5 (taskType=7, 0x00D4B6E0) fires continuously with zero 2s pre-fire wait.
+inline void TaskShootAtCoord(Ped ped, float x, float y, float z, uint32_t durationMs, uint32_t shootMode = 5u) {
     Call<void>(0x705231A9u, ped, x, y, z, durationMs, shootMode);
+}
+// Verified against GTAIV.exe 1.2.0.59 (CTaskComplexGangDriveby 0x00C5C9A0):
+// fireRate MUST be >= 1 (0x00C5FCE5 divides 100.0f / (float)fireRate).
+inline void TaskDriveBy(Ped ped, Ped targetPed, Vehicle targetVeh,
+                        float x, float y, float z, float radius,
+                        uint32_t style, bool fireImmediately, uint32_t fireRate) {
+    Call<void>(0x3FB22EE2u, ped, targetPed, targetVeh, x, y, z, radius, style, fireImmediately ? 1u : 0u, fireRate);
+}
+// Verified against GTAIV.exe 1.2.0.59 (0x00BB8C60 -> 0x00BBBE30):
+// scriptTaskId: 0x23=AimGunAtCoord, 0x24=ShootAtCoord, 0x34=DriveBy. outStatus: 0=wait, 1=perform, 7=finished.
+inline void GetScriptTaskStatus(Ped ped, uint32_t scriptTaskId, int32_t* outStatus) {
+    Call<void>(0x74C14D31u, ped, scriptTaskId, outStatus);
+}
+inline void SetCharAccuracy(Ped ped, uint32_t accuracy) {
+    Call<void>(0x1958471Au, ped, accuracy);
+}
+inline void SetCharShootRate(Ped ped, uint32_t rate) {
+    Call<void>(0x2AE979DCu, ped, rate);
 }
 inline void TaskStandStill(Ped ped, int32_t durationMs) {
     Call<void>(0x524C4CB5u, ped, durationMs);
@@ -351,6 +392,19 @@ inline void SetCurrentCharWeapon(Ped ped, uint32_t weapon, bool immediate = true
 }
 inline void RemoveAllCharWeapons(Ped ped) {
     Call<void>(0x6BA520F0u, ped);
+}
+// Verified against GTAIV.exe 1.2.0.59 (weapon registration block 0x00BD1DE0..0x00BD2048):
+inline void GetCharWeaponInSlot(Ped ped, uint32_t slot, uint32_t* outWeapon, uint32_t* outAmmo, uint32_t* outModel) {
+    Call<void>(0x74EC7580u, ped, slot, outWeapon, outAmmo, outModel);
+}
+inline void GetAmmoInCharWeapon(Ped ped, uint32_t weapon, uint32_t* outAmmo) {
+    Call<void>(0x23E140A9u, ped, weapon, outAmmo);
+}
+inline void SetCharAmmo(Ped ped, uint32_t weapon, uint32_t ammo) {
+    Call<void>(0x437D247Eu, ped, weapon, ammo);
+}
+inline void GiveDelayedWeaponToChar(Ped ped, uint32_t weapon, uint32_t ammo, bool equipNow = false) {
+    Call<void>(0x709154FCu, ped, weapon, ammo, equipNow);
 }
 inline bool HasCharBeenDamagedByChar(Ped ped, Ped attacker, bool unknownFalse = false) {
     return Call<bool>(0x1DD624A0u, ped, attacker, unknownFalse);
@@ -739,6 +793,12 @@ inline void RemoveIpl(const char* name) {
 inline void RequestAdditionalText(const char* gxtName, uint32_t slot) {
     Call<void>(0x6A9F01AFu, const_cast<char*>(gxtName), slot);
 }
+inline bool HasAdditionalTextLoaded(uint32_t slot) {
+    return Call<bool>(0x4832644Eu, slot);
+}
+inline bool HasThisAdditionalTextLoaded(const char* gxtName, uint32_t slot) {
+    return Call<bool>(0x6CF248FDu, const_cast<char*>(gxtName), slot);
+}
 inline void PrintNow(const char* gxtKey, uint32_t timeMs, bool enable) {
     Call<void>(0x73B01573u, const_cast<char*>(gxtKey), timeMs, enable ? 1u : 0u);
 }
@@ -811,8 +871,24 @@ inline void AddNewFrontendConversationSpeaker(uint32_t speakerIdx, const char* v
 inline void AddLineToScriptedConversation(uint32_t speakerIdx, const char* audioRef, const char* subtitleKey) {
     Call<void>(0x416413F6u, speakerIdx, const_cast<char*>(audioRef), const_cast<char*>(subtitleKey));
 }
+inline void AddLineToConversation(uint32_t speakerIdx, const char* audioRef, const char* subtitleKey,
+                                  int32_t listenerIdx, uint32_t speechFlag) {
+    Call<void>(0x75080482u, speakerIdx, const_cast<char*>(audioRef), const_cast<char*>(subtitleKey),
+               listenerIdx, speechFlag);
+}
 inline void StartScriptConversation(bool displaySubtitles, bool addToBrief) {
     Call<void>(0x288E50A3u, displaySubtitles ? 1u : 0u, addToBrief ? 1u : 0u);
+}
+inline void StartMobilePhoneCall(Ped ped0, const char* voice0, Ped ped2, const char* voice1,
+                                 bool displaySubtitles, bool addToBrief) {
+    Call<void>(0x7939764Fu, ped0, const_cast<char*>(voice0), ped2, const_cast<char*>(voice1),
+               displaySubtitles ? 1u : 0u, addToBrief ? 1u : 0u);
+}
+inline int32_t AbortScriptedConversation(bool finishCurrentLine = false) {
+    return Call<int32_t>(0x57DB70CEu, finishCurrentLine ? 1u : 0u);
+}
+inline int32_t GetCurrentScriptedConversationLine() {
+    return Call<int32_t>(0x0DE30821u);
 }
 inline void StoreScore(Player player, int32_t* outScore) {
     Call<void>(0x1E203014u, player, outScore);
@@ -849,6 +925,12 @@ inline bool IsScreenFadedOut() {
 }
 inline bool IsScreenFadedIn() {
     return Call<bool>(0x5E0713B2u);
+}
+
+// --- Controls (verified in GTAIV.exe 1.2.0.59: reg@0x00B99767, thunk@0x00B98490) ---
+constexpr uint32_t INPUT_ENTER = 3u;
+inline bool IsControlJustPressed(uint32_t padIndex, uint32_t controlId) {
+    return Call<bool>(0x4CB729F1u, padIndex, controlId);
 }
 
 // --- Blips ---

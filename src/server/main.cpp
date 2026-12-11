@@ -1673,14 +1673,22 @@ private:
         selfProfile.playerId = 0;
         sendReliable(client, gciv::MsgType::CharProfileData, 0, &selfProfile, sizeof(selfProfile));
 
-        // Send all other connected peers' active profiles
+        // Send all other connected peers' active profiles, and broadcast this client's
+        // newly loaded profile to already-connected peers so join order never hides outfits.
         for (auto& kv : clients_) {
             if (kv.first == client.id) continue;
-            if (!kv.second.hasActiveProfile) continue;
-            gciv::CharProfilePayload peerProfile = kv.second.activeProfile;
-            peerProfile.playerId = kv.first;
-            sendReliable(client, gciv::MsgType::CharProfileData, kv.first,
-                         &peerProfile, sizeof(peerProfile));
+            if (kv.second.hasActiveProfile) {
+                gciv::CharProfilePayload peerProfile = kv.second.activeProfile;
+                peerProfile.playerId = kv.first;
+                sendReliable(client, gciv::MsgType::CharProfileData, kv.first,
+                             &peerProfile, sizeof(peerProfile));
+            }
+            if (client.hasActiveProfile) {
+                gciv::CharProfilePayload ownForPeer = client.activeProfile;
+                ownForPeer.playerId = client.id;
+                sendReliable(kv.second, gciv::MsgType::CharProfileData, client.id,
+                             &ownForPeer, sizeof(ownForPeer));
+            }
         }
     }
 

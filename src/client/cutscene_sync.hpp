@@ -353,15 +353,30 @@ public:
                     }
                     return;
                 }
+                PedWeaponSnapshot wepSnap{};
+                uint32_t curArmour = 0;
+                if (iv::DoesCharExist(localPed)) {
+                    SnapshotPedWeapons(localPed, wepSnap);
+                    iv::GetCharArmour(localPed, &curArmour);
+                }
                 iv::ChangePlayerModel(pid, storyModel);
                 iv::MarkModelAsNoLongerNeeded(storyModel);
                 partnerCutsceneStreamingStoryModel_ = 0;
                 partnerCutsceneSwappedModel_ = true;
+                iv::Ped postSwapPed = iv::GetLocalPlayerPed();
+                if (iv::DoesCharExist(postSwapPed)) {
+                    if (curArmour > 0) iv::AddArmourToChar(postSwapPed, curArmour);
+                    RestorePedWeapons(postSwapPed, wepSnap);
+                }
+                // Apply Host's synced Story Protagonist outfit immediately so cutscene Niko
+                // wears Host's actual clothes rather than default model-swap clothes.
+                studio.ApplyHostWardrobeToLocalPed();
                 // Wait 300ms so GTA IV finishes rebuilding CPlayerPed wardrobe buffers before InitCutscene
                 partnerCutsceneReadyMs_ = nowMs + 300;
                 partnerCutsceneStage_ = 2;
                 return;
             }
+            studio.ApplyHostWardrobeToLocalPed();
             partnerCutsceneReadyMs_ = nowMs + 100;
             partnerCutsceneStage_ = 2;
             return;
@@ -375,6 +390,9 @@ public:
                 return;
             }
             if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0) return;
+            // Re-apply Host's protagonist outfit after the 300ms wardrobe settle window right
+            // before InitCutscene so GTA IV's cutscene actor clones Host's exact clothing.
+            studio.ApplyHostWardrobeToLocalPed();
             // Pre-load cutscene room/interior + map geometry ONCE BEFORE InitCutscene (before audio starts!)
             float ex = 0, ey = 0, ez = 0;
             if (ScriptEnvSync::Instance().GetPartnerExtraRoom(ex, ey, ez)) {

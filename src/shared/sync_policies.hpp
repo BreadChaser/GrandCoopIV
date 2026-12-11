@@ -3,6 +3,8 @@
 // Pure, portable sync policies shared by the server and both client roles.
 // No game or platform headers: compiles on Linux g++ and Windows MinGW alike.
 
+#include "conversation_policy.hpp"
+#include "remote_roster_policy.hpp"
 #include "protocol.hpp"
 
 #include <algorithm>
@@ -10,6 +12,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 
 namespace gciv {
 namespace policy {
@@ -359,9 +363,10 @@ public:
     }
 
     static float ScorePed(float minDist, bool inCombat, bool shooting,
-                          bool hasWeapon, bool inSyncedVeh) {
+                          bool hasWeapon, bool inSyncedVeh, bool isMission = false) {
         float score = minDist;
         if (inCombat || shooting) score -= 5000.0f;
+        if (isMission)            score -= 3500.0f;
         if (hasWeapon)            score -= 1500.0f;
         if (inSyncedVeh)          score -= 800.0f;
         return score;
@@ -650,12 +655,283 @@ struct CutsceneNamePolicy {
 
 // ---------------------------------------------------------------------------
 // WeaponPolicy: portable whitelist for weapon ids that can be handed straight
-// to GIVE_WEAPON_TO_CHAR / SET_CURRENT_CHAR_WEAPON. GTA IV uses 1..36 for real
-// giveable weapons; 0 and 46 (0x2E, unarmed) must never reach the natives.
+// to GIVE_DELAYED_WEAPON_TO_CHAR / GIVE_WEAPON_TO_CHAR / SET_CURRENT_CHAR_WEAPON.
+// Verified against GTAIV.exe 1.2.0.59 eWeaponType + WeaponInfo.xml across
+// GTAIV/TLAD/TBoGT: rejects projectile/unused/turret ids {6,8,19,20,23,25} and
+// unarmed/object/vehicle weapons (0, 37+, 46).
 // ---------------------------------------------------------------------------
 inline bool IsValidGiveableWeapon(uint32_t wep) {
-    return wep >= 1u && wep <= 36u;
+    if (wep < 1u || wep > 36u) return false;
+    switch (wep) {
+        case 6u:  // ROCKET projectile
+        case 8u:  // UNUSED0
+        case 19u: // FTHROWER (empty)
+        case 20u: // MINIGUN (turret)
+        case 23u: // EPISODIC_3 (unused)
+        case 25u: // EPISODIC_5 (GL projectile)
+            return false;
+        default:
+            return true;
+    }
 }
+
+// ---------------------------------------------------------------------------
+// WeaponSyncPolicy & WeaponInventoryDiff: Host -> Partner weapon acquisition
+// and ammo top-up sync over @SYS:WPN:<weaponId>:<ammo>:<0|1>.
+// ---------------------------------------------------------------------------
+struct WeaponSyncPolicy {
+    static constexpr uint32_t kMinSlot             = 1u;
+    static constexpr uint32_t kMaxSlot             = 8u;
+    static constexpr uint32_t kSlotCount           = 8u;
+    static constexpr uint32_t kMaxSyncAmmo         = 9999u;
+    static constexpr uint32_t kAmmoGainMinDelta    = 15u;
+    static constexpr uint32_t kLowAmmoGainMinDelta = 1u;
+
+    struct SlotSnapshot {
+        uint32_t weaponId = 0;
+        uint32_t ammo     = 0;
+    };
+
+    struct WeaponGrantMsg {
+        uint32_t weaponId = 0;
+        uint32_t ammo     = 0;
+        bool     notify   = false;
+    };
+
+    enum class PartnerWeaponAction : uint8_t {
+        None = 0,
+        GiveNewWeapon,
+        UpgradeAmmoOnly
+    };
+
+    static uint32_t SlotForWeapon(uint32_t wep) {
+        if (!IsValidGiveableWeapon(wep)) return 0u;
+        switch (wep) {
+            case 1u: case 2u: case 3u: case 24u:
+                return 1u; // MELEE
+            case 7u: case 9u: case 27u: case 29u:
+                return 2u; // HANDGUN
+            case 10u: case 11u: case 22u: case 26u: case 30u: case 31u:
+                return 3u; // SHOTGUN
+            case 12u: case 13u: case 32u: case 33u:
+                return 4u; // SMG
+            case 14u: case 15u: case 34u:
+                return 5u; // RIFLE
+            case 16u: case 17u: case 35u:
+                return 6u; // SNIPER
+            case 18u: case 21u:
+                return 7u; // HEAVY
+            case 4u: case 5u: case 28u: case 36u:
+                return 8u; // THROWN
+            default:
+                return 0u;
+        }
+    }
+
+    static bool IsMeleeWeapon(uint32_t wep) {
+        return SlotForWeapon(wep) == 1u;
+    }
+
+    static bool IsLowAmmoWeapon(uint32_t wep) {
+        uint32_t s = SlotForWeapon(wep);
+        return s == 7u || s == 8u;
+    }
+
+    static uint32_t ClampAmmo(uint32_t wep, uint32_t ammo) {
+        if (!IsValidGiveableWeapon(wep)) return 0u;
+        if (IsMeleeWeapon(wep)) return 1u;
+        return (ammo > kMaxSyncAmmo) ? kMaxSyncAmmo : ammo;
+    }
+
+    static const char* WeaponDisplayName(uint32_t wep) {
+        switch (wep) {
+            case 1u:  return "Baseball Bat";
+            case 2u:  return "Pool Cue";
+            case 3u:  return "Knife";
+            case 4u:  return "Grenade";
+            case 5u:  return "Molotov";
+            case 7u:  return "Pistol";
+            case 9u:  return "Combat Pistol";
+            case 10u: return "Pump Shotgun";
+            case 11u: return "Combat Shotgun";
+            case 12u: return "Micro SMG";
+            case 13u: return "SMG";
+            case 14u: return "Assault Rifle";
+            case 15u: return "Carbine Rifle";
+            case 16u: return "Combat Sniper";
+            case 17u: return "Sniper Rifle";
+            case 18u: return "RPG";
+            case 21u: return "Grenade Launcher";
+            case 22u: return "Assault Shotgun";
+            case 24u: return "Pool Cue";
+            case 26u: return "Sawed-off Shotgun";
+            case 27u: return "Automatic 9mm";
+            case 28u: return "Pipe Bomb";
+            case 29u: return "Pistol .44";
+            case 30u: return "Explosive Shotgun";
+            case 31u: return "Assault Shotgun";
+            case 32u: return "Assault SMG";
+            case 33u: return "Gold SMG";
+            case 34u: return "Advanced MG";
+            case 35u: return "Advanced Sniper";
+            case 36u: return "Sticky Bomb";
+            default:  return "Weapon";
+        }
+    }
+
+    static bool FormatSysBody(uint32_t weaponId, uint32_t ammo, bool notify,
+                              char* outBuf, size_t outBufSize) {
+        if (!outBuf || outBufSize < 16) return false;
+        if (!IsValidGiveableWeapon(weaponId)) return false;
+        uint32_t clamped = ClampAmmo(weaponId, ammo);
+        if (clamped == 0u) return false;
+        int n = std::snprintf(outBuf, outBufSize, "WPN:%u:%u:%u",
+                              weaponId, clamped, notify ? 1u : 0u);
+        return n > 0 && static_cast<size_t>(n) < outBufSize;
+    }
+
+    static bool ParseSysBody(const char* sysPayload, WeaponGrantMsg& out) {
+        out = WeaponGrantMsg{};
+        if (!sysPayload || std::strncmp(sysPayload, "WPN:", 4) != 0) return false;
+        const char* p = sysPayload + 4;
+
+        auto parseUint = [&](uint32_t& val, char& delim) -> bool {
+            if (*p < '0' || *p > '9') return false;
+            uint64_t acc = 0;
+            while (*p >= '0' && *p <= '9') {
+                acc = acc * 10u + static_cast<uint64_t>(*p - '0');
+                if (acc > 0xFFFFFFFFull) return false;
+                ++p;
+            }
+            val = static_cast<uint32_t>(acc);
+            delim = *p;
+            return true;
+        };
+
+        uint32_t wep = 0, ammo = 0, notifyFlag = 1u;
+        char d1 = 0, d2 = 0, d3 = 0;
+        if (!parseUint(wep, d1) || d1 != ':') return false;
+        ++p;
+        if (!parseUint(ammo, d2)) return false;
+        if (d2 == ':') {
+            ++p;
+            if (!parseUint(notifyFlag, d3) || d3 != '\0') return false;
+            if (notifyFlag > 1u) return false;
+        } else if (d2 != '\0') {
+            return false;
+        }
+
+        if (!IsValidGiveableWeapon(wep)) return false;
+        uint32_t clamped = ClampAmmo(wep, ammo);
+        if (clamped == 0u) return false;
+
+        out.weaponId = wep;
+        out.ammo     = clamped;
+        out.notify   = (notifyFlag != 0u);
+        return true;
+    }
+
+    static PartnerWeaponAction DecidePartnerApply(uint32_t weaponId, uint32_t hostAmmo,
+                                                  bool partnerHasWeapon,
+                                                  uint32_t partnerSlotWeapon,
+                                                  uint32_t partnerAmmo,
+                                                  bool allowReplaceDifferentInSlot,
+                                                  uint32_t& outTargetAmmo) {
+        outTargetAmmo = 0u;
+        if (!IsValidGiveableWeapon(weaponId)) return PartnerWeaponAction::None;
+        uint32_t clamped = ClampAmmo(weaponId, hostAmmo);
+        if (clamped == 0u) return PartnerWeaponAction::None;
+
+        if (partnerHasWeapon) {
+            if (IsMeleeWeapon(weaponId)) return PartnerWeaponAction::None;
+            if (clamped > partnerAmmo) {
+                outTargetAmmo = clamped;
+                return PartnerWeaponAction::UpgradeAmmoOnly;
+            }
+            return PartnerWeaponAction::None;
+        }
+
+        if (!allowReplaceDifferentInSlot &&
+            partnerSlotWeapon != 0u &&
+            partnerSlotWeapon != weaponId) {
+            return PartnerWeaponAction::None;
+        }
+        outTargetAmmo = clamped;
+        return PartnerWeaponAction::GiveNewWeapon;
+    }
+};
+
+class WeaponInventoryDiff {
+public:
+    void Reset() {
+        baselineReady_ = false;
+        for (uint32_t i = 0; i < WeaponSyncPolicy::kSlotCount; ++i) {
+            prev_[i] = WeaponSyncPolicy::SlotSnapshot{};
+        }
+    }
+
+    bool IsBaselineReady() const { return baselineReady_; }
+
+    size_t UpdateAndDiff(const WeaponSyncPolicy::SlotSnapshot cur[WeaponSyncPolicy::kSlotCount],
+                         bool hostValidForPoll,
+                         WeaponSyncPolicy::WeaponGrantMsg outEvents[WeaponSyncPolicy::kSlotCount]) {
+        if (!hostValidForPoll) return 0u;
+
+        WeaponSyncPolicy::SlotSnapshot clean[WeaponSyncPolicy::kSlotCount]{};
+        for (uint32_t i = 0; i < WeaponSyncPolicy::kSlotCount; ++i) {
+            if (IsValidGiveableWeapon(cur[i].weaponId)) {
+                uint32_t cAmmo = WeaponSyncPolicy::ClampAmmo(cur[i].weaponId, cur[i].ammo);
+                if (cAmmo > 0u) {
+                    clean[i].weaponId = cur[i].weaponId;
+                    clean[i].ammo     = cAmmo;
+                }
+            }
+        }
+
+        if (!baselineReady_) {
+            for (uint32_t i = 0; i < WeaponSyncPolicy::kSlotCount; ++i) prev_[i] = clean[i];
+            baselineReady_ = true;
+            return 0u;
+        }
+
+        size_t emitted = 0u;
+        for (uint32_t i = 0; i < WeaponSyncPolicy::kSlotCount; ++i) {
+            uint32_t prevW = prev_[i].weaponId;
+            uint32_t prevA = prev_[i].ammo;
+            uint32_t curW  = clean[i].weaponId;
+            uint32_t curA  = clean[i].ammo;
+
+            if (curW == 0u) {
+                prev_[i] = clean[i];
+                continue;
+            }
+
+            if (curW != prevW) {
+                prev_[i] = clean[i];
+                outEvents[emitted++] = {curW, curA, true};
+                continue;
+            }
+
+            // Same weapon in slot: check monotonic ammo increase
+            if (!WeaponSyncPolicy::IsMeleeWeapon(curW) && curA > prevA) {
+                uint32_t minDelta = WeaponSyncPolicy::IsLowAmmoWeapon(curW)
+                    ? WeaponSyncPolicy::kLowAmmoGainMinDelta
+                    : WeaponSyncPolicy::kAmmoGainMinDelta;
+                if ((curA - prevA) >= minDelta) {
+                    prev_[i] = clean[i];
+                    outEvents[emitted++] = {curW, curA, false};
+                }
+            } else if (curA < prevA) {
+                prev_[i] = clean[i];
+            }
+        }
+        return emitted;
+    }
+
+private:
+    bool baselineReady_ = false;
+    WeaponSyncPolicy::SlotSnapshot prev_[WeaponSyncPolicy::kSlotCount]{};
+};
 
 // ---------------------------------------------------------------------------
 // VehicleWindowPolicy: 4-bit broken-window mask (0..3 = FL, FR, RL, RR) diffing
@@ -673,6 +949,533 @@ struct VehicleWindowPolicy {
 
     static bool ShouldBroadcast(uint8_t prevBrokenMask, uint8_t curBrokenMask) {
         return DiffNewlySmashed(prevBrokenMask, curBrokenMask) != 0;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// PedVerticalSyncPolicy: GTA IV CreateChar / SetCharCoordinates /
+// WarpCharFromCarToCoord all add +1.0f to Z (expecting feet Z), whereas
+// GetCharCoordinates returns waist/center Z. Also guards deferred vehicle-ped
+// spawns, vertical drift snaps, and post-spawn physics wake timing.
+// ---------------------------------------------------------------------------
+struct PedVerticalSyncPolicy {
+    static constexpr float    kCenterToFeetOffsetM    = 1.0f;
+    static constexpr float    kGroundProbeSentinelZ   = -100.0f;
+    static constexpr float    kMinSafeFeetZ           = -99.0f;
+    static constexpr float    kAliveCloseDzThreshM    = 1.25f;
+    static constexpr float    kAliveCloseHorizM       = 2.5f;
+    static constexpr float    kAliveSlopeFactor       = 0.25f;
+    static constexpr float    kAliveMaxDzThreshM      = 3.0f;
+    static constexpr float    kDeadOrRagdollDzThreshM = 3.5f;
+    static constexpr uint32_t kVerticalSnapCooldownMs = 750u;
+    static constexpr uint32_t kPhysicsWakeDelayMs     = 150u;
+
+    static float CenterZToFeetZ(float centerZ) {
+        if (!WireSanitizer::IsFinite(centerZ)) return centerZ;
+        float feetZ = centerZ - kCenterToFeetOffsetM;
+        if (centerZ > kGroundProbeSentinelZ && feetZ <= kGroundProbeSentinelZ) {
+            return kMinSafeFeetZ;
+        }
+        return feetZ;
+    }
+
+    static bool ShouldDeferVehiclePedSpawn(bool hasInVehicleFlag, uint32_t vehNetId, bool localVehExists) {
+        return hasInVehicleFlag && vehNetId != 0u && !localVehExists;
+    }
+
+    static bool ShouldSnapVerticalDrift(float curZ, float targetZ, float horizDistM,
+                                        bool isDead, bool isRagdoll, bool inHitReact) {
+        if (!WireSanitizer::IsFinite(curZ) || !WireSanitizer::IsFinite(targetZ) ||
+            !WireSanitizer::IsFinite(horizDistM)) {
+            return false;
+        }
+        float dz = std::fabs(curZ - targetZ);
+        if (isDead || isRagdoll || inHitReact) {
+            return dz >= kDeadOrRagdollDzThreshM;
+        }
+        float thresh = kAliveCloseDzThreshM;
+        if (horizDistM > kAliveCloseHorizM) {
+            thresh = std::min(kAliveMaxDzThreshM,
+                              kAliveCloseDzThreshM + (horizDistM - kAliveCloseHorizM) * kAliveSlopeFactor);
+        }
+        return dz >= thresh;
+    }
+
+    static bool CanApplyVerticalSnap(uint32_t lastSnapMs, uint32_t nowMs,
+                                     uint32_t cooldownMs = kVerticalSnapCooldownMs) {
+        if (lastSnapMs == 0u) return true;
+        return TimeDiffMs(nowMs, lastSnapMs) >= static_cast<int32_t>(cooldownMs);
+    }
+
+    static bool ShouldWakeSpawnPhysics(uint32_t spawnMs, bool physicsWoken, uint32_t nowMs) {
+        if (physicsWoken || spawnMs == 0u) return false;
+        return TimeDiffMs(nowMs, spawnMs) >= static_cast<int32_t>(kPhysicsWakeDelayMs);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// BlipColourPolicy: invert GTA IV's GET_BLIP_COLOUR HUD_COLOUR output
+// (0x00904FD0 in 1.2.0.59) back to the BLIP_COLOUR enum expected by
+// CHANGE_BLIP_COLOUR (0x009085F0), fixing the +20 color shift on Partner.
+// ---------------------------------------------------------------------------
+class BlipColourPolicy {
+public:
+    static uint8_t HudColourToBlipColour(int32_t hudCol) {
+        if (hudCol >= 26 && hudCol <= 57) return static_cast<uint8_t>(hudCol - 20);
+        switch (hudCol) {
+            case 0:  return 0;  // White
+            case 1:  return 4;  // Dim White2
+            case 3:  return 4;  // White2
+            case 4:  return 1;  // Red
+            case 5:  return 1;  // Dim Red
+            case 6:  return 49; // HUD 6
+            case 7:  return 50; // HUD 7
+            case 8:  return 3;  // Dim Blue
+            case 9:  return 3;  // Blue
+            case 10: return 5;  // Yellow
+            case 11: return 43; // HUD 11
+            case 16: return 2;  // Dim Green
+            case 18: return 2;  // Green
+            case 58: return 55; // HUD 58
+            case 62: return 54; // HUD 62
+            default: return (hudCol >= 0 && hudCol <= 55) ? static_cast<uint8_t>(hudCol) : 0u;
+        }
+    }
+};
+
+// ---------------------------------------------------------------------------
+// WardrobeCodec: compact 44-hex-char encoder/decoder for the 11 ped drawable +
+// 11 texture indices so Host's protagonist outfit travels inside @SYS:HWRD:
+// (54 bytes total, fits inside CoopCmdPayload::text[64] with zero wire change).
+// ---------------------------------------------------------------------------
+struct WardrobeCodec {
+    static constexpr size_t kCompCount = 11;
+    static constexpr size_t kHexLen    = kCompCount * 4; // 22 bytes -> 44 hex chars
+
+    static void EncodeHex(const uint8_t draw[kCompCount], const uint8_t tex[kCompCount],
+                          char outHex[kHexLen + 1]) {
+        static constexpr char kHex[] = "0123456789ABCDEF";
+        size_t pos = 0;
+        for (size_t i = 0; i < kCompCount; ++i) {
+            outHex[pos++] = kHex[(draw[i] >> 4) & 0x0Fu];
+            outHex[pos++] = kHex[draw[i] & 0x0Fu];
+            outHex[pos++] = kHex[(tex[i] >> 4) & 0x0Fu];
+            outHex[pos++] = kHex[tex[i] & 0x0Fu];
+        }
+        outHex[pos] = '\0';
+    }
+
+    static int HexVal(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+        return -1;
+    }
+
+    static bool DecodeHex(const char* hex, uint8_t draw[kCompCount], uint8_t tex[kCompCount]) {
+        if (!hex) return false;
+        for (size_t i = 0; i < kHexLen; ++i) {
+            if (HexVal(hex[i]) < 0) return false;
+        }
+        for (size_t i = 0; i < kCompCount; ++i) {
+            size_t base = i * 4;
+            draw[i] = static_cast<uint8_t>((HexVal(hex[base]) << 4) | HexVal(hex[base + 1]));
+            tex[i]  = static_cast<uint8_t>((HexVal(hex[base + 2]) << 4) | HexVal(hex[base + 3]));
+        }
+        return true;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// VehicleWheelDrivePolicy: decides when a moving synced vehicle can be driven
+// by GTA IV's own physics (SetCarForwardSpeed + steer bias) instead of the
+// per-frame SetCarCoordinatesNoOffset, which resets wheel angular integration
+// and makes the tyres look frozen/rolled-in-place. Portable pure math on the
+// vehicle's horizontal forward vector and the error toward the target pose.
+//
+// GTA IV is right-handed Z-up with +Y forward (CCW yaw around +Z: 0 = North/+Y,
+// 90 = West/-X). For a quaternion (qx,qy,qz,qw) the right-handed +Y column
+// q * (0,1,0) * q^-1 is fwdX = 2*(qx*qy - qw*qz), fwdY = 1 - 2*(qx*qx + qz*qz),
+// which reduces to (-sin h, cos h) for a pure CCW yaw h and matches GetCarHeading.
+// ---------------------------------------------------------------------------
+struct VehicleWheelDrivePolicy {
+    // Extract normalized horizontal forward vector (XY projection of q * (0,1,0) * q^-1).
+    static void QuatForwardXY(float qx, float qy, float qz, float qw,
+                              float& outFwdX, float& outFwdY) {
+        float fx = 2.0f * (qx * qy - qw * qz);
+        float fy = 1.0f - 2.0f * (qx * qx + qz * qz);
+        float len = std::sqrt(fx * fx + fy * fy);
+        if (len < 1e-5f) {
+            outFwdX = 0.0f;
+            outFwdY = 0.0f;
+            return;
+        }
+        outFwdX = fx / len;
+        outFwdY = fy / len;
+    }
+
+    // Project the position error (dx, dy) onto the vehicle's nose direction.
+    // outAlongErr = signed component toward/away from the target along the nose
+    // (dot product); outLatErr = signed sideways offset (2D cross product).
+    static void ComputeForwardAndLateralError(float fwdX, float fwdY, float dx, float dy,
+                                              float& outAlongErr, float& outLatErr) {
+        float len = std::sqrt(fwdX * fwdX + fwdY * fwdY);
+        if (len < 1e-5f) {
+            outAlongErr = 0.0f;
+            outLatErr   = 0.0f;
+            return;
+        }
+        float nx = fwdX / len;
+        float ny = fwdY / len;
+        outAlongErr = nx * dx + ny * dy; // dot
+        outLatErr   = nx * dy - ny * dx; // 2D cross
+    }
+
+    // Hand the car to physics only while it is genuinely moving forward
+    // (fwdDotVel >= 0.8 m/s — never reversing or sideways drifting), already close
+    // to the interpolated target, aligned with it (small lateral error) and not
+    // climbing or falling. Anything else keeps the deterministic coord blend.
+    static bool ShouldUseVelocityDrive(float horizSpeed, float fwdDotVel,
+                                       float dist, float latErr, float absDz) {
+        return horizSpeed >= 0.8f && fwdDotVel >= 0.8f && dist < 2.6f &&
+               std::fabs(latErr) < 1.2f && absDz < 0.7f;
+    }
+
+    // Nudge forward speed by the along-track error so physics closes the gap,
+    // clamped to a sane 0..55 m/s. Never let a moving car reverse below 0.2 m/s.
+    static float ComputeCorrectedForwardSpeed(float fwdSpeed, float alongErr) {
+        float v = fwdSpeed + alongErr * 3.0f;
+        if (v < 0.0f)  v = 0.0f;
+        if (v > 55.0f) v = 55.0f;
+        if (fwdSpeed >= 0.8f && v < 0.2f) v = 0.2f;
+        return v;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// DriverSeatArbitrationPolicy: resolves simultaneous driver-seat entry on the
+// same synced vehicle so Host and Partner never diverge into two copies.
+// Invariant: whenever Host's fresh PlayerState reports PF_IN_VEHICLE with
+// vehNetId == netId and seatIndex < 0, Host is the sole authoritative driver.
+// ---------------------------------------------------------------------------
+struct DriverSeatArbitrationPolicy {
+    static constexpr uint32_t kPartnerOriginBit      = 0x80000000u;
+    static constexpr uint32_t kHostStateFreshMs      = 2500u;
+    static constexpr uint32_t kYieldActionCooldownMs = 400u;
+    static constexpr uint32_t kYieldToastCooldownMs  = 3000u;
+
+    enum class PartnerDriverAction : uint8_t {
+        AllowLocalDrive  = 0,
+        YieldToPassenger = 1,
+    };
+
+    static bool IsPartnerOriginatedNetId(uint32_t netId) {
+        return (netId & kPartnerOriginBit) != 0u;
+    }
+
+    static bool IsHostAuthoritativeDriver(uint32_t vehNetId,
+                                          bool hasHostState,
+                                          bool hostInVehicle,
+                                          uint32_t hostVehNetId,
+                                          int8_t hostSeatIndex,
+                                          uint32_t hostLastStateMs,
+                                          uint32_t nowMs,
+                                          uint32_t maxAgeMs = kHostStateFreshMs) {
+        if (vehNetId == 0u || !hasHostState || !hostInVehicle) return false;
+        if (hostVehNetId != vehNetId || hostSeatIndex >= 0) return false;
+        int32_t age = TimeDiffMs(nowMs, hostLastStateMs);
+        return age >= 0 && static_cast<uint32_t>(age) <= maxAgeMs;
+    }
+
+    static PartnerDriverAction EvaluatePartnerInDriverSeat(uint32_t vehNetId,
+                                                           bool hasHostState,
+                                                           bool hostInVehicle,
+                                                           uint32_t hostVehNetId,
+                                                           int8_t hostSeatIndex,
+                                                           uint32_t hostLastStateMs,
+                                                           uint32_t nowMs) {
+        return IsHostAuthoritativeDriver(vehNetId, hasHostState, hostInVehicle,
+                                         hostVehNetId, hostSeatIndex, hostLastStateMs, nowMs)
+                   ? PartnerDriverAction::YieldToPassenger
+                   : PartnerDriverAction::AllowLocalDrive;
+    }
+
+    static bool ShouldPartnerReleaseKinematicsOnEnter(bool isHost,
+                                                      bool localIsUsingThisVeh,
+                                                      bool localAlreadyInThisVeh,
+                                                      bool driverIsRemotePlayerPed,
+                                                      bool hostIsAuthoritativeDriver) {
+        if (isHost) return false;
+        if (!localIsUsingThisVeh || localAlreadyInThisVeh) return false;
+        if (driverIsRemotePlayerPed || hostIsAuthoritativeDriver) return false;
+        return true;
+    }
+
+    static bool ShouldPartnerSendVehicleUpdate(uint32_t vehNetId,
+                                               bool localIsDriver,
+                                               bool hostIsAuthoritativeDriver) {
+        if (!localIsDriver) return false;
+        if (vehNetId != 0u && hostIsAuthoritativeDriver) return false;
+        return true;
+    }
+
+    static bool ShouldHostAcceptPartnerVehicleUpdate(bool hostVehExistsLocally,
+                                                     bool hostLocalPedIsDriver) {
+        return !(hostVehExistsLocally && hostLocalPedIsDriver);
+    }
+
+    static bool CanRemotePedEnterDriverSeat(bool localPedIsDriver) {
+        return !localPedIsDriver;
+    }
+
+    static bool CooldownElapsed(uint32_t lastMs, uint32_t nowMs, uint32_t cooldownMs) {
+        if (lastMs == 0u) return true;
+        return TimeDiffMs(nowMs, lastMs) >= static_cast<int32_t>(cooldownMs);
+    }
+};
+
+// Pure lifecycle policy for partnerVehicles_ entries on Host and Partner.
+// Prevents a stale Partner override from staying trapped by protectLocal on Host
+// and snapping Host's car backward when Host steps out, while also ensuring
+// Partner never deletes or snaps back a locally protected car.
+struct VehicleOverrideLifecyclePolicy {
+    enum class ExpiryAction : uint8_t {
+        KeepAndDriveKinematics = 0, // Fresh entry: run normal kinematics
+        DeleteAndErase,             // Expired & not locally protected: DeleteCar + erase
+        ReleaseHostOverrideOnly,    // Host: drop partnerVehicles_ override without DeleteCar
+        KeepProtectedNoKinematics,  // Partner: keep vehicle alive while protectLocal, no stale kinematics
+    };
+
+    static uint32_t ExpiryMs(bool isHost, bool isPartnerOrigin, float distToLocal, bool isImportantVeh) {
+        if (isHost && !isPartnerOrigin) return 1500u; // Partner sends 20Hz only while actively driving
+        if (distToLocal < 22.0f) return 12000u;
+        return isImportantVeh ? 5000u : 3500u;
+    }
+
+    static ExpiryAction DecideExpiry(bool isHost, bool isPartnerOrigin,
+                                     bool staleExpired, bool tooFarPartner,
+                                     bool protectLocal) {
+        if (!staleExpired && !tooFarPartner) return ExpiryAction::KeepAndDriveKinematics;
+        if (isHost) {
+            if (!isPartnerOrigin || protectLocal) return ExpiryAction::ReleaseHostOverrideOnly;
+            return ExpiryAction::DeleteAndErase;
+        }
+        if (protectLocal) {
+            return staleExpired ? ExpiryAction::KeepProtectedNoKinematics
+                                : ExpiryAction::KeepAndDriveKinematics;
+        }
+        return ExpiryAction::DeleteAndErase;
+    }
+};
+
+// Enforces 1-occupant-per-(vehNetId, seatIndex), stable Host netId reuse across
+// GTA IV's 70-95m ambient driver churn, strict in-car verification on Partner
+// (never stranding NPF_IN_VEHICLE peds in the street), and aligned vehicle-ped expiry.
+struct VehiclePedSeatPolicy {
+    static constexpr uint32_t kHostSeatReuseStaleMs      = 10000u;
+    static constexpr uint32_t kPartnerAmbientVehExpiryMs = 2500u;
+    static constexpr uint32_t kPartnerAmbientFootCloseMs = 4500u;
+    static constexpr uint32_t kPartnerAmbientFootFarMs   = 3500u;
+    static constexpr uint32_t kPartnerHighPrioCloseMs    = 12000u;
+    static constexpr uint32_t kPartnerHighPrioFarMs      = 6000u;
+    static constexpr uint32_t kPartnerUnspawnedExpiryMs  = 1500u;
+    static constexpr uint32_t kPartnerDeadHighPoolMs     = 1500u;
+    static constexpr uint32_t kPartnerDeadNormalMs       = 7000u;
+    static constexpr uint32_t kWarpFailBackoffMs         = 1000u;
+
+    enum class PartnerVehiclePedAction : uint8_t {
+        NotVehiclePed = 0,
+        KeepInVehicle,
+        AttemptWarp,
+        DeleteAndDefer,
+    };
+
+    static bool IsValidVehicleSeat(uint32_t vehNetId, int8_t seatIndex) {
+        return vehNetId != 0u && seatIndex >= -1 && seatIndex < 8;
+    }
+
+    static uint64_t MakeSeatKey(uint32_t vehNetId, int8_t seatIndex) {
+        if (!IsValidVehicleSeat(vehNetId, seatIndex)) return 0ull;
+        return (static_cast<uint64_t>(vehNetId) << 8) |
+               static_cast<uint64_t>(static_cast<uint8_t>(seatIndex + 1));
+    }
+
+    static bool ShouldHostReuseSeatNetId(bool isMissionPed, uint32_t vehNetId, int8_t seatIndex,
+                                         uint32_t prevSeatNetId, bool prevNetIdStillAlive) {
+        if (isMissionPed || prevSeatNetId == 0u || prevNetIdStillAlive) return false;
+        return IsValidVehicleSeat(vehNetId, seatIndex);
+    }
+
+    static bool ShouldCandidateReplaceSeatWinner(uint32_t candLastRecvMs, bool candHighPrio, uint32_t candNetId,
+                                                 uint32_t winLastRecvMs, bool winHighPrio, uint32_t winNetId) {
+        int32_t dt = TimeDiffMs(candLastRecvMs, winLastRecvMs);
+        if (dt != 0) return dt > 0;
+        if (candHighPrio != winHighPrio) return candHighPrio;
+        return candNetId > winNetId;
+    }
+
+    static PartnerVehiclePedAction DecidePartnerVehiclePedAction(bool wantInVeh,
+                                                                 bool localVehExists,
+                                                                 bool pedInTargetVeh,
+                                                                 bool seatBlockedByHuman) {
+        if (!wantInVeh) return PartnerVehiclePedAction::NotVehiclePed;
+        if (!localVehExists || seatBlockedByHuman) return PartnerVehiclePedAction::DeleteAndDefer;
+        return pedInTargetVeh ? PartnerVehiclePedAction::KeepInVehicle
+                              : PartnerVehiclePedAction::AttemptWarp;
+    }
+
+    static uint32_t PartnerPedExpiryMs(bool isSpawnedOrStreaming, bool isDeadPed,
+                                       bool isHighPrio, bool inVehicle,
+                                       float distToLocalM, size_t totalPedPool) {
+        if (!isSpawnedOrStreaming) return kPartnerUnspawnedExpiryMs;
+        if (isDeadPed) return (totalPedPool >= 50u) ? kPartnerDeadHighPoolMs : kPartnerDeadNormalMs;
+        if (isHighPrio) return (distToLocalM < 24.0f) ? kPartnerHighPrioCloseMs : kPartnerHighPrioFarMs;
+        if (inVehicle)  return kPartnerAmbientVehExpiryMs;
+        return (distToLocalM < 24.0f) ? kPartnerAmbientFootCloseMs : kPartnerAmbientFootFarMs;
+    }
+};
+
+// Redirects normal Enter Vehicle (F / Enter / Controller Y, INPUT_ENTER=3) into a free
+// passenger seat when beside a teammate-driven vehicle (remote drivers have
+// SetCharCantBeDraggedOut + friendly relationship so GTA IV aborts normal entry).
+struct PassengerEntryPolicy {
+    static constexpr float    kAutoPassengerMaxDistM   = 6.5f;
+    static constexpr float    kTeammateTieMarginM      = 0.75f;
+    static constexpr float    kWarpAboveSpeedMps       = 3.5f;
+    static constexpr uint32_t kSnapDoubleTapWindowMs   = 2500u;
+    static constexpr uint32_t kSyncedPedReserveFreshMs = 2500u;
+
+    static bool IsTeammateVehicleBestEnterTarget(float distToTeamM, float distToOtherM) {
+        if (!WireSanitizer::IsFinite(distToTeamM) || distToTeamM < 0.0f || distToTeamM > kAutoPassengerMaxDistM)
+            return false;
+        if (!WireSanitizer::IsFinite(distToOtherM) || distToOtherM < 0.0f) return true;
+        return distToTeamM <= (distToOtherM + kTeammateTieMarginM);
+    }
+
+    static bool ShouldRedirectEnterToPassenger(bool connected, bool inVeh, bool ctrlOn,
+                                               bool menuOpen, bool enterJustPressed,
+                                               bool teamVehBest, bool hasFreeSeat) {
+        return connected && !inVeh && ctrlOn && !menuOpen && enterJustPressed && teamVehBest && hasFreeSeat;
+    }
+
+    static bool ShouldWarpIntoPassengerSeat(bool sameVeh, uint32_t lastMs, uint32_t nowMs, float speedMps) {
+        if (WireSanitizer::IsFinite(speedMps) && speedMps > kWarpAboveSpeedMps) return true;
+        if (!sameVeh || lastMs == 0u) return false;
+        int32_t dt = TimeDiffMs(nowMs, lastMs);
+        return dt >= 0 && static_cast<uint32_t>(dt) < kSnapDoubleTapWindowMs;
+    }
+
+    static bool IsSyncedPedReservingSeat(bool inVehFlag, bool isDead, uint32_t pedVehNetId, int8_t pedSeat,
+                                         uint32_t targetVehNetId, uint32_t targetSeat,
+                                         uint32_t lastRecvMs, uint32_t nowMs,
+                                         bool isMissionPed, bool localHandleInVeh) {
+        if (targetVehNetId == 0u || !inVehFlag || isDead || pedVehNetId != targetVehNetId) return false;
+        if (pedSeat != static_cast<int8_t>(targetSeat) || lastRecvMs == 0u) return false;
+        int32_t age = TimeDiffMs(nowMs, lastRecvMs);
+        if (age < 0 || static_cast<uint32_t>(age) > kSyncedPedReserveFreshMs) return false;
+        return isMissionPed || localHandleInVeh;
+    }
+
+    static int ChooseSafePassengerSeat(uint32_t maxPassengers, uint32_t openSeatMask,
+                                       bool inMission, bool frontReserved, int requestedSeat = -1) {
+        uint32_t limit = (maxPassengers > 8u) ? 8u : maxPassengers;
+        if (limit == 0u) return -1;
+        auto isOpen = [&](uint32_t s) { return s < limit && ((openSeatMask & (1u << s)) != 0u); };
+        if (requestedSeat >= 0 && isOpen(static_cast<uint32_t>(requestedSeat))) return requestedSeat;
+        if ((inMission || frontReserved) && limit >= 2u) {
+            if (limit >= 3u && isOpen(2u)) return 2; // passenger-side rear-right first
+            if (isOpen(1u)) return 1;
+            for (uint32_t s = 3u; s < limit; ++s) { if (isOpen(s)) return static_cast<int>(s); }
+        }
+        for (uint32_t s = 0u; s < limit; ++s) { if (isOpen(s)) return static_cast<int>(s); }
+        return -1;
+    }
+};
+
+// Pure portable aiming/shooting task state machine (on-foot + drive-by).
+// Eliminates per-frame/short-interval CTaskComplexGun restarts and enforces
+// shootMode=5 (GTAIV.exe 0xD4B6E0: continuous fire, zero 2s pre-fire delay).
+struct AimShootAnimPolicy {
+    enum class Mode : uint8_t { Idle = 0, Aim = 1, Shoot = 2, DriveByAim = 3, DriveByShoot = 4 };
+    enum class Action : uint8_t { Keep = 0, IssueAim, IssueShoot, IssueDriveByAim, IssueDriveByShoot, ClearToIdle };
+    static constexpr uint32_t kAimDurationMs       = 2500u;
+    static constexpr uint32_t kShootDurationMs     = 2200u;
+    static constexpr uint32_t kAimRefreshMs        = 1750u;
+    static constexpr uint32_t kShootRefreshMs      = 1550u;
+    static constexpr uint32_t kAimTurnThrottleMs   = 500u;
+    static constexpr uint32_t kShootTurnThrottleMs = 600u;
+    static constexpr uint32_t kDriveByRefreshMs    = 850u;
+    static constexpr uint32_t kShotLatchMs         = 320u;
+    static constexpr uint32_t kShootModeFullAuto   = 5u;
+    static constexpr uint32_t kDriveByFireRateShot = 100u;
+    static constexpr uint32_t kDriveByFireRateAim  = 1u; // GTAIV 0xC5FCE5 divides 100.0f/rate (never 0!)
+    static constexpr float    kAimTurnDegThresh    = 14.0f;
+    static constexpr float    kDegToRad            = 0.017453292519943295f;
+
+    static bool IsRangedFirearm(uint32_t wep) {
+        uint32_t slot = WeaponSyncPolicy::SlotForWeapon(wep);
+        return slot >= 2u && slot <= 7u;
+    }
+    static bool IsDriveByWeapon(uint32_t wep) {
+        uint32_t slot = WeaponSyncPolicy::SlotForWeapon(wep);
+        return slot == 2u || slot == 4u || wep == 26u;
+    }
+    static bool IsShotLatched(uint32_t lastShotMs, uint32_t nowMs, uint32_t latchMs = kShotLatchMs) {
+        if (lastShotMs == 0u) return false;
+        int32_t dt = TimeDiffMs(nowMs, lastShotMs);
+        return dt >= 0 && dt < static_cast<int32_t>(latchMs);
+    }
+    static Mode DesiredMode(bool inVehicle, bool aiming, bool shooting, uint32_t wep) {
+        if (inVehicle) {
+            if (!IsDriveByWeapon(wep)) return Mode::Idle;
+            return shooting ? Mode::DriveByShoot : (aiming ? Mode::DriveByAim : Mode::Idle);
+        }
+        if (!IsRangedFirearm(wep)) return Mode::Idle;
+        return shooting ? Mode::Shoot : (aiming ? Mode::Aim : Mode::Idle);
+    }
+    static bool AimDirectionShifted(float pedX, float pedY, float pedZ,
+                                    float prevX, float prevY, float prevZ,
+                                    float curX, float curY, float curZ,
+                                    float degThresh = kAimTurnDegThresh) {
+        float ax = prevX - pedX, ay = prevY - pedY, az = prevZ - pedZ;
+        float bx = curX - pedX,  by = curY - pedY,  bz = curZ - pedZ;
+        float la = std::sqrt(ax * ax + ay * ay + az * az);
+        float lb = std::sqrt(bx * bx + by * by + bz * bz);
+        if (la < 0.25f || lb < 0.25f) return true;
+        return ((ax * bx + ay * by + az * bz) / (la * lb)) < std::cos(degThresh * kDegToRad);
+    }
+    static Action Decide(Mode prevMode, Mode wantMode, bool taskFinished,
+                         uint32_t lastIssueMs, uint32_t nowMs, bool aimShifted) {
+        if (wantMode == Mode::Idle) return (prevMode != Mode::Idle) ? Action::ClearToIdle : Action::Keep;
+        const int32_t elapsed = (lastIssueMs == 0u) ? 0x7FFFFFFF : TimeDiffMs(nowMs, lastIssueMs);
+        const bool isShoot = (wantMode == Mode::Shoot || wantMode == Mode::DriveByShoot);
+        const bool isDrive = (wantMode == Mode::DriveByAim || wantMode == Mode::DriveByShoot);
+        const uint32_t refreshMs = isDrive ? kDriveByRefreshMs : (isShoot ? kShootRefreshMs : kAimRefreshMs);
+        const uint32_t turnMs    = isDrive ? kDriveByRefreshMs : (isShoot ? kShootTurnThrottleMs : kAimTurnThrottleMs);
+        if (prevMode == wantMode && !taskFinished &&
+            elapsed < static_cast<int32_t>(refreshMs) &&
+            !(aimShifted && elapsed >= static_cast<int32_t>(turnMs))) return Action::Keep;
+        switch (wantMode) {
+            case Mode::Aim:          return Action::IssueAim;
+            case Mode::Shoot:        return Action::IssueShoot;
+            case Mode::DriveByAim:   return Action::IssueDriveByAim;
+            case Mode::DriveByShoot: return Action::IssueDriveByShoot;
+            default:                 return Action::Keep;
+        }
+    }
+    static bool SanitizeAimPoint(float pedX, float pedY, float pedZ, float headingDeg,
+                                 float& aimX, float& aimY, float& aimZ) {
+        float dx = aimX - pedX, dy = aimY - pedY, dz = aimZ - pedZ;
+        if (!WireSanitizer::IsValidWorldPos(aimX, aimY, aimZ) ||
+            (std::fabs(aimX) < 0.1f && std::fabs(aimY) < 0.1f && std::fabs(aimZ) < 0.1f) ||
+            (dx * dx + dy * dy + dz * dz < 1.0f)) {
+            float rad = headingDeg * kDegToRad;
+            aimX = pedX + (-std::sin(rad)) * 25.0f;
+            aimY = pedY + ( std::cos(rad)) * 25.0f;
+            aimZ = pedZ + 0.45f;
+            return false;
+        }
+        return true;
     }
 };
 
