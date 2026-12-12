@@ -6,6 +6,28 @@ int main() {
     using Policy = gciv::policy::PedRegroupPolicy;
     using Action = Policy::RoomAction;
 
+    using Room = gciv::policy::ModelSwapRoom;
+    const Room original{8711, 0xA21B9BAEu, 892.44f, -499.80f, 19.43f};
+    auto recover = [](Room& room, bool safe, unsigned interior, unsigned key, unsigned lookup,
+                      float x = 892.47f) {
+        return room.TakeRepair(safe, interior, key, lookup, x, -499.59f, 19.42f);
+    };
+    auto room = original;
+    assert(recover(room, true, 0, 0, 8711) == original.key);
+    assert(!recover(room, true, 0, 0, 8711));
+    room = {};
+    assert(!recover(room, true, 0, 0, 0));
+    room = original;
+    assert(!recover(room, false, 0, 0, 8711));
+    room = original;
+    assert(!recover(room, true, 0, 123, 8711));
+    room = original;
+    assert(!recover(room, true, 8711, 0, 8711));
+    room = original;
+    assert(!recover(room, true, 0, 0, 9222));
+    room = original;
+    assert(!recover(room, true, 0, 0, 8711, 895.f));
+
     // The four closest replicas existed 2–5 m from the partner in the shop.
     // Only borrow the player's room for an unassigned replica in that interior.
     assert(Policy::NearMissionPed(true, false, 5.f, -0.8f));

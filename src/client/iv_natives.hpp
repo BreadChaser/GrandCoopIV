@@ -211,6 +211,14 @@ inline void GetCharModel(Ped ped, uint32_t* model) {
 inline void GetInteriorFromChar(Ped ped, uint32_t* outInterior) {
     Call<void>(0x028227F7u, ped, outInterior);
 }
+inline uint32_t GetCharRoomKey(Ped ped) {
+    uint32_t key = 0;
+    Call<void>(0x266D0801u, ped, &key);
+    return key;
+}
+inline void SetCharRoomKey(Ped ped, uint32_t key) {
+    Call<void>(0x620C26D8u, ped, key);
+}
 inline void CreateChar(int32_t pedType, uint32_t model, float x, float y, float z, Ped* outPed, bool unknownTrue = true) {
     Call<void>(0x4A673763u, pedType, model, x, y, z, outPed, unknownTrue);
 }

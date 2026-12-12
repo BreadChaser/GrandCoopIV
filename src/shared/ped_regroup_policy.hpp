@@ -4,6 +4,22 @@
 
 namespace gciv::policy {
 
+// A model swap can leave the new local character outside its original room.
+// Consume the snapshot once, before normal gameplay can cross another portal.
+struct ModelSwapRoom {
+    uint32_t interior = 0, key = 0;
+    float x = 0, y = 0, z = 0;
+
+    uint32_t TakeRepair(bool safe, uint32_t currentInterior, uint32_t currentKey,
+                        uint32_t lookup, float px, float py, float pz) {
+        const uint32_t saved = key;
+        key = 0;
+        const float dx = px - x, dy = py - y, dz = pz - z;
+        return safe && interior && lookup == interior && !currentInterior && !currentKey &&
+               dx * dx + dy * dy + dz * dz <= 0.5f * 0.5f ? saved : 0u;
+    }
+};
+
 struct PedRegroupPolicy {
     // A request owns a slot only while the candidate still reaches the model
     // loader. Seat, range and pool gates can otherwise bypass its timeout forever.

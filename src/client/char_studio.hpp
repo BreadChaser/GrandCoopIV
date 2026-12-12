@@ -4,6 +4,7 @@
 #include "net_client.hpp"
 #include "weapon_sync_helper.hpp"
 #include "../shared/protocol.hpp"
+#include "../shared/ped_regroup_policy.hpp"
 #include "../shared/remote_roster_policy.hpp"
 #include "../shared/sync_policies.hpp"
 
@@ -147,6 +148,7 @@ public:
     }
 
     void OnDisconnected() {
+        roomSwap_ = {};
         remoteProfiles_.clear();
         remoteProfileVersions_.clear();
         if (pendingModelHash_ != 0) {
@@ -416,6 +418,7 @@ public:
             }
         }
 
+        if (roomSwap_.ped) CheckReplacementRoom(nowMs, isConnected && !isHost && !cutsceneActive && !cutsceneLocked_);
         if (cutsceneLocked_) return;
         if (isConnected) {
             OnRoleChanged(isHost);
@@ -462,6 +465,14 @@ public:
             }
         }
 
+        ApplyPendingModel(nowMs, isConnected && !isHost, cutsceneActive);
+    }
+
+    bool HasPendingModelLoad() const { return pendingModelHash_ != 0; }
+    const CharProfilePayload& GetLocalProfile() const { return localProfile_; }
+
+private:
+    void ApplyPendingModel(uint32_t nowMs, bool partner, bool cutsceneActive) {
         if (pendingModelHash_ == 0) return;
 
         // Avoid swapping player model while inside a vehicle, dead, faded out, lacking
@@ -511,9 +522,18 @@ public:
             uint32_t curArmour = 0;
             iv::GetCharArmour(me, &curArmour);
 
+            policy::ModelSwapRoom room{};
+            if (partner) {
+                iv::GetInteriorFromChar(me, &room.interior);
+                if (room.interior) {
+                    room.key = iv::GetCharRoomKey(me);
+                    iv::GetCharCoordinates(me, &room.x, &room.y, &room.z);
+                }
+            }
             iv::ChangePlayerModel(iv::GetPlayerId(), pendingModelHash_);
             me = iv::GetLocalPlayerPed();
             if (iv::DoesCharExist(me)) {
+                if (room.key) roomSwap_ = {me, nowMs, room, 0};
                 if (curArmour > 0) iv::AddArmourToChar(me, curArmour);
                 RestorePedWeapons(me, wepSnap);
             }
@@ -529,10 +549,39 @@ public:
         modelRetryAfterMs_ = 0;
     }
 
-    bool HasPendingModelLoad() const { return pendingModelHash_ != 0; }
-    const CharProfilePayload& GetLocalProfile() const { return localProfile_; }
+    struct PendingRoom {
+        iv::Ped ped = 0;
+        uint32_t started = 0;
+        policy::ModelSwapRoom saved{};
+        uint32_t verifyKey = 0;
+    } roomSwap_;
 
-private:
+    void CheckReplacementRoom(uint32_t nowMs, bool partnerGameplay) {
+        auto pending = roomSwap_;
+        roomSwap_ = {};
+        const auto ped = pending.ped;
+        if (!partnerGameplay || nowMs - pending.started > 500u ||
+            iv::GetLocalPlayerPed() != ped || !iv::DoesCharExist(ped) ||
+            iv::IsCharDead(ped) || iv::IsCharInAnyCar(ped) || IVHooks::Instance().IsLoadscreenShown() ||
+            !iv::IsScreenFadedIn() || !iv::IsPlayerControlOn(iv::GetPlayerId())) return;
+        uint32_t interior = 0;
+        iv::GetInteriorFromChar(ped, &interior);
+        const uint32_t key = iv::GetCharRoomKey(ped);
+        if (pending.verifyKey) {
+            GCIV_LOG("CharStudio: replacement room expected=%08X actual=%08X interior=%u",
+                     pending.verifyKey, key, interior);
+            return;
+        }
+        float x = 0, y = 0, z = 0;
+        iv::GetCharCoordinates(ped, &x, &y, &z);
+        uint32_t lookup = 0;
+        iv::GetInteriorAtCoords(x, y, z, &lookup);
+        const auto repair = pending.saved.TakeRepair(partnerGameplay, interior, key, lookup, x, y, z);
+        if (!repair) return;
+        iv::SetCharRoomKey(ped, repair);
+        roomSwap_ = {ped, nowMs, {}, repair};
+    }
+
     void QueueLocalModelChange(uint32_t modelHash, bool applyVariations) {
         if (modelHash == 0) return;
         if (pendingModelHash_ == modelHash) {

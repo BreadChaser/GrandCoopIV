@@ -674,7 +674,7 @@ public:
         if (checkRooms) {
             lastRoomCheckMs_ = nowMs;
             iv::GetInteriorFromChar(localPed, &localInterior);
-            if (localInterior) localKey = RoomKey(localPed);
+            if (localInterior) localKey = iv::GetCharRoomKey(localPed);
         }
         for (auto it = partnerPeds_.begin(); it != partnerPeds_.end();) {
             SyncedPedEntry& e = it->second;
@@ -1113,12 +1113,6 @@ public:
 private:
     uint32_t lastRoomCheckMs_ = 0;
 
-    static uint32_t RoomKey(iv::Ped ped) {
-        uint32_t key = 0;
-        iv::Call<void>(0x266D0801u, ped, &key); // GET_KEY_FOR_CHAR_IN_ROOM
-        return key;
-    }
-
     static void CheckMissionRoom(SyncedPedEntry& e, float x, float y, float z,
                                  uint32_t interior, uint32_t key) {
         using Policy = policy::PedRegroupPolicy;
@@ -1131,10 +1125,10 @@ private:
         } else if (!e.assignedRoom) {
             return;
         }
-        const uint32_t current = RoomKey(e.handle);
+        const uint32_t current = iv::GetCharRoomKey(e.handle);
         const auto action = Policy::Room(e.assignedRoom, current, key, interior, targetInterior);
         if (action == Policy::RoomAction::Bind) {
-            iv::Call<void>(0x620C26D8u, e.handle, key); // SET_ROOM_FOR_CHAR_BY_KEY
+            iv::SetCharRoomKey(e.handle, key);
             e.assignedRoom = key;
         } else if (action == Policy::RoomAction::Clear) {
             iv::Call<void>(0x405B16CFu, e.handle); // CLEAR_ROOM_FOR_CHAR
