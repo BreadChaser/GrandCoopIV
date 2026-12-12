@@ -63,6 +63,10 @@ struct RemoteAnimPolicy {
         constexpr uint32_t incompatible = PF_DEAD | PF_RAGDOLL | PF_IN_VEHICLE | PF_CLIMBING | PF_JUMPING;
         return (flags & PF_IN_COVER) != 0 && (flags & incompatible) == 0 && !attacking && speed < 1.1f;
     }
+
+    static bool IsMeleeTarget(uint32_t flags, float distanceFromAttacker, float distanceFromLock) {
+        return (flags & PF_MELEE_TARGET) != 0 && distanceFromAttacker <= 4.0f && distanceFromLock < 1.35f;
+    }
 };
 
 } // namespace gciv::policy

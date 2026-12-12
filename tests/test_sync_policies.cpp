@@ -7,6 +7,7 @@
 #include "shared/mission_ped_outfit.hpp"
 #include "shared/mission_seat_policy.hpp"
 #include "shared/ped_combat_policy.hpp"
+#include "shared/player_damage_policy.hpp"
 #include "shared/remote_anim_policy.hpp"
 #include "shared/sync_policies.hpp"
 #include "shared/protocol.hpp"
@@ -69,6 +70,52 @@ void TestPedCombatPolicy() {
           "retaliation expires if the partner stops attacking");
     Check(!PedCombatPolicy::ShouldRetaliate(fighting, 100, 2000, false, 14.0f),
           "retaliation cannot target a downed partner");
+}
+
+void TestPlayerDamagePolicy() {
+    using namespace gciv;
+    using policy::PlayerDamagePolicy;
+    PlayerStatePayload host{}, partner{};
+    host.playerId = 1;
+    host.flags = PF_PLAYER_DAMAGE;
+    host.reserved = 5;
+    partner.playerId = 2;
+    partner.flags = PF_PLAYER_DAMAGE;
+    partner.reserved = 2;
+    for (const auto kind : {PlayerHitKind::Melee, PlayerHitKind::Bullet,
+                            PlayerHitKind::Vehicle, PlayerHitKind::Explosion}) {
+        const auto type = static_cast<uint8_t>(kind);
+        const PlayerHitPayload hitPartner{2, 2, type, 25};
+        const PlayerHitPayload hitHost{1, 5, type, 25};
+        Check(PlayerDamagePolicy::CanRelay(true, host, partner, hitPartner), "friendly fire host to partner");
+        Check(PlayerDamagePolicy::CanRelay(true, partner, host, hitHost), "friendly fire partner to host");
+        Check(!PlayerDamagePolicy::CanRelay(false, host, partner, hitPartner), "friendly fire disabled by server");
+        Check(!PlayerDamagePolicy::CanApply(hitHost, 6), "late damage cannot hit a respawned player");
+    }
+    const PlayerHitPayload hitPartner{2, 2, static_cast<uint8_t>(PlayerHitKind::Bullet), 25};
+    host.flags |= PF_DEAD;
+    Check(PlayerDamagePolicy::CanRelay(true, host, partner, hitPartner),
+          "damage still reaches the other player if the attacker dies during the hit");
+    host.flags &= ~PF_DEAD;
+    Check(!PlayerDamagePolicy::CanRelay(true, host, host, hitPartner), "hit cannot route to its sender");
+    partner.flags |= PF_IN_CUTSCENE;
+    Check(!PlayerDamagePolicy::CanRelay(true, host, partner, hitPartner), "native cutscenes cannot receive hits");
+    partner.flags = 0;
+    Check(!PlayerDamagePolicy::CanRelay(true, host, partner, hitPartner), "older peers do not receive hit packets");
+    Check(!PlayerDamagePolicy::CanApply({2, 2, 255, 25}, 2), "unknown damage type is rejected");
+    Check(!PlayerDamagePolicy::CanApply({2, 2, 1, 0}, 2), "zero damage is rejected");
+    Check(PlayerDamagePolicy::ObservedDamage(975, true) == 25, "send measured local damage");
+    Check(PlayerDamagePolicy::ObservedDamage(975, false) == 0, "ambient damage is not attributed to the player");
+    Check(PlayerDamagePolicy::ObservedDamage(1000, true) == 0, "stale attribution cannot replay a hit");
+    Check(PlayerDamagePolicy::HitKind(0) == PlayerHitKind::Melee, "unarmed hit");
+    Check(PlayerDamagePolicy::HitKind(7) == PlayerHitKind::Bullet, "pistol hit");
+    Check(PlayerDamagePolicy::HitKind(49) == PlayerHitKind::Vehicle, "vehicle ram");
+    Check(PlayerDamagePolicy::HitKind(50) == PlayerHitKind::Vehicle, "vehicle runover");
+    Check(PlayerDamagePolicy::HitKind(51) == PlayerHitKind::Explosion, "explosion hit");
+    Check(policy::RemoteAnimPolicy::IsMeleeTarget(PF_MELEE_TARGET, 1.8f, 0.3f), "play melee toward the locked target");
+    Check(!policy::RemoteAnimPolicy::IsMeleeTarget(PF_MELEE, 1.0f, 0.3f), "do not select a bystander without a lock");
+    Check(!policy::RemoteAnimPolicy::IsMeleeTarget(PF_MELEE_TARGET, 1.0f, 2.0f), "skip a bystander outside the lock");
+    Check(!policy::RemoteAnimPolicy::IsMeleeTarget(PF_MELEE_TARGET, 6.0f, 0.0f), "do not chase a stale melee target");
 }
 
 void CheckNear(float a, float b, const char* name, float eps = 1e-4f) {
@@ -1414,6 +1461,7 @@ int main() {
     gciv::tests::TestVehicleVisualPolicy(Check, CheckNear);
     TestRemoteAnimPolicy();
     TestPedCombatPolicy();
+    TestPlayerDamagePolicy();
     gciv::tests::TestMissionSeatPolicy(Check);
     gciv::tests::TestMissionCombatObjectives(Check);
     TestLocalMissionStartPolicy();

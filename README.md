@@ -241,6 +241,7 @@ Created automatically next to the server binary on first run (template in
 | `PreferLocalhostHost` | `true` | Prefer a client connecting from `127.0.0.1` when choosing the initial Mission Host. |
 | `AutoAssignFirstHost` | `true` | Assign the first player who joins as Mission Host, and promote the next player if the Host disconnects. |
 | `AllowLiveHostSwap` | `true` | Allow connected players to claim or pass the Mission Host role live from the `F7` menu. |
+| `friendly_fire` | `true` | Allow players to damage one another. Set it to `false` and restart the relay to turn it off. |
 | `DebugTelemetry` | `false` | Print verbose `[TELEM:*]` sync diagnostics to the server console (or pass `--debug-telemetry`). |
 | `ClientPayloadPath` | `client/GrandCoopIV.Client.dll` | Path to the hot-reloadable client payload DLL streamed to connecting players and watched for live updates (~2 s polling). |
 

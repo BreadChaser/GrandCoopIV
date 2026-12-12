@@ -9,14 +9,51 @@
 #include "../shared/sync_policies.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
+#include "player_damage_filter.hpp"
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <vector>
 
 namespace gciv {
 namespace ext {
+
+inline void ComputeAimTarget(iv::Ped ped, float& outX, float& outY, float& outZ) {
+    iv::Camera cam = 0;
+    iv::GetGameCam(&cam);
+    if (cam != 0) {
+        float cx = 0, cy = 0, cz = 0;
+        float rx = 0, ry = 0, rz = 0;
+        iv::GetCamPos(cam, &cx, &cy, &cz);
+        iv::GetCamRot(cam, &rx, &ry, &rz);
+        if (policy::WireSanitizer::IsValidWorldPos(cx, cy, cz) &&
+            (std::fabs(cx) > 0.1f || std::fabs(cy) > 0.1f)) {
+            constexpr float kD2R = 0.017453292519943295f;
+            const float pitch = rx * kD2R, yaw = rz * kD2R;
+            const float cp = std::cos(pitch);
+            outX = cx - std::sin(yaw) * cp * 60.0f;
+            outY = cy + std::cos(yaw) * cp * 60.0f;
+            outZ = cz + std::sin(pitch) * 60.0f;
+            return;
+        }
+    }
+    iv::GetOffsetFromCharInWorldCoords(ped, 0.0f, 40.0f, 0.5f, &outX, &outY, &outZ);
+}
+
+inline void CaptureMeleeTarget(iv::Ped localPed, PlayerStatePayload& state) {
+    const auto player = iv::GetPlayerId();
+    if (!iv::IsPlayerTargettingAnything(player)) return;
+    std::vector<iv::Ped> peds;
+    iv::GetAllPedHandles(peds);
+    for (const iv::Ped ped : peds) {
+        if (ped == localPed || !iv::IsPlayerTargettingChar(player, ped)) continue;
+        iv::GetCharCoordinates(ped, &state.aimX, &state.aimY, &state.aimZ);
+        state.flags |= PF_MELEE_TARGET;
+        return;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Small self-contained math (mirrors gciv::Math from world_sync.hpp so this
@@ -169,102 +206,66 @@ inline void BlendPedPose(const PedPose& a, const PedPose& b,
 }
 
 // ---------------------------------------------------------------------------
-// Explosion probe + relay. The local player's grenades/rockets are detected
-// near their feet and rebroadcast; remote explosions pass through the dedupe
-// guard so a relayed blast can never echo-loop.
+// Relay new native explosions at their actual origin. Replaying a remote
+// explosion bypasses capture, even when the local camera is at the blast.
 // ---------------------------------------------------------------------------
 class ExplosionSyncHelper {
 public:
     void Reset() {
         guard_.Clear();
-        lastProbeMs_ = 0;
     }
 
-    void TickLocalExplosionProbe(uint32_t nowMs, iv::Ped localPed,
-                                 uint32_t localPlayerId, NetClient& net) {
-        if (!net.IsConnected()) return;
-        if (!iv::DoesCharExist(localPed)) return;
-
-        // Probe faster while the local player is firing/explosive-heavy,
-        // otherwise on a steady 200ms cadence.
-        const uint32_t interval = iv::IsCharShooting(localPed) ? 60u : 200u;
-        if (lastProbeMs_ != 0 && nowMs - lastProbeMs_ < interval) return;
-        lastProbeMs_ = nowMs;
-
+    void TickLocalExplosions(uint32_t nowMs, iv::Ped localPed, NetClient& net) {
         float px = 0, py = 0, pz = 0;
         iv::GetCharCoordinates(localPed, &px, &py, &pz);
-
-        // Cover grenades (0), molotov (1), RPG (2), barrels/gas (3), cars (4), heli (5), petrol (6), bike (7), pipe/sticky (8)
-        static constexpr int32_t kExplosiveTypes[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8 };
-        for (int32_t type : kExplosiveTypes) {
-            if (!iv::IsExplosionInSphere(type, px, py, pz, 35.0f)) continue;
-            float ex = px, ey = py, ez = pz;
-            LocateExplosionInSphere(type, px, py, pz, 35.0f, ex, ey, ez);
-            if (guard_.IsDuplicate(ex, ey, ez, nowMs, 5.5f, 2600u)) break;
-            guard_.Record(ex, ey, ez, nowMs);
+        PlayerDamageFilter::Instance().DrainBlasts([&](const PlayerDamageFilter::Blast& blast) {
+            if (nowMs - blast.stamp > 1000u ||
+                std::hypot(std::hypot(blast.x - px, blast.y - py), blast.z - pz) > 35.0f ||
+                guard_.IsDuplicate(blast.x, blast.y, blast.z, nowMs, 5.5f, 2600u)) return;
+            guard_.Record(blast.x, blast.y, blast.z, nowMs);
 
             CoopCmdPayload cmd{};
             cmd.kind  = static_cast<uint8_t>(CoopCmdKind::ExplosionSync);
-            cmd.flag  = static_cast<uint8_t>(type);
-            cmd.netId = localPlayerId; // source player
-            cmd.x     = ex;
-            cmd.y     = ey;
-            cmd.z     = ez;
+            cmd.flag  = blast.type;
+            cmd.netId = net.GetLocalPlayerId();
+            cmd.x     = blast.x;
+            cmd.y     = blast.y;
+            cmd.z     = blast.z;
             net.SendReliable(MsgType::CoopCmd, cmd);
-            break;
-        }
+#if defined(GCIV_DEV_TELEMETRY)
+            GCIV_LOG("Explosion sync: outgoing type=%u pos=(%.1f,%.1f,%.1f)",
+                     blast.type, blast.x, blast.y, blast.z);
+#endif
+        });
     }
 
     void SuppressAt(float x, float y, float z, uint32_t nowMs) {
         guard_.Record(x, y, z, nowMs);
     }
 
-    void ApplyRemoteExplosion(uint32_t senderId, float x, float y, float z,
+    void ApplyRemoteExplosion(iv::Ped source, float x, float y, float z,
                               uint8_t explosionType, uint32_t nowMs) {
-        (void)senderId;
-        if (guard_.IsDuplicate(x, y, z, nowMs, 5.5f, 2600u)) return;
+        if (explosionType > 8 || guard_.IsDuplicate(x, y, z, nowMs, 5.5f, 2600u)) return;
         guard_.Record(x, y, z, nowMs);
+        const auto* owner = IVHooks::Instance().PedAddress(source);
+        const auto& filter = PlayerDamageFilter::Instance();
+        if (filter.ReplayExplosion(owner, x, y, z, explosionType)) {
+#if defined(GCIV_DEV_TELEMETRY)
+            GCIV_LOG("Explosion sync: relayed type=%u pos=(%.1f,%.1f,%.1f) owner=%d", explosionType, x, y, z, source);
+#endif
+            return;
+        }
+        if (filter.Available()) {
+            float px = 0, py = 0, pz = 0;
+            iv::GetCharCoordinates(iv::GetLocalPlayerPed(), &px, &py, &pz);
+            if (std::hypot(std::hypot(x - px, y - py), z - pz) < 35.0f) return;
+        }
         iv::AddExplosion(x, y, z, static_cast<int32_t>(explosionType), 1.0f,
                          true, false, 1.0f);
     }
 
 private:
-    // Octree-refine IsExplosionInSphere from 35m down to ~3m so remote blasts
-    // spawn where the grenade/rocket landed rather than at the shooter's feet.
-    static void LocateExplosionInSphere(int32_t type, float px, float py, float pz,
-                                        float radius, float& outX, float& outY, float& outZ) {
-        float cx = px, cy = py, cz = pz;
-        float r = radius;
-        for (int step = 0; step < 4; ++step) {
-            float half = r * 0.5f;
-            float subR = r * 0.62f;
-            bool found = false;
-            if (iv::IsExplosionInSphere(type, cx, cy, cz, subR)) {
-                r = subR;
-                found = true;
-            } else {
-                for (int dx = -1; dx <= 1 && !found; dx += 2) {
-                    for (int dy = -1; dy <= 1 && !found; dy += 2) {
-                        for (int dz = -1; dz <= 1 && !found; dz += 2) {
-                            float tx = cx + static_cast<float>(dx) * half;
-                            float ty = cy + static_cast<float>(dy) * half;
-                            float tz = cz + static_cast<float>(dz) * half;
-                            if (iv::IsExplosionInSphere(type, tx, ty, tz, subR)) {
-                                cx = tx; cy = ty; cz = tz;
-                                r = subR;
-                                found = true;
-                            }
-                        }
-                    }
-                }
-            }
-            if (!found) break;
-        }
-        outX = cx; outY = cy; outZ = cz;
-    }
-
     policy::ExplosionDedupeGuard guard_;
-    uint32_t lastProbeMs_ = 0;
 };
 
 // ---------------------------------------------------------------------------

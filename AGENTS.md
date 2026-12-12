@@ -19,6 +19,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `mission_blip_policy.hpp` — mission objective fallback rules.
   - `remote_anim_policy.hpp` — player pose, vehicle entry, climb, cover, and ragdoll rules.
   - `ped_combat_policy.hpp` — partner hit attribution, host damage, and NPC retaliation bounds.
+  - `player_damage_policy.hpp` — friendly-fire relay, respawn and damage-source rules.
 - `src/server/main.cpp` — standalone relay server (Linux + 32-bit Windows builds).
 - `src/client/` — game-side code, all headers are include-once-per-TU style:
   - `loader_main.cpp` — **GrandCoopIV.asi** (permanent loader): pattern-scans GTAIV.exe,
@@ -47,6 +48,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     `@SYS:WPN:` and full-loadout preservation across model swaps/cutscenes.
   - `remote_player_sync.hpp` — remote player spawning, pose interpolation,
     smooth car enter/exit, jump/climb animations, collision relax & floating nametags.
+  - `player_damage_sync.hpp` / `player_damage_filter.hpp` — measured friendly-fire hits
+    and native damage filtering for avatar and vehicle playback.
   - `world_env_helpers.hpp` — shared math helpers, mission blip diffing, smooth fade
     regroup controller, and clean-world ambient pruning.
   - `combat_coop_helper.hpp` — `CombatCoopHelper`: Host +0.8x mission enemy

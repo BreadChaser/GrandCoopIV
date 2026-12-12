@@ -202,6 +202,9 @@ inline void AddArmourToChar(Ped ped, uint32_t amount) {
 inline void DamageChar(Ped ped, uint32_t hitPoints, bool unknownFalse = false) {
     Call<void>(0x6045426Eu, ped, hitPoints, unknownFalse);
 }
+inline bool IsPlayerTargettingChar(Player player, Ped ped) {
+    return Call<bool>(0x58A6457Cu, player, ped);
+}
 inline void GetCharModel(Ped ped, uint32_t* model) {
     Call<void>(0x0A3D60CEu, ped, model);
 }

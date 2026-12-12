@@ -710,6 +710,17 @@ public:
         return IsPoolHandleValid(pVehiclePool_, handle);
     }
 
+    const uint8_t* PedAddress(int32_t handle) const { return EntityAddress(pPedPool_, handle); }
+    const uint8_t* VehicleAddress(int32_t handle) const { return EntityAddress(pVehiclePool_, handle); }
+
+    const uint8_t* EntityAddress(fwBasePool** ppPool, int32_t handle) const {
+        if (!ppPool || !*ppPool || !IsPoolHandleValid(ppPool, handle)) return nullptr;
+        const auto* pool = *ppPool;
+        if (reinterpret_cast<uintptr_t>(pool->m_aStorage) < 0x10000u ||
+            pool->m_nEntrySize < 0x200 || pool->m_nEntrySize > 0x4000) return nullptr;
+        return pool->m_aStorage + static_cast<size_t>(handle >> 8) * pool->m_nEntrySize;
+    }
+
     // Returns true ONLY for pure ambient population peds (m_nCreatedBy == 1).
     // Protects all story/mission/script-owned peds (m_nCreatedBy == 2) from Clean World pruning.
     bool IsPedAmbient(int32_t handle) const {

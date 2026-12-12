@@ -1,4 +1,5 @@
 #include "shared/protocol.hpp"
+#include "shared/player_damage_policy.hpp"
 #include "shared/cutscene_policy.hpp"
 #include "shared/scripted_camera_policy.hpp"
 #include "shared/sync_policies.hpp"
@@ -310,6 +311,7 @@ struct ServerConfig {
     bool preferLocalhostHost = true;
     bool autoAssignFirstHost = true;
     bool allowLiveHostSwap = true;
+    bool friendlyFire = true;
     bool debugTelemetry = false;
     std::string clientPayloadPath = "client/GrandCoopIV.Client.dll";
 };
@@ -329,6 +331,7 @@ void writeDefaultConfig(const std::string& path, const ServerConfig& cfg) {
         << "PreferLocalhostHost=" << (cfg.preferLocalhostHost ? "true" : "false") << "\n"
         << "AutoAssignFirstHost=" << (cfg.autoAssignFirstHost ? "true" : "false") << "\n"
         << "AllowLiveHostSwap=" << (cfg.allowLiveHostSwap ? "true" : "false") << "\n"
+        << "friendly_fire=" << (cfg.friendlyFire ? "true" : "false") << "\n"
         << "DebugTelemetry=" << (cfg.debugTelemetry ? "true" : "false") << "\n"
         << "ClientPayloadPath=" << cfg.clientPayloadPath << "\n";
 }
@@ -371,6 +374,8 @@ ServerConfig loadOrCreateConfig(const std::string& path) {
             cfg.autoAssignFirstHost = parseBool(val, cfg.autoAssignFirstHost);
         } else if (key == "allowlivehostswap") {
             cfg.allowLiveHostSwap = parseBool(val, cfg.allowLiveHostSwap);
+        } else if (key == "friendly_fire") {
+            cfg.friendlyFire = parseBool(val, cfg.friendlyFire);
         } else if (key == "debugtelemetry") {
             cfg.debugTelemetry = parseBool(val, cfg.debugTelemetry);
         } else if (key == "clientpayloadpath") {
@@ -503,6 +508,7 @@ struct ClientSession {
     uint64_t lastSeenMs = 0;
     uint32_t nextServerSeq = 1;
     gciv::policy::LatestSequence playerStateSequence;
+    gciv::PlayerStatePayload playerState{};
     gciv::policy::LatestSequence missionCameraSequence;
     gciv::policy::LatestSequence cutsceneEventSequence;
     std::vector<PendingReliable> pendingReliable;
@@ -1164,6 +1170,9 @@ private:
             case gciv::MsgType::EntityDamage:
                 handleEntityDamage(client, payload, payloadLen);
                 break;
+            case gciv::MsgType::PlayerHit:
+                if (isReliable) handlePlayerHit(client, payload, payloadLen);
+                break;
             case gciv::MsgType::CoopCmd:
                 handleCoopCmd(client, payload, payloadLen);
                 break;
@@ -1267,6 +1276,7 @@ private:
         welcome.hostPlayerId = hostPlayerId_;
         welcome.isHost = (newClient.id == hostPlayerId_) ? 1 : 0;
         welcome.maxPlayers = config_.maxPlayers;
+        if (config_.friendlyFire) welcome.reserved |= gciv::SF_PLAYER_DAMAGE;
         copyFixedString(welcome.serverName, config_.serverName);
         sendReliable(newClient, gciv::MsgType::Welcome, 0, &welcome, sizeof(welcome));
 
@@ -1368,6 +1378,7 @@ private:
         std::memcpy(&st, payload, sizeof(st));
         if (!client.playerStateSequence.Accept(seq)) return;
         st.playerId = client.id;
+        client.playerState = st;
 
         for (auto& kv : clients_) {
             if (kv.first == client.id) continue;
@@ -1479,6 +1490,17 @@ private:
             if (kv.first == client.id) continue;
             sendReliable(kv.second, gciv::MsgType::BulletShot, client.id, &shot, sizeof(shot));
         }
+    }
+
+    void handlePlayerHit(const ClientSession& client, const uint8_t* payload, size_t payloadLen) {
+        if (payloadLen != sizeof(gciv::PlayerHitPayload)) return;
+        gciv::PlayerHitPayload hit{};
+        std::memcpy(&hit, payload, sizeof(hit));
+        const auto target = clients_.find(hit.targetPlayerId);
+        if (target == clients_.end() ||
+            !gciv::policy::PlayerDamagePolicy::CanRelay(
+                config_.friendlyFire, client.playerState, target->second.playerState, hit)) return;
+        sendReliable(target->second, gciv::MsgType::PlayerHit, client.id, &hit, sizeof(hit));
     }
 
     void handleEntityDamage(ClientSession& client, const uint8_t* payload, size_t payloadLen) {
