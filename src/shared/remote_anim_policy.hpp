@@ -67,6 +67,40 @@ struct RemoteAnimPolicy {
     static bool IsMeleeTarget(uint32_t flags, float distanceFromAttacker, float distanceFromLock) {
         return (flags & PF_MELEE_TARGET) != 0 && distanceFromAttacker <= 4.0f && distanceFromLock < 1.35f;
     }
+
+    static bool ShouldPlayReload(uint32_t flags) {
+        constexpr uint32_t blocked = PF_DEAD | PF_IN_VEHICLE | PF_IN_CUTSCENE | PF_RAGDOLL;
+        return (flags & (PF_RELOADING | blocked)) == PF_RELOADING;
+    }
+
+    // WeaponInfo.xml assigns these dictionaries in GTA IV and both episodes.
+    static const char* ReloadDictionary(uint32_t weapon) {
+        switch (weapon) {
+            case 7: return "gun@handgun";
+            case 9: return "gun@deagle";
+            case 10: return "gun@shotgun";
+            case 11: return "gun@baretta";
+            case 12: return "gun@uzi";
+            case 13: return "gun@mp5k";
+            case 14:
+            case 15: return "gun@ak47";
+            case 16: return "gun@rifle";
+            case 17: return "gun@m40a1";
+            case 18: return "gun@rocket";
+            case 21: return "gun@grnde_launch";
+            case 22: return "gun@test_gun";
+            case 26: return "gun@sawnoff";
+            case 27: return "gun@cz75";
+            case 29: return "gun@44A";
+            case 30:
+            case 31: return "gun@aa12";
+            case 32: return "gun@p90";
+            case 33: return "gun@GOLD_UZI";
+            case 34: return "gun@m249";
+            case 35: return "gun@DSR1";
+            default: return nullptr;
+        }
+    }
 };
 
 } // namespace gciv::policy

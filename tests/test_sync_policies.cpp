@@ -126,6 +126,13 @@ void TestPlayerDamagePolicy() {
     Check(!policy::RemoteAnimPolicy::IsMeleeTarget(PF_MELEE, 1.0f, 0.3f), "do not select a bystander without a lock");
     Check(!policy::RemoteAnimPolicy::IsMeleeTarget(PF_MELEE_TARGET, 1.0f, 2.0f), "skip a bystander outside the lock");
     Check(!policy::RemoteAnimPolicy::IsMeleeTarget(PF_MELEE_TARGET, 6.0f, 0.0f), "do not chase a stale melee target");
+    using Anim = policy::RemoteAnimPolicy;
+    Check(Anim::ShouldPlayReload(PF_RELOADING | PF_AIMING), "a reload supersedes the aim pose");
+    Check(!Anim::ShouldPlayReload(PF_RELOADING | PF_RAGDOLL), "do not interrupt a knockdown with a reload");
+    Check(!Anim::ShouldPlayReload(PF_RELOADING | PF_IN_VEHICLE), "do not play an on-foot reload in a car");
+    Check(std::strcmp(Anim::ReloadDictionary(7), "gun@handgun") == 0, "pistol uses the native reload dictionary");
+    Check(std::strcmp(Anim::ReloadDictionary(15), "gun@ak47") == 0, "M4 uses the native shared rifle reload");
+    Check(Anim::ReloadDictionary(4) == nullptr, "grenades cannot reload");
 }
 
 void CheckNear(float a, float b, const char* name, float eps = 1e-4f) {

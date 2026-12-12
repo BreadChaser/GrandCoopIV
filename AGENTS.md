@@ -48,6 +48,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     `@SYS:WPN:` and full-loadout preservation across model swaps/cutscenes.
   - `remote_player_sync.hpp` — remote player spawning, pose interpolation,
     smooth car enter/exit, jump/climb animations, collision relax & floating nametags.
+  - `weapon_anim_sync.hpp` — outgoing reload detection and incoming weapon animation playback.
   - `player_damage_sync.hpp` / `player_damage_filter.hpp` — measured friendly-fire hits
     and native damage filtering for avatar and vehicle playback.
   - `world_env_helpers.hpp` — shared math helpers, mission blip diffing, smooth fade
