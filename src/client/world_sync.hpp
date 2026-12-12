@@ -18,6 +18,7 @@
 #include "world_telemetry.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
+#include "../shared/vehicle_seat_policy.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -704,27 +705,6 @@ public:
         return vehicleSync_.GetNetIdForLocalVehicle(veh, isHost);
     }
 
-    bool IsSeatReservedBySyncedPed(uint32_t vehNetId, uint32_t seatIdx, uint32_t nowMs = 0u) const {
-        if (vehNetId == 0) return false;
-        if (nowMs == 0u) nowMs = GetTickCount();
-        for (const auto& kv : pedSync_.PartnerPeds()) {
-            const SyncedPedEntry& pe = kv.second;
-            const bool localInVeh = (pe.handle != 0 && iv::DoesCharExist(pe.handle) &&
-                                     !iv::IsCharDead(pe.handle) && iv::IsCharInAnyCar(pe.handle));
-            if (policy::PassengerEntryPolicy::IsSyncedPedReservingSeat(
-                    (pe.data.flags & NPF_IN_VEHICLE) != 0,
-                    (pe.data.flags & NPF_DEAD) != 0,
-                    pe.data.vehNetId, pe.data.seatIndex,
-                    vehNetId, seatIdx,
-                    pe.lastRecvMs, nowMs,
-                    (pe.data.flags & NPF_MISSION_PED) != 0,
-                    localInVeh)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     uint16_t MissionSeatClaims(iv::Vehicle vehicle, uint32_t netId, uint32_t nowMs) const {
         if (localIsHost_) return MissionVehicleSeats::Instance().Claims(vehicle, nowMs);
 
@@ -735,18 +715,17 @@ public:
             nowMs - host->lastStateMs <= policy::DriverSeatArbitrationPolicy::kHostStateFreshMs) {
             claims |= policy::MissionSeatPolicy::SeatBit(host->state.seatIndex);
         }
-        for (uint32_t s = 0; s < 8; ++s) {
-            if (IsSeatReservedBySyncedPed(netId, s, nowMs)) claims |= 1u << s;
-        }
         for (const auto& entry : pedSync_.PartnerPeds()) {
             const auto& ped = entry.second;
-            constexpr uint16_t required = NPF_MISSION_PED | NPF_IN_VEHICLE;
-            if (ped.data.vehNetId == netId && ped.data.seatIndex == -1 &&
-                (ped.data.flags & (required | NPF_DEAD)) == required &&
-                nowMs - ped.lastRecvMs <= policy::PassengerEntryPolicy::kSyncedPedReserveFreshMs) {
-                claims |= policy::MissionSeatPolicy::kDriverBit;
-                break;
-            }
+            claims |= policy::VehicleSeatPolicy::SyncedPedClaim(
+                ped.data, netId, ped.lastRecvMs, nowMs, [&](int seat) {
+                    if (!ped.handle || !iv::DoesCharExist(ped.handle) || iv::IsCharDead(ped.handle))
+                        return false;
+                    uint32_t count = 0;
+                    iv::GetMaximumNumberOfPassengers(vehicle, &count);
+                    return static_cast<uint32_t>(seat) < count &&
+                           MissionVehicleSeats::Occupant(vehicle, seat) == ped.handle;
+                });
         }
         return claims;
     }
