@@ -643,7 +643,8 @@ public:
                 }
             }
         }
-        playerDamage_.PublishActors(localPed, players_, canPlay);
+        playerDamage_.PublishActors(localPed, players_, canPlay, nowMs,
+            [this, isHost](uint32_t netId) { return LookupVehicle(netId, isHost); });
     }
 
 private:

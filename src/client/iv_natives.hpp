@@ -461,9 +461,6 @@ inline void AddExplosion(float x, float y, float z, int32_t explosionType, float
                          bool makeSound = true, bool noFx = false, float camShake = 1.0f) {
     Call<void>(0x32DA5E3Au, x, y, z, explosionType, sizeScale, makeSound, noFx, camShake);
 }
-inline bool IsExplosionInSphere(int32_t explosionType, float x, float y, float z, float radius) {
-    return Call<bool>(0x47A77D2Eu, explosionType, x, y, z, radius);
-}
 inline uint32_t GetNumberOfFiresInRange(float x, float y, float z, float radius) {
     return Call<uint32_t>(0x283821D2u, x, y, z, radius);
 }
