@@ -311,6 +311,11 @@ public:
 
         const iv::Player pid = iv::GetPlayerId();
 
+#ifdef GCIV_DEV_TELEMETRY
+        if (partnerCutsceneStage_ >= 1 && partnerCutsceneStage_ <= 3)
+            partnerScene_.timing.Tick(GetTickCount());
+#endif
+
         // Live fallback from Host's 20Hz PlayerState: if CutsceneEvent(STOP) was ever lost or
         // arrived out of order, detect that Host is no longer in a cutscene after 2.5s so Partner
         // can NEVER get stuck forever on a black standby screen!
@@ -362,7 +367,22 @@ private:
         bool requested = false;
         bool pending = false;
         bool usesExtraRoom = false;
+#ifdef GCIV_DEV_TELEMETRY
+        policy::CutsceneLoadTiming timing;
+#endif
     };
+
+    void TraceStartup(const char* event) const {
+#ifdef GCIV_DEV_TELEMETRY
+        const auto& timing = partnerScene_.timing;
+        GCIV_LOG("CutsceneLoad name=%s event=%s ms=%u ticks=%u maxGapMs=%u confirmed=%d",
+                 partnerCutsceneName_.c_str(), event, static_cast<unsigned>(GetTickCount()),
+                 static_cast<unsigned>(timing.ticks), static_cast<unsigned>(timing.maxGap),
+                 partnerStartConfirmed_ ? 1 : 0);
+#else
+        (void)event;
+#endif
+    }
 
     void PrepareStoryProtagonist(uint32_t nowMs, iv::Player pid, iv::Ped localPed, CharStudio& studio) {
         const uint32_t storyModel = iv::Models::StoryProtagonistForEpisode(
@@ -462,7 +482,9 @@ private:
         // before InitCutscene so GTA IV's cutscene actor clones Host's exact clothing.
         studio.ApplyHostWardrobeToLocalPed();
         iv::MakePlayerSafeForCutscene(pid);
+        TraceStartup("init-begin");
         iv::InitCutscene(partnerCutsceneName_.c_str());
+        TraceStartup("init-end");
         partnerCutsceneStartMs_ = nowMs;
         partnerCutsceneStage_ = 3;
         GCIV_LOG("WorldSync: InitCutscene('%s') called on Partner (%s %.1f,%.1f,%.1f)",
@@ -473,13 +495,18 @@ private:
     void StartLoadedCutscene(uint32_t nowMs, NetClient& net) {
         const bool loaded = iv::HasCutsceneLoaded();
         const bool superseded = partnerCutsceneHostEnded_ || HasQueuedCutscene();
+#ifdef GCIV_DEV_TELEMETRY
+        if (partnerScene_.timing.FirstLoaded(loaded)) TraceStartup("first-loaded");
+#endif
         if (loaded && !superseded && !partnerStartConfirmed_) return;
         if (loaded && !superseded) {
             // Start cutscene cleanly with ZERO blocking LoadScene/LoadAllObjectsNow after StartCutscene()
             // so video and audio stay 100% in sync from frame 0!
             partnerCutscenePlaybackStarted_ = true;
             partnerCutsceneStage_ = 4;
+            TraceStartup("start-begin");
             iv::StartCutscene();
+            TraceStartup("start-end");
             iv::DoScreenFadeIn(350);
             partnerCutsceneStartMs_ = nowMs;
             partnerLastCutCamCheckMs_ = nowMs;
@@ -685,7 +712,9 @@ private:
         if (intr != 0) {
             iv::ActivateInterior(intr, true);
         }
+        TraceStartup("scene-request-begin");
         iv::StartLoadScene(x, y, z);
+        TraceStartup("scene-request-end");
         scene.pending = true;
     }
 
@@ -709,8 +738,12 @@ private:
         if (progress == Progress::Wait) return false;
         scene.pending = false;
         if (progress == Progress::LoadSynchronously && needScene) {
+            TraceStartup("fallback-begin");
             iv::LoadScene(scene.x, scene.y, scene.z);
             iv::LoadAllObjectsNow();
+            TraceStartup("fallback-end");
+        } else if (needScene) {
+            TraceStartup("scene-ready");
         }
         return true;
     }

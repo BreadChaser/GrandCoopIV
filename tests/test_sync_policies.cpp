@@ -826,6 +826,16 @@ void TestLocalMissionStartPolicy() {
 }
 
 void TestCutsceneStagePolicy() {
+    gciv::policy::CutsceneLoadTiming timing{};
+    timing.Tick(0xfffffff0u);
+    timing.Tick(0x10u);
+    timing.Tick(0x18u);
+    Check(timing.ticks == 3 && timing.maxGap == 32u, "startup gap survives clock wrap");
+    Check(!timing.FirstLoaded(false) && timing.FirstLoaded(true) && !timing.FirstLoaded(true),
+          "log readiness once even while waiting for host confirmation");
+    timing = {};
+    timing.Tick(9000u);
+    Check(timing.maxGap == 0 && timing.FirstLoaded(true), "queued scene starts fresh timing");
     using gciv::policy::CutsceneStagePolicy;
     Check(!CutsceneStagePolicy::IsNativePlayback(false, false),
           "native cutscene loading leaves gameplay available");

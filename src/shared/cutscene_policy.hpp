@@ -6,6 +6,26 @@
 
 namespace gciv::policy {
 
+// Partner startup diagnostics. Reset for each new scene, including queued ones.
+struct CutsceneLoadTiming {
+    uint32_t lastTick = 0;
+    uint32_t maxGap = 0;
+    uint32_t ticks = 0;
+    bool loaded = false;
+
+    void Tick(uint32_t now) {
+        if (ticks && now - lastTick > maxGap) maxGap = now - lastTick;
+        lastTick = now;
+        ++ticks;
+    }
+
+    bool FirstLoaded(bool ready) {
+        if (!ready || loaded) return false;
+        loaded = true;
+        return true;
+    }
+};
+
 // ---------------------------------------------------------------------------
 // CutsceneStagePolicy: pure rules for the crash-free 8-stage partner cutscene
 // state machine (abort preload, choose the post-teardown stage, and the
