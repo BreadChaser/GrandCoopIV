@@ -19,6 +19,7 @@
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
 #include "../shared/vehicle_seat_policy.hpp"
+#include "../shared/wanted_policy.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -318,6 +319,7 @@ public:
         explosionHelper_.Reset();
         radioHelper_.Reset();
         wantedGuard_.Clear();
+        wantedPolicy_ = {};
         combatHelper_.Reset();
         weaponSync_.Reset();
         hostPlayerId_ = 0;
@@ -379,6 +381,7 @@ public:
         const bool wasHost = localIsHost_;
         if (newHostId != hostPlayerId_) {
             cutscene_.OnHostChanged(seq);
+            wantedPolicy_ = {};
             MissionVehicleSeats::Instance().Clear();
             MissionCombatObjectives::Instance().Reset();
         }
@@ -451,11 +454,21 @@ public:
         rp.poses.Push(pose, nowMs);
     }
 
-    void OnWorldState(const WorldStatePayload& ws, bool isHost, uint32_t nowMs) {
-        if (isHost) return;
+    void OnWantedRise(const CoopCmdPayload& cmd, uint32_t nowMs) {
+        if (cutscene_.AnyActive() || wantedGuard_.IsInSuppressWindow(nowMs)) return;
+        const auto pid = iv::GetPlayerId();
+        uint32_t current = 0;
+        iv::StoreWantedLevel(pid, &current);
+        if (!policy::WantedPolicy::AcceptRise(nowMs, cmd.netId, current, cmd.reserved, cmd.flag)) return;
+        iv::AlterWantedLevelNoDrop(pid, cmd.flag);
+        iv::ApplyWantedLevelChangeNow(pid);
+    }
+
+    void OnWorldState(const WorldStatePayload& ws, NetClient& net, uint32_t nowMs) {
+        if (net.IsHost()) return;
         lastWorldState_ = ws;
         hasWorldState_  = true;
-        if (cutscene_.IsCutsceneActive()) return;
+        if (cutscene_.AnyActive()) { wantedPolicy_ = {}; return; }
 
         // Apply weather immediately
         iv::ForceWeatherNow(ws.weather);
@@ -471,15 +484,23 @@ public:
         iv::Player pid = iv::GetPlayerId();
         uint32_t curWanted = 0;
         iv::StoreWantedLevel(pid, &curWanted);
-        if (wantedGuard_.ShouldApplyHostWanted(ws.wantedLevel,
-                                               static_cast<uint8_t>(curWanted),
-                                               false, nowMs)) {
-            if (ws.wantedLevel == 0) {
-                iv::ClearWantedLevel(pid);
-            } else {
-                iv::AlterWantedLevelNoDrop(pid, ws.wantedLevel);
-                iv::ApplyWantedLevelChangeNow(pid);
-            }
+        using Action = policy::WantedPolicy::Action;
+        const auto action = wantedPolicy_.Observe(ws.timestampMs, ws.wantedLevel, curWanted,
+                                                  wantedGuard_.IsInSuppressWindow(nowMs));
+        if (action == Action::RequestRise && net.GetHostPlayerId() != 0) {
+            CoopCmdPayload cmd{};
+            cmd.kind = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
+            cmd.targetPlayerId = net.GetHostPlayerId();
+            cmd.netId = ws.timestampMs; // Echo the host clock, never compare client clocks.
+            cmd.reserved = ws.wantedLevel;
+            cmd.flag = static_cast<uint8_t>(curWanted);
+            std::memcpy(cmd.text, "@SYS:WANT", sizeof("@SYS:WANT"));
+            net.SendReliable(MsgType::CoopCmd, cmd);
+        } else if (action == Action::Clear) {
+            iv::ClearWantedLevel(pid);
+        } else if (action == Action::Match) {
+            iv::AlterWantedLevel(pid, ws.wantedLevel);
+            iv::ApplyWantedLevelChangeNow(pid);
         }
 
         // Sync mission blips cleanly
@@ -1415,6 +1436,7 @@ private:
     ext::ExplosionSyncHelper explosionHelper_;
     ext::RadioSyncHelper     radioHelper_;
     policy::WantedSyncGuard  wantedGuard_;
+    policy::WantedPolicy wantedPolicy_;
     CombatCoopHelper         combatHelper_;
     WeaponSyncHelper         weaponSync_;
     ReloadRideHandoff        reloadRide_{};

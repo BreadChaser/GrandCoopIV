@@ -347,7 +347,7 @@ private:
                 if (len < sizeof(WorldStatePayload)) break;
                 WorldStatePayload ws{};
                 std::memcpy(&ws, data, sizeof(ws));
-                world_.OnWorldState(ws, isHost, nowMs);
+                if (hdr.senderId == net_.GetHostPlayerId()) world_.OnWorldState(ws, net_, nowMs);
                 break;
             }
             case MsgType::VehicleBatch: {
@@ -397,6 +397,13 @@ private:
                 if (len < sizeof(CoopCmdPayload)) break;
                 CoopCmdPayload cmd{};
                 std::memcpy(&cmd, data, sizeof(cmd));
+                if (cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
+                    std::memcmp(cmd.text, "@SYS:WANT", sizeof("@SYS:WANT")) == 0) {
+                    if (isHost && hdr.senderId && hdr.senderId != localId && cmd.targetPlayerId == localId &&
+                        policy::TimeDiffMs(hdr.seq, net_.GetHostSinceSequence()) > 0)
+                        world_.OnWantedRise(cmd, nowMs);
+                    break;
+                }
                 if (cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
                     std::strncmp(cmd.text, "@SYS:CNV2:", 10) == 0) {
                     ScriptEnvSync::Instance().OnConversationFragment(cmd, hdr.senderId, hdr.seq, net_, nowMs);
