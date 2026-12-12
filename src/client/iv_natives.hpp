@@ -374,6 +374,17 @@ inline void TaskAimGunAtCoord(Ped ped, float x, float y, float z, uint32_t durat
 inline void TaskCombat(Ped ped, Ped target) {
     Call<void>(0x1F157FD3u, ped, target);
 }
+inline bool IsCharPlayingAnim(Ped ped, const char* dictionary, const char* animation) {
+    return Call<bool>(0x673E4CD2u, ped, dictionary, animation);
+}
+inline bool HaveAnimsLoaded(const char* dictionary) {
+    return Call<bool>(0x1D3F681Du, dictionary);
+}
+inline void RequestAnims(const char* dictionary) { Call<void>(0x65F874DEu, dictionary); }
+inline void RemoveAnims(const char* dictionary) { Call<void>(0x55E00E7Eu, dictionary); }
+inline void TaskPlayUpperBodyAnim(Ped ped, const char* animation, const char* dictionary, int32_t duration) {
+    Call<void>(0x34574B2Au, ped, animation, dictionary, 8.0f, 0, 0, 0, 0, duration);
+}
 inline bool IsPedClimbing(Ped ped) {
     return Call<bool>(0x66F5118Fu, ped);
 }
@@ -460,9 +471,6 @@ inline void FireSingleBullet(float x1, float y1, float z1, float x2, float y2, f
 inline void AddExplosion(float x, float y, float z, int32_t explosionType, float sizeScale,
                          bool makeSound = true, bool noFx = false, float camShake = 1.0f) {
     Call<void>(0x32DA5E3Au, x, y, z, explosionType, sizeScale, makeSound, noFx, camShake);
-}
-inline bool IsExplosionInSphere(int32_t explosionType, float x, float y, float z, float radius) {
-    return Call<bool>(0x47A77D2Eu, explosionType, x, y, z, radius);
 }
 inline uint32_t GetNumberOfFiresInRange(float x, float y, float z, float radius) {
     return Call<uint32_t>(0x283821D2u, x, y, z, radius);

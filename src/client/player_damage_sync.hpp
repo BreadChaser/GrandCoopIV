@@ -64,8 +64,8 @@ public:
     template<typename Remote>
     void Capture(Remote& remote, iv::Ped localPed, bool canPlay, uint32_t nowMs, NetClient& net) const {
         using Policy = policy::PlayerDamagePolicy;
-        const bool justDied = lastAliveMs_ != 0 && nowMs - lastAliveMs_ < 150u;
-        const bool canDamage = enabled_ && canPlay && (wasAlive_ || justDied) && Policy::CanFight(remote.state) &&
+        const bool recentlyAlive = lastAliveMs_ != 0 && nowMs - lastAliveMs_ < 150u;
+        const bool canDamage = enabled_ && canPlay && recentlyAlive && Policy::CanFight(remote.state) &&
                                nowMs - remote.lastStateMs < 1200;
         if (canDamage != remote.acceptsPlayerDamage) {
             remote.acceptsPlayerDamage = canDamage;
@@ -105,16 +105,23 @@ public:
         iv::ClearCharLastDamageEntity(remote.ped);
     }
 
-    template<typename Players>
-    void PublishActors(iv::Ped localPed, const Players& players, bool canPlay) const {
+    template<typename Players, typename Lookup>
+    void PublishActors(iv::Ped localPed, const Players& players, bool canPlay, uint32_t nowMs,
+                       Lookup lookupVehicle) const {
         std::array<PlayerDamageFilter::Actor, 32> others{};
         size_t index = 0;
         auto& hooks = IVHooks::Instance();
         for (const auto& entry : players) {
             const auto& remote = entry.second;
             const auto* ped = hooks.PedAddress(remote.ped);
-            if (!ped) continue;
-            others[index++] = {ped, DriverVehicle(remote.ped), remote.acceptsPlayerDamage && canPlay};
+            const auto* car = ped ? DriverVehicle(remote.ped) : nullptr;
+            if (!car && policy::PlayerDamagePolicy::HasRemoteDriver(remote.state, nowMs - remote.lastStateMs)) {
+                // A synced vehicle can already be moving while the peer's
+                // avatar streams or is still finishing its entry animation.
+                car = hooks.VehicleAddress(lookupVehicle(remote.state.vehNetId));
+            }
+            if (!ped && !car) continue;
+            others[index++] = {ped, car, remote.acceptsPlayerDamage && canPlay};
             if (index == others.size()) break;
         }
         PlayerDamageFilter::Instance().SetActors(

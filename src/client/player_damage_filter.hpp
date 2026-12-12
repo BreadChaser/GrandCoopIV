@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../shared/player_damage_policy.hpp"
 #include "iv_natives.hpp"
 #include "script_native_hook.hpp"
 
@@ -61,6 +62,7 @@ public:
     };
 
     void SetActors(Actor local, const std::array<Actor, 32>& others) {
+        if (local.ped != local_.ped) lastReplicaImpactMs_ = 0;
         local_ = local;
         others_ = others;
     }
@@ -138,12 +140,23 @@ private:
 
     static bool __fastcall Detour(const void* victim, void*, const void* source,
                                   uint32_t weapon, bool testProofs) {
-        const auto& self = Instance();
+        using Policy = policy::PlayerDamagePolicy;
+        auto& self = Instance();
         if (self.local_.ped) {
+            // Vehicle and blast playback can still throw a ped into the ground
+            // after the corresponding incoming damage has been filtered.
+            if (victim == self.local_.ped && weapon == 54 &&
+                Policy::IsSecondaryFall(weapon, self.lastReplicaImpactMs_, GetTickCount())) return false;
             for (const Actor& other : self.others_) {
-                if (!other.ped) break;
+                if (!other.ped && !other.car) break;
                 if (victim == self.local_.ped && source &&
-                    (source == other.ped || (source == other.car && source != self.local_.car))) return false;
+                    (source == other.ped || (source == other.car && source != self.local_.car))) {
+                    const auto kind = Policy::HitKind(weapon);
+                    if (kind == PlayerHitKind::Vehicle || kind == PlayerHitKind::Explosion) {
+                        self.lastReplicaImpactMs_ = GetTickCount();
+                    }
+                    return false;
+                }
                 if (victim == other.ped && (!other.acceptsDamage || (source &&
                     source != self.local_.ped && source != self.local_.car))) return false;
             }
@@ -160,7 +173,7 @@ private:
         if (!created || !position || type < 0 || type > 8 || !self.local_.ped ||
             self.blastCount_ == self.blasts_.size()) return created;
         for (const auto& other : self.others_) {
-            if (!other.ped) break;
+            if (!other.ped && !other.car) break;
             if (owner && (owner == other.ped || (owner == other.car && owner != self.local_.car))) return created;
         }
         self.blasts_[self.blastCount_++] = {position[0], position[1], position[2], GetTickCount(),
@@ -173,6 +186,7 @@ private:
     CanDamage original_ = nullptr;
     AddExplosion originalBlast_ = nullptr;
     Actor local_{};
+    uint32_t lastReplicaImpactMs_ = 0;
     std::array<Actor, 32> others_{};
     std::array<Blast, 16> blasts_{};
     size_t blastCount_ = 0;

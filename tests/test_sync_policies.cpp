@@ -123,10 +123,27 @@ void TestPlayerDamagePolicy() {
     Check(PlayerDamagePolicy::HitKind(49) == PlayerHitKind::Vehicle, "vehicle ram");
     Check(PlayerDamagePolicy::HitKind(50) == PlayerHitKind::Vehicle, "vehicle runover");
     Check(PlayerDamagePolicy::HitKind(51) == PlayerHitKind::Explosion, "explosion hit");
+    host.flags |= PF_IN_VEHICLE;
+    host.vehNetId = 33;
+    host.seatIndex = -1;
+    Check(PlayerDamagePolicy::HasRemoteDriver(host, 400), "remote car is tracked before its driver avatar boards");
+    Check(!PlayerDamagePolicy::HasRemoteDriver(host, 1200), "stale driver state does not block local car damage");
+    host.seatIndex = 0;
+    Check(!PlayerDamagePolicy::HasRemoteDriver(host, 400), "a passenger does not own the impact");
+    Check(PlayerDamagePolicy::IsSecondaryFall(54, 1200, 1900), "do not replay fall damage after a filtered impact");
+    Check(!PlayerDamagePolicy::IsSecondaryFall(54, 1200, 4000), "ordinary falls still deal damage");
+    Check(!PlayerDamagePolicy::IsSecondaryFall(50, 1200, 1900), "ordinary traffic can still deal damage");
     Check(policy::RemoteAnimPolicy::IsMeleeTarget(PF_MELEE_TARGET, 1.8f, 0.3f), "play melee toward the locked target");
     Check(!policy::RemoteAnimPolicy::IsMeleeTarget(PF_MELEE, 1.0f, 0.3f), "do not select a bystander without a lock");
     Check(!policy::RemoteAnimPolicy::IsMeleeTarget(PF_MELEE_TARGET, 1.0f, 2.0f), "skip a bystander outside the lock");
     Check(!policy::RemoteAnimPolicy::IsMeleeTarget(PF_MELEE_TARGET, 6.0f, 0.0f), "do not chase a stale melee target");
+    using Anim = policy::RemoteAnimPolicy;
+    Check(Anim::ShouldPlayReload(PF_RELOADING | PF_AIMING), "a reload supersedes the aim pose");
+    Check(!Anim::ShouldPlayReload(PF_RELOADING | PF_RAGDOLL), "do not interrupt a knockdown with a reload");
+    Check(!Anim::ShouldPlayReload(PF_RELOADING | PF_IN_VEHICLE), "do not play an on-foot reload in a car");
+    Check(std::strcmp(Anim::ReloadDictionary(7), "gun@handgun") == 0, "pistol uses the native reload dictionary");
+    Check(std::strcmp(Anim::ReloadDictionary(15), "gun@ak47") == 0, "M4 uses the native shared rifle reload");
+    Check(Anim::ReloadDictionary(4) == nullptr, "grenades cannot reload");
 }
 
 void CheckNear(float a, float b, const char* name, float eps = 1e-4f) {

@@ -15,6 +15,7 @@
 #include "mission_vehicle_seats.hpp"
 #include "net_client.hpp"
 #include "player_damage_sync.hpp"
+#include "weapon_anim_sync.hpp"
 #include "world_env_helpers.hpp"
 #include "world_sync_ext.hpp"
 
@@ -83,6 +84,7 @@ struct RemotePlayer {
     uint32_t           lastBulletShotMs    = 0;
     uint32_t           playerHitReactionEnd = 0;
     bool               acceptsPlayerDamage = false;
+    ReloadPlayback     reload;
     policy::AimShootAnimPolicy::Mode lastAimMode = policy::AimShootAnimPolicy::Mode::Idle;
     float              lastAimX            = 0.0f;
     float              lastAimY            = 0.0f;
@@ -143,6 +145,7 @@ public:
     }
 
     void DestroyVisuals(RemotePlayer& rp) {
+        rp.reload.Reset();
         if (rp.streamingModel != 0) {
             iv::MarkModelAsNoLongerNeeded(rp.streamingModel);
             rp.streamingModel = 0;
@@ -583,6 +586,8 @@ public:
                 iv::SetCharAmmo(rp.ped, desiredRemWep, 9999u);
             }
 
+            const bool reloading = rp.reload.Tick(rp.ped, rp.state);
+            if (reloading) rp.lastAimMode = policy::AimShootAnimPolicy::Mode::Idle;
             if (!UpdateVehicle(rp, isHost, nowMs, desiredRemWep, wantRemAim, wantRemShoot)) {
                 bool smoothCarExit = false;
                 if (iv::IsCharInAnyCar(rp.ped)) {
@@ -607,7 +612,8 @@ public:
                 }
 
                 if (!smoothCarExit) {
-                    UpdateOnFoot(rp, nowMs, dt, desiredRemWep, wantRemAim, wantRemShoot);
+                    UpdateOnFoot(rp, nowMs, dt, desiredRemWep,
+                                 wantRemAim && !reloading, wantRemShoot && !reloading);
                 }
             }
 
@@ -643,7 +649,8 @@ public:
                 }
             }
         }
-        playerDamage_.PublishActors(localPed, players_, canPlay);
+        playerDamage_.PublishActors(localPed, players_, canPlay, nowMs,
+            [this, isHost](uint32_t netId) { return LookupVehicle(netId, isHost); });
     }
 
 private:

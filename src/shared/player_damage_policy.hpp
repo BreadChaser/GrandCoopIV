@@ -35,6 +35,11 @@ struct PlayerDamagePolicy {
         return localSource && health < kReplicaHealth ? std::min(kReplicaHealth - health, kMaxDamage) : 0;
     }
 
+    static bool HasRemoteDriver(const PlayerStatePayload& state, uint32_t ageMs) {
+        return (state.flags & (PF_IN_VEHICLE | PF_DEAD)) == PF_IN_VEHICLE &&
+               state.seatIndex == -1 && state.vehNetId != 0 && ageMs < 1200;
+    }
+
     static PlayerHitKind HitKind(uint32_t weapon) {
         // GTA IV eWeaponType. Explosion, fire, grenade, molotov and rocket
         // all arrive as separate weapon IDs depending on the source.
@@ -42,6 +47,12 @@ struct PlayerDamagePolicy {
         if (weapon == 51 || (weapon >= 4 && weapon <= 6) || (weapon >= 18 && weapon <= 19) ||
             weapon == 25 || weapon == 28 || weapon == 36 || weapon == 38) return PlayerHitKind::Explosion;
         return weapon <= 3 || weapon == 24 || weapon == 56 ? PlayerHitKind::Melee : PlayerHitKind::Bullet;
+    }
+
+    static bool IsSecondaryFall(uint32_t weapon, uint32_t lastReplicaImpactMs, uint32_t nowMs) {
+        constexpr uint32_t kFallDamageWeapon = 54;
+        return weapon == kFallDamageWeapon && lastReplicaImpactMs != 0 &&
+               nowMs - lastReplicaImpactMs < 1500;
     }
 
     static uint32_t ReactionMs(PlayerHitKind kind) {

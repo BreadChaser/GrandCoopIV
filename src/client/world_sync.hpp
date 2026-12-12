@@ -1122,6 +1122,7 @@ private:
             if (iv::IsPedInCover(localPed)) flags |= PF_IN_COVER;
             if (iv::IsPedClimbing(localPed)) flags |= PF_CLIMBING;
             if (iv::IsPedRagdoll(localPed)) flags |= PF_RAGDOLL;
+            if (ReloadPlayback::Capture(localPed, ps.weaponHash)) flags |= PF_RELOADING;
         }
         ps.flags = flags;
         if (flags & PF_MELEE) ext::CaptureMeleeTarget(localPed, ps);

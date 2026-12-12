@@ -219,7 +219,7 @@ public:
         float px = 0, py = 0, pz = 0;
         iv::GetCharCoordinates(localPed, &px, &py, &pz);
         PlayerDamageFilter::Instance().DrainBlasts([&](const PlayerDamageFilter::Blast& blast) {
-            if (nowMs - blast.stamp > 1000u ||
+            if (nowMs - blast.stamp > 1000u || !policy::WireSanitizer::IsValidWorldPos(blast.x, blast.y, blast.z) ||
                 std::hypot(std::hypot(blast.x - px, blast.y - py), blast.z - pz) > 35.0f ||
                 guard_.IsDuplicate(blast.x, blast.y, blast.z, nowMs, 5.5f, 2600u)) return;
             guard_.Record(blast.x, blast.y, blast.z, nowMs);

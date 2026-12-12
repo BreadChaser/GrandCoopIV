@@ -81,6 +81,7 @@ enum PlayerFlags : uint32_t {
     PF_EXPLICIT_ANIM = 1u << 13,
     PF_PLAYER_DAMAGE = 1u << 14, // reserved field carries the current life number
     PF_MELEE_TARGET  = 1u << 15, // aim vector contains the locked melee target
+    PF_RELOADING     = 1u << 16,
 };
 
 enum VehicleFlags : uint16_t {
