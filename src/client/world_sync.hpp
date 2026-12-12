@@ -455,7 +455,7 @@ public:
     }
 
     void OnWantedRise(const CoopCmdPayload& cmd, uint32_t nowMs) {
-        if (cutscene_.AnyActive() || wantedGuard_.IsInSuppressWindow(nowMs)) return;
+        if (cutscene_.IsCutsceneActive() || wantedGuard_.IsInSuppressWindow(nowMs)) return;
         const auto pid = iv::GetPlayerId();
         uint32_t current = 0;
         iv::StoreWantedLevel(pid, &current);
@@ -468,7 +468,7 @@ public:
         if (net.IsHost()) return;
         lastWorldState_ = ws;
         hasWorldState_  = true;
-        if (cutscene_.AnyActive()) { wantedPolicy_ = {}; return; }
+        if (cutscene_.IsCutsceneActive()) { wantedPolicy_ = {}; return; }
 
         // Apply weather immediately
         iv::ForceWeatherNow(ws.weather);
