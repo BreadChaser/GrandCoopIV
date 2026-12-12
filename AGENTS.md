@@ -8,6 +8,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
 - `src/shared/` — wire & platform-neutral code (no game headers):
   - `protocol.hpp` — packet structs (`PacketHeader`, `PlayerStatePayload`, ...). **Wire
     format is frozen; never break compatibility.**
+  - `manifest_attempts.hpp` — loader retry timing and local UDP send diagnostics.
   - `loader_api.hpp` — `LoaderHostApi` C ABI bridge + payload entry-point typedefs.
   - `deferred_gameplay_packets.hpp` — reliable gameplay events held while the game is loading or recovering.
   - `scripted_camera_policy.hpp` — scripted-camera pose bounds and partner viewing limits.

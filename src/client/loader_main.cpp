@@ -4,6 +4,7 @@
 #include "ui_theme.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/loader_api.hpp"
+#include "../shared/manifest_attempts.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -358,9 +359,9 @@ private:
     }
 
     // --- UDP Packet Helpers for Downloader ---
-    void SendDlPacket(MsgType type, const void* payload, size_t payloadLen) {
-        if (dlSock_ == INVALID_SOCKET) return;
-        if (sizeof(PacketHeader) + payloadLen > static_cast<size_t>(MAX_PACKET_BYTES)) return;
+    int SendDlPacket(MsgType type, const void* payload, size_t payloadLen) {
+        if (dlSock_ == INVALID_SOCKET) return WSAENOTSOCK;
+        if (payloadLen > MAX_PACKET_BYTES - sizeof(PacketHeader)) return WSAEMSGSIZE;
 
         uint8_t buf[MAX_PACKET_BYTES];
         PacketHeader hdr{};
@@ -375,9 +376,11 @@ private:
         if (payload && payloadLen > 0) {
             std::memcpy(buf + sizeof(hdr), payload, payloadLen);
         }
-        sendto(dlSock_, reinterpret_cast<const char*>(buf),
-               static_cast<int>(sizeof(hdr) + payloadLen), 0,
-               reinterpret_cast<const sockaddr*>(&dlServerAddr_), sizeof(dlServerAddr_));
+        const int bytes = static_cast<int>(sizeof(hdr) + payloadLen);
+        const int sent = sendto(dlSock_, reinterpret_cast<const char*>(buf), bytes, 0,
+                                reinterpret_cast<const sockaddr*>(&dlServerAddr_), sizeof(dlServerAddr_));
+        if (sent == SOCKET_ERROR) return WSAGetLastError();
+        return sent == bytes ? 0 : WSAEMSGSIZE;
     }
 
     void BeginConnectOrUpdate(bool isServerPush, bool forceCheck, uint64_t expectedHash) {
@@ -429,8 +432,7 @@ private:
         setsockopt(dlSock_, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&bufSize), sizeof(bufSize));
 
         dlNextSeq_        = 1;
-        manifestRetries_  = 0;
-        lastManifestMs_   = 0;
+        manifest_         = {};
         isServerPush_     = isServerPush;
         forceCheck_       = forceCheck;
         expectedPushHash_ = expectedHash;
@@ -499,9 +501,12 @@ private:
         }
 
         if (updateState_ == UpdateState::CheckingManifest) {
-            if (lastManifestMs_ == 0 || (nowMs >= lastManifestMs_ && nowMs - lastManifestMs_ >= 300)) {
-                if (manifestRetries_ >= 10) {
-                    GCIV_LOG("Loader: Manifest request timed out for %s:%u", cfg_.serverIp.c_str(), cfg_.serverPort);
+            if (manifest_.Due(nowMs)) {
+                if (manifest_.Exhausted()) {
+                    GCIV_LOG("Loader: Manifest %s for %s:%u (sent=%u attempts=%u lastSendError=%d)",
+                             manifest_.sent ? "reply timed out" : "send failed",
+                             cfg_.serverIp.c_str(), cfg_.serverPort, manifest_.sent,
+                             manifest_.attempts, manifest_.lastError);
                     AbortDownload();
                     statusText_ = "Server unreachable - check IP/port";
                     PushToast("Server unreachable - check IP/port");
@@ -511,9 +516,10 @@ private:
                 req.cachedHash       = forceCheck_ ? 0ULL : loadedPayloadHash_;
                 req.loaderAbiVersion = LOADER_ABI_VERSION;
                 req.reserved         = 0;
-                SendDlPacket(MsgType::ClientManifestReq, &req, sizeof(req));
-                ++manifestRetries_;
-                lastManifestMs_ = nowMs;
+                const int err = SendDlPacket(MsgType::ClientManifestReq, &req, sizeof(req));
+                if (err && err != manifest_.lastError)
+                    GCIV_LOG("Loader: Manifest sendto failed (Winsock error %d)", err);
+                manifest_.Record(nowMs, err);
             }
         } else if (updateState_ == UpdateState::Downloading) {
             // Update live progress line
@@ -1327,8 +1333,7 @@ private:
     SOCKET                dlSock_           = INVALID_SOCKET;
     sockaddr_in           dlServerAddr_{};
     uint32_t              dlNextSeq_        = 1;
-    uint32_t              manifestRetries_  = 0;
-    uint32_t              lastManifestMs_   = 0;
+    ManifestAttempts      manifest_{};
     bool                  isServerPush_     = false;
     bool                  forceCheck_       = false;
     uint64_t              expectedPushHash_ = 0;
