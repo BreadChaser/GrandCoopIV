@@ -282,5 +282,25 @@ struct ConversationAssembly {
     }
 };
 
+// Only one scripted conversation can play at a time. An abort supersedes
+// earlier IDs too, even when their own aborts are still in transit.
+class ConversationAbortBoundary {
+public:
+    bool Allows(uint32_t id) const {
+        return id != 0u && (through_ == 0u || static_cast<int32_t>(id - through_) > 0);
+    }
+
+    // Return whether the client needs to recheck ownership and stop native speech.
+    bool OnAbort(uint32_t id, ConversationAssembly& pending, uint32_t ownedId) {
+        if (!Allows(id)) return false;
+        through_ = id;
+        if (pending.convId != 0u && !Allows(pending.convId)) pending.Reset();
+        return ownedId != 0u && !Allows(ownedId);
+    }
+
+private:
+    uint32_t through_ = 0;
+};
+
 } // namespace policy
 } // namespace gciv

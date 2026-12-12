@@ -14,6 +14,7 @@
 #include "iv_natives.hpp"
 #include "mission_vehicle_seats.hpp"
 #include "net_client.hpp"
+#include "player_damage_sync.hpp"
 #include "world_env_helpers.hpp"
 #include "world_sync_ext.hpp"
 
@@ -80,6 +81,8 @@ struct RemotePlayer {
     uint32_t           lastVertSnapMs      = 0;
     uint32_t           lastAmmoTopUpMs     = 0;
     uint32_t           lastBulletShotMs    = 0;
+    uint32_t           playerHitReactionEnd = 0;
+    bool               acceptsPlayerDamage = false;
     policy::AimShootAnimPolicy::Mode lastAimMode = policy::AimShootAnimPolicy::Mode::Idle;
     float              lastAimX            = 0.0f;
     float              lastAimY            = 0.0f;
@@ -106,6 +109,7 @@ public:
 
     std::unordered_map<uint32_t, RemotePlayer>& Players() { return players_; }
     const std::unordered_map<uint32_t, RemotePlayer>& Players() const { return players_; }
+    PlayerDamageSync& Damage() { return playerDamage_; }
 
     void SetHostPlayerId(uint32_t hostId) {
         hostPlayerId_ = hostId;
@@ -175,6 +179,8 @@ public:
         }
         rp.loadCollisionActive = false;
         rp.spawnedModel = 0;
+        rp.acceptsPlayerDamage = false;
+        rp.playerHitReactionEnd = 0;
     }
 
     void Cleanup() {
@@ -183,12 +189,14 @@ public:
         }
         players_.clear();
         hostPlayerId_ = 0;
+        playerDamage_.Reset();
     }
 
     // --- Remote Player Spawning, Smooth Interpolation & Nametags ---
     void Update(uint32_t nowMs, float dt, iv::Ped localPed, CharStudio& studio,
                 NetClient& net, bool isHost) {
         const bool cutsceneActive = hooks_.cutsceneActive ? hooks_.cutsceneActive() : false;
+        const bool canPlay = !cutsceneActive && iv::IsScreenFadedIn();
         float lx = 0, ly = 0, lz = 0;
         iv::GetCharCoordinates(localPed, &lx, &ly, &lz);
 
@@ -548,7 +556,9 @@ public:
                 rp.appliedProfileVer = profVer;
             }
 
-            if (UpdateRagdoll(rp, nowMs)) continue;
+            playerDamage_.Capture(rp, localPed, canPlay, nowMs, net);
+            if (UpdateRagdoll(rp, nowMs) ||
+                (rp.playerHitReactionEnd != 0 && policy::TimeDiffMs(rp.playerHitReactionEnd, nowMs) > 0)) continue;
 
             // Weapon & ammo hygiene (sanitize via policy, showNow=true, re-equip if holstered, top up ammo)
             const uint32_t desiredRemWep = policy::IsValidGiveableWeapon(rp.state.weaponHash) ? rp.state.weaponHash : 0u;
@@ -597,7 +607,7 @@ public:
                 }
 
                 if (!smoothCarExit) {
-                    UpdateOnFoot(rp, localPed, nowMs, dt, desiredRemWep, wantRemAim, wantRemShoot);
+                    UpdateOnFoot(rp, nowMs, dt, desiredRemWep, wantRemAim, wantRemShoot);
                 }
             }
 
@@ -619,7 +629,7 @@ public:
             // Close-range on-foot collision relax: stop remote peds shoving the
             // local player. Native call only on transitions; collision is always
             // restored when moving apart or when either player enters a vehicle.
-            bool relaxCollision = policy::CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(
+            bool relaxCollision = !rp.acceptsPlayerDamage && policy::CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(
                 distToLocal, (rp.state.flags & PF_IN_VEHICLE) != 0, iv::IsCharInAnyCar(localPed));
             if (relaxCollision != rp.lastCollisionRelaxed) {
                 iv::SetCharCollision(rp.ped, !relaxCollision);
@@ -633,10 +643,12 @@ public:
                 }
             }
         }
+        playerDamage_.PublishActors(localPed, players_, canPlay);
     }
 
 private:
-    static void UpdateOnFoot(RemotePlayer& rp, iv::Ped localPed, uint32_t nowMs, float dt,
+    PlayerDamageSync playerDamage_;
+    static void UpdateOnFoot(RemotePlayer& rp, uint32_t nowMs, float dt,
                              uint32_t desiredRemWep, bool wantRemAim, bool wantRemShoot) {
         // Render-delayed interpolated pose from the snapshot ring
         ext::RemotePlayerPose target{};
@@ -754,15 +766,16 @@ private:
                     rp.lastTaskMs = nowMs;
                     rp.lastWalkTaskMs = 0;
                     std::vector<iv::Ped> nearPeds;
-                    iv::GetAllPedHandles(nearPeds);
+                    if (rp.state.flags & PF_MELEE_TARGET) iv::GetAllPedHandles(nearPeds);
                     iv::Ped bestTarget = 0;
-                    float bestDist = 5.5f;
+                    float bestDist = 1.35f;
                     for (iv::Ped cand : nearPeds) {
-                        if (cand == rp.ped || cand == localPed || iv::IsCharDead(cand) || iv::IsCharInAnyCar(cand)) continue;
+                        if (cand == rp.ped || iv::IsCharDead(cand) || iv::IsCharInAnyCar(cand)) continue;
                         float tx = 0, ty = 0, tz = 0;
                         iv::GetCharCoordinates(cand, &tx, &ty, &tz);
-                        float td = Math::Dist3D(cx, cy, cz, tx, ty, tz);
-                        if (td < bestDist && (iv::IsPedInCombat(cand) || td < 2.8f)) {
+                        float td = Math::Dist3D(rp.state.aimX, rp.state.aimY, rp.state.aimZ, tx, ty, tz);
+                        if (td < bestDist && policy::RemoteAnimPolicy::IsMeleeTarget(
+                                rp.state.flags, Math::Dist3D(cx, cy, cz, tx, ty, tz), td)) {
                             bestDist = td;
                             bestTarget = cand;
                         }

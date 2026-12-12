@@ -1,0 +1,47 @@
+#include "shared/cutscene_policy.hpp"
+#include "shared/scripted_camera_policy.hpp"
+
+#include <cassert>
+
+using gciv::policy::CutsceneStagePolicy;
+using gciv::policy::ScriptedCameraPolicy;
+
+static void NewStartReplacesStandbyPreload() {
+    using Stage = CutsceneStagePolicy;
+    const int standby = Stage::NextStageAfterClear(false, false);
+    assert(standby == 5);
+    assert(!Stage::ShouldQueueReplacement(standby, false));
+    // STOP A and preload B arrive before the next standby tick. A newer
+    // START C must overwrite B in place, including when C is a retry of A.
+    assert(Stage::CanAcceptPreload(true, true, standby));
+    assert(Stage::ShouldQueueReplacement(standby, true));
+    assert(Stage::NextStageAfterClear(true, true) == 7);
+}
+
+static void LostStopDuringShortTransition() {
+    using Camera = ScriptedCameraPolicy;
+    gciv::MissionCameraPayload sample{};
+    sample.active = 1;
+    sample.fov = 60.0f;
+    sample.posX = 10.0f;
+    assert(Camera::IsValid(sample));
+    for (auto scene : {Camera::BlockDuringScene(true, false),
+                       Camera::BlockDuringScene(false, true)}) {
+        auto pose = sample;
+        assert(Camera::KeepPose(pose, 20, false));
+        assert(!Camera::KeepPose(pose, 50, scene.blocksPlayback));
+        assert(Camera::IsValid(pose));
+        // The partner is still in range and the last pose is only 100 ms old.
+        assert(!Camera::KeepPose(pose, 100, false));
+        assert(!Camera::CanView(pose, 100, 10, 0, 0, false, false));
+        pose = sample;
+        assert(Camera::KeepPose(pose, Camera::ExpiryMs - 1, false));
+        assert(!Camera::KeepPose(pose, Camera::ExpiryMs, false));
+        assert(!Camera::KeepPose(pose, 0, false));
+    }
+}
+
+int main() {
+    NewStartReplacesStandbyPreload();
+    LostStopDuringShortTransition();
+}

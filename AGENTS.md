@@ -19,6 +19,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `mission_blip_policy.hpp` — mission objective fallback rules.
   - `remote_anim_policy.hpp` — player pose, vehicle entry, climb, cover, and ragdoll rules.
   - `ped_combat_policy.hpp` — partner hit attribution, host damage, and NPC retaliation bounds.
+  - `player_damage_policy.hpp` — friendly-fire relay, respawn and damage-source rules.
+  - `vehicle_seat_policy.hpp` — validates NPC seat claims against current occupancy and snapshot age.
 - `tests/check_package.py` — checks packaged files against the clean release manifest.
 - `src/server/main.cpp` — standalone relay server (Linux + 32-bit Windows builds).
 - `src/client/` — game-side code, all headers are include-once-per-TU style:
@@ -48,6 +50,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     `@SYS:WPN:` and full-loadout preservation across model swaps/cutscenes.
   - `remote_player_sync.hpp` — remote player spawning, pose interpolation,
     smooth car enter/exit, jump/climb animations, collision relax & floating nametags.
+  - `player_damage_sync.hpp` / `player_damage_filter.hpp` — measured friendly-fire hits
+    and native damage filtering for avatar and vehicle playback.
   - `world_env_helpers.hpp` — shared math helpers, mission blip diffing, smooth fade
     regroup controller, and clean-world ambient pruning.
   - `combat_coop_helper.hpp` — `CombatCoopHelper`: Host +0.8x mission enemy
@@ -81,7 +85,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `hud_menu.hpp` — F7 co-op menu, F6 studio menu, top status pill, toasts.
   - `net_client.hpp` — UDP client (connect, reliable sends, ping).
   - `config.hpp` — `GrandCoopIV.ini` load/save.
-- `tests/` — host unit tests: `test_sync_policies.cpp` and `session_policy_cases.hpp` (gate the build),
+- `tests/` — standalone `test_*.cpp` programs gate the build except the network peer. Suites include `session_policy_cases.hpp`,
   `vehicle_policy_cases.hpp` (seat, driving, and vehicle snapshots), `test_peer.cpp` (protocol test peer).
 
 ## Build & test
@@ -90,9 +94,9 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
 nice -n 19 bash ./build.sh
 ```
 
-Builds Linux server, Windows server, both test binaries, the ASI and the payload DLL
+Builds Linux server, Windows server, the host tests and network peer, the ASI and the payload DLL
 with `g++` / `i686-w64-mingw32-g++` (`-std=c++17 -Wall -Wextra`), runs
-`dist/tests/test_sync_policies` (exit code gates the build), then packages
+each standalone host test (failure stops the build), then packages
 `dist/GrandCoopIV-v1_0_9.zip`. Pass `GCIV_DEV_TELEMETRY=1` for playtest deep telemetry.
 Zero warnings is a hard requirement on every target.
 

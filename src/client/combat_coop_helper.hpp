@@ -62,7 +62,7 @@ public:
 
     // Partner: prevent death by intercepting just before the lethal blow and
     // granting a short invincibility shield, then regroup to the Host if far.
-    void TickPartnerDeathGuard(uint32_t nowMs, iv::Ped localPed) {
+    void TickPartnerDeathGuard(uint32_t nowMs, iv::Ped localPed, bool recentlyHitByPlayer) {
         const bool partnerInCut = hooks_.partnerInCutscene ? hooks_.partnerInCutscene() : false;
         const bool fadeActive   = hooks_.fadeRegroupActive ? hooks_.fadeRegroupActive() : false;
 
@@ -72,7 +72,7 @@ public:
                 iv::SetCharInvincible(localPed, false);
             }
         }
-        if (partnerInCut || fadeActive || !iv::DoesCharExist(localPed) || iv::IsCharDead(localPed)) {
+        if (recentlyHitByPlayer || partnerInCut || fadeActive || !iv::DoesCharExist(localPed) || iv::IsCharDead(localPed)) {
             return;
         }
         uint32_t hp = 200;

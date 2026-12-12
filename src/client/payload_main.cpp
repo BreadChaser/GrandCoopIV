@@ -64,6 +64,7 @@ public:
         TickCrashGuard::Instance().Register();
         ScriptEnvSync::Instance().Install();
         StoryMissionGuard::Instance().Install();
+        PlayerDamageFilter::Instance().Install();
         MissionCombatObjectives::Instance().Install();
         MissionVehicleSeats::Instance().Install([this](iv::Vehicle vehicle, uint16_t claims) {
             world_.YieldRemoteMissionSeats(vehicle, claims);
@@ -137,6 +138,7 @@ public:
         // Keep the transport alive while the game is loading or replacing the local ped.
         // The queued story events are dispatched when gameplay can safely handle them.
         if (IVHooks::Instance().IsLoadscreenShown() || !iv::DoesCharExist(iv::GetLocalPlayerPed())) {
+            world_.SuspendPlayerDamage(nowMs);
             PollNetwork(nowMs, true);
             return;
         }
@@ -201,6 +203,7 @@ public:
         // Restore hooked native-table slots and vectored handler FIRST before any teardown/unload.
         MissionCombatObjectives::Instance().Uninstall();
         MissionVehicleSeats::Instance().Uninstall();
+        PlayerDamageFilter::Instance().Uninstall();
         StoryMissionGuard::Instance().Uninstall();
         ScriptEnvSync::Instance().Uninstall();
         TickCrashGuard::Instance().Unregister();
@@ -286,7 +289,7 @@ private:
                 std::string role = (w.isHost != 0 || w.playerId == w.hostPlayerId) ? "Mission Host" : "Co-op Partner";
                 hud_.PushToast(std::string("Connected to ") + (srv[0] ? srv : "Grand Coop IV") + " as " + role);
                 ScriptEnvSync::Instance().OnAuthority(net_, nowMs);
-                world_.OnWelcome(w.hostPlayerId, w.playerId);
+                world_.OnWelcome(w.hostPlayerId, w.playerId, w.reserved);
                 studio_.OnConnected(net_);
                 break;
             }
@@ -377,6 +380,13 @@ private:
                 EntityDamagePayload dmg{};
                 std::memcpy(&dmg, data, sizeof(dmg));
                 world_.OnEntityDamage(dmg, isHost);
+                break;
+            }
+            case MsgType::PlayerHit: {
+                if (len != sizeof(PlayerHitPayload) || hdr.senderId == 0 || hdr.senderId == localId) break;
+                PlayerHitPayload hit{};
+                std::memcpy(&hit, data, sizeof(hit));
+                if (hit.targetPlayerId == localId) world_.OnPlayerHit(hit, hdr.senderId, nowMs);
                 break;
             }
             case MsgType::CoopCmd: {
@@ -524,6 +534,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
         // leave a dangling vectored handler pointer behind.
         gciv::MissionCombatObjectives::Instance().Uninstall();
         gciv::MissionVehicleSeats::Instance().Uninstall();
+        gciv::PlayerDamageFilter::Instance().Uninstall();
         gciv::StoryMissionGuard::Instance().Uninstall();
         gciv::ScriptEnvSync::Instance().UninstallSilent();
         gciv::TickCrashGuard::Instance().UnregisterSilent();

@@ -27,13 +27,14 @@ g++ -O2 -std=c++17 -Wall -Wextra -Isrc \
     tests/test_peer.cpp \
     -o dist/tests/test_peer
 
-echo "[build] Compiling sync policy unit tests -> dist/tests/test_sync_policies"
-g++ -O2 -std=c++17 -Wall -Wextra -Isrc \
-    tests/test_sync_policies.cpp \
-    -o dist/tests/test_sync_policies
-
-echo "[build] Running sync policy unit tests (gates the build)"
-./dist/tests/test_sync_policies
+# Standalone host regressions gate packaging. The protocol peer needs a running server.
+for source in tests/test_*.cpp; do
+    [[ "$source" == tests/test_peer.cpp ]] && continue
+    name="$(basename "$source" .cpp)"
+    echo "[build] Compiling and running $name"
+    g++ -O2 -std=c++17 -Wall -Wextra -Isrc "$source" -o "dist/tests/$name"
+    "./dist/tests/$name"
+done
 
 if [[ -f src/client/loader_main.cpp ]]; then
     echo "[build] Compiling Windows permanent loader ASI -> dist/client/GrandCoopIV.asi"

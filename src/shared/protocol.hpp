@@ -36,6 +36,7 @@ enum class MsgType : uint8_t {
     EntityDamage    = 31,  // Partner->S->Host: netId, isVehicle, damage, weaponHash, headshot
     CoopCmd         = 32,  // Bidirectional co-op command (Wingman, Summon, CutsceneStop, Toast)
     CutsceneEvent   = 33,  // Host->S->Partners: active/stopped, name, regroup coords, vehNetId, seat
+    PlayerHit       = 34,  // Any->S->target: observed friendly-fire hit
 
     // Partner Character Studio (reliable, persisted on server)
     CharProfileReq  = 40,  // C->S: request own profile + all peers' active profiles
@@ -58,6 +59,10 @@ enum MsgFlags : uint8_t {
     FLAG_RELIABLE = 1 << 0,
 };
 
+enum ServerFeatures : uint16_t {
+    SF_PLAYER_DAMAGE = 1u << 0,
+};
+
 enum PlayerFlags : uint32_t {
     PF_NONE         = 0,
     PF_DEAD         = 1u << 0,
@@ -74,6 +79,8 @@ enum PlayerFlags : uint32_t {
     PF_RAGDOLL      = 1u << 11,
     PF_CLIMBING     = 1u << 12,
     PF_EXPLICIT_ANIM = 1u << 13,
+    PF_PLAYER_DAMAGE = 1u << 14, // reserved field carries the current life number
+    PF_MELEE_TARGET  = 1u << 15, // aim vector contains the locked melee target
 };
 
 enum VehicleFlags : uint16_t {
@@ -137,7 +144,7 @@ struct WelcomePayload {
     uint32_t hostPlayerId;
     uint8_t  isHost;
     uint8_t  maxPlayers;
-    uint16_t reserved;
+    uint16_t reserved;    // ServerFeatures
     char     serverName[48];
 };
 
@@ -292,6 +299,17 @@ struct EntityDamagePayload {
     uint8_t  isVehicle;
     uint8_t  isHeadshot;
 };
+
+enum class PlayerHitKind : uint8_t { Melee = 1, Bullet, Vehicle, Explosion };
+
+struct PlayerHitPayload {
+    uint32_t targetPlayerId;
+    uint16_t life;
+    uint8_t kind;
+    uint8_t damage;
+};
+
+static_assert(sizeof(PlayerHitPayload) == 8, "PlayerHit wire size");
 
 struct CoopCmdPayload {
     uint8_t  kind;           // CoopCmdKind
