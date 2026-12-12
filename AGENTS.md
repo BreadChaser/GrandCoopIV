@@ -19,6 +19,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `mission_blip_policy.hpp` — mission objective fallback rules.
   - `remote_anim_policy.hpp` — player pose, vehicle entry, climb, cover, and ragdoll rules.
   - `ped_combat_policy.hpp` — partner hit attribution, host damage, and NPC retaliation bounds.
+- `tests/check_package.py` — checks packaged files against the clean release manifest.
 - `src/server/main.cpp` — standalone relay server (Linux + 32-bit Windows builds).
 - `src/client/` — game-side code, all headers are include-once-per-TU style:
   - `loader_main.cpp` — **GrandCoopIV.asi** (permanent loader): pattern-scans GTAIV.exe,

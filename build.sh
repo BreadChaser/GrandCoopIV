@@ -66,11 +66,20 @@ cp -r tools dist/tools
 cp -r server-template dist/server-template
 mkdir -p dist/.pkg/client
 cp dist/client/GrandCoopIV.asi dist/.pkg/client/GrandCoopIV.asi
-cp -r dist/server dist/.pkg/server
+# A reused server directory may contain player profiles and local settings.
+for platform in linux windows; do
+    dest="dist/.pkg/server/$platform"
+    mkdir -p "$dest/client"
+    cp "dist/server/$platform/client/GrandCoopIV.Client.dll" "$dest/client/"
+    cp server-template/GrandCoopIV.Server.ini "$dest/"
+done
+cp dist/server/linux/GrandCoopIV.Server dist/.pkg/server/linux/
+cp dist/server/windows/GrandCoopIV.Server.exe dist/.pkg/server/windows/
 cp -r dist/server-template dist/.pkg/server-template
 cp -r dist/tools dist/.pkg/tools
 echo "[build] Packaging dist/GrandCoopIV-${RELEASE_VER}.zip"
 (cd dist/.pkg && python3 -m zipfile -c "../GrandCoopIV-${RELEASE_VER}.zip" client server server-template tools)
+python3 tests/check_package.py "dist/GrandCoopIV-${RELEASE_VER}.zip"
 rm -rf dist/.pkg
 ls -lh dist/client/GrandCoopIV.asi dist/client/GrandCoopIV.Client.dll "dist/GrandCoopIV-${RELEASE_VER}.zip"
 
