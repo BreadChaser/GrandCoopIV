@@ -83,7 +83,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `hud_menu.hpp` — F7 co-op menu, F6 studio menu, top status pill, toasts.
   - `net_client.hpp` — UDP client (connect, reliable sends, ping).
   - `config.hpp` — `GrandCoopIV.ini` load/save.
-- `tests/` — host unit tests: `test_sync_policies.cpp` and `session_policy_cases.hpp` (gate the build),
+- `tests/` — standalone `test_*.cpp` programs gate the build except the network peer. Suites include `session_policy_cases.hpp`,
   `vehicle_policy_cases.hpp` (seat, driving, and vehicle snapshots), `test_peer.cpp` (protocol test peer).
 
 ## Build & test
@@ -92,9 +92,9 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
 nice -n 19 bash ./build.sh
 ```
 
-Builds Linux server, Windows server, both test binaries, the ASI and the payload DLL
+Builds Linux server, Windows server, the host tests and network peer, the ASI and the payload DLL
 with `g++` / `i686-w64-mingw32-g++` (`-std=c++17 -Wall -Wextra`), runs
-`dist/tests/test_sync_policies` (exit code gates the build), then packages
+each standalone host test (failure stops the build), then packages
 `dist/GrandCoopIV-v1_0_8.zip`. Pass `GCIV_DEV_TELEMETRY=1` for playtest deep telemetry.
 Zero warnings is a hard requirement on every target.
 
