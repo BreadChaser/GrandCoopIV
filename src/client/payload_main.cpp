@@ -347,7 +347,9 @@ private:
                 if (len < sizeof(WorldStatePayload)) break;
                 WorldStatePayload ws{};
                 std::memcpy(&ws, data, sizeof(ws));
-                if (hdr.senderId == net_.GetHostPlayerId()) world_.OnWorldState(ws, net_, nowMs);
+                if (hdr.senderId == net_.GetHostPlayerId() &&
+                    policy::TimeDiffMs(hdr.seq, net_.GetHostSinceSequence()) > 0)
+                    world_.OnWorldState(ws, net_, nowMs);
                 break;
             }
             case MsgType::VehicleBatch: {

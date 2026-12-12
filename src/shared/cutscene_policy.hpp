@@ -12,6 +12,11 @@ namespace gciv::policy {
 // wrap-safe Host-flag fallback unlock).
 // ---------------------------------------------------------------------------
 struct CutsceneStagePolicy {
+    // Scripted weather may change after loading. Leave preload and teardown alone.
+    static bool SyncPlaybackWeather(bool playing, bool ending, uint32_t current, uint32_t host) {
+        return playing && !ending && current != host && host <= 9u;
+    }
+
     static bool IsNativePlayback(bool loaded, bool finished) {
         return loaded && !finished;
     }

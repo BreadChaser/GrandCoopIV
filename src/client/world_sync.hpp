@@ -319,6 +319,7 @@ public:
         explosionHelper_.Reset();
         radioHelper_.Reset();
         wantedGuard_.Clear();
+        worldStampHost_ = 0;
         wantedPolicy_ = {};
         combatHelper_.Reset();
         weaponSync_.Reset();
@@ -381,6 +382,7 @@ public:
         const bool wasHost = localIsHost_;
         if (newHostId != hostPlayerId_) {
             cutscene_.OnHostChanged(seq);
+            worldStampHost_ = 0;
             wantedPolicy_ = {};
             MissionVehicleSeats::Instance().Clear();
             MissionCombatObjectives::Instance().Reset();
@@ -465,10 +467,27 @@ public:
     }
 
     void OnWorldState(const WorldStatePayload& ws, NetClient& net, uint32_t nowMs) {
-        if (net.IsHost()) return;
+        if (net.IsHost() || !net.GetHostPlayerId()) return;
+        if (worldStampHost_ != net.GetHostPlayerId()) {
+            worldStampHost_ = net.GetHostPlayerId();
+            worldStamp_ = {};
+            wantedPolicy_ = {};
+        }
+        if (!worldStamp_.Accept(ws.timestampMs)) return;
         lastWorldState_ = ws;
         hasWorldState_  = true;
-        if (cutscene_.IsCutsceneActive()) { wantedPolicy_ = {}; return; }
+        if (cutscene_.IsCutsceneActive()) {
+            wantedPolicy_ = {};
+            const bool playing = cutscene_.IsPartnerPlaybackActive();
+            if (playing) {
+                uint32_t current = 0;
+                iv::GetCurrentWeather(&current);
+                if (policy::CutsceneStagePolicy::SyncPlaybackWeather(
+                        playing, cutscene_.IsPartnerWaitingToSkipCutscene(), current, ws.weather))
+                    iv::ForceWeatherNow(ws.weather);
+            }
+            return;
+        }
 
         // Apply weather immediately
         iv::ForceWeatherNow(ws.weather);
@@ -1389,6 +1408,8 @@ private:
     ext::RadioSyncHelper     radioHelper_;
     policy::WantedSyncGuard  wantedGuard_;
     policy::WantedPolicy wantedPolicy_;
+    policy::LatestSequence worldStamp_;
+    uint32_t worldStampHost_ = 0;
     CombatCoopHelper         combatHelper_;
     WeaponSyncHelper         weaponSync_;
     ReloadRideHandoff        reloadRide_{};

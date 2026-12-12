@@ -42,6 +42,11 @@ static void LostStopDuringShortTransition() {
 }
 
 int main() {
+    assert(CutsceneStagePolicy::SyncPlaybackWeather(true, false, 1, 0));
+    assert(!CutsceneStagePolicy::SyncPlaybackWeather(false, false, 1, 0));
+    assert(!CutsceneStagePolicy::SyncPlaybackWeather(true, true, 1, 0));
+    assert(!CutsceneStagePolicy::SyncPlaybackWeather(true, false, 1, 1));
+    assert(!CutsceneStagePolicy::SyncPlaybackWeather(true, false, 1, 255));
     NewStartReplacesStandbyPreload();
     LostStopDuringShortTransition();
 }
