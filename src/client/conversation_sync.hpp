@@ -102,18 +102,7 @@ public:
 
         const bool active = (base[0x0008u] != 0);
         if (!active) {
-            if (hostConvWasActive_) {
-                if (policy::ConversationAssembly::ShouldAbortHostEarly(
-                        maxObservedHostLine_, lastHostConvLines_)) {
-                    SendSysCmd(net, "CNV2:A", lx, ly, lz, 0, lastHostConvId_);
-                    GCIV_LOG("ConversationSync: Host conv#%u aborted early at line %d/%u -> relaying abort",
-                             lastHostConvId_, static_cast<int>(maxObservedHostLine_), lastHostConvLines_);
-                }
-                hostConvWasActive_   = false;
-                lastHostConvFp_      = 0;
-                lastHostConvLines_   = 0;
-                maxObservedHostLine_ = -1;
-            }
+            EndHostConversation(net, lx, ly, lz);
             return;
         }
 
@@ -204,6 +193,9 @@ public:
         // above for change detection and early-abort tracking.
         const uint32_t firstLine = policy::ConversationAssembly::FirstLineToRelay(curLine, numLines);
         if (firstLine == numLines) return;
+        // Scripts can replace dialogue between polls without an inactive tick.
+        // Retire the interrupted queue before the replacement starts arriving.
+        EndHostConversation(net, lx, ly, lz);
         const uint32_t relayLines = numLines - firstLine;
         hostFirstRelayedLine_ = firstLine;
         hostPaced_ = !isPhone && relayLines > 1u;
@@ -302,17 +294,11 @@ public:
         std::memcpy(text, cmd.text, sizeof(cmd.text));
         const char* cmdStr = text + 5; // caller identified the @SYS:CNV2: prefix
         const uint32_t convId = cmd.netId;
-        if (convId == 0u || (abortedConvId_ != 0u &&
-            static_cast<int32_t>(convId - abortedConvId_) <= 0)) return;
-
         if (std::strcmp(cmdStr, "CNV2:A") == 0) {
-            abortedConvId_ = convId;
-            if (convId == playbackOwner_.Id()) StopOwnedPlayback();
-            if (convId == partnerAsm_.convId) {
-                partnerAsm_.Reset();
-            }
+            if (aborts_.OnAbort(convId, partnerAsm_, playbackOwner_.Id())) StopOwnedPlayback();
             return;
         }
+        if (!aborts_.Allows(convId)) return;
         if (std::strncmp(cmdStr, "CNV2:H:", 7) == 0) {
             unsigned phone = 0, sub = 1, brief = 0, nSpk = 0, nLines = 0, paced = 0;
             if (std::sscanf(cmdStr + 7, "%u:%u:%u:%u:%u:%u",
@@ -481,6 +467,17 @@ private:
         uint32_t    reqMs = 0;
     };
 
+    void EndHostConversation(NetClient& net, float x, float y, float z) {
+        if (!hostConvWasActive_) return;
+        if (policy::ConversationAssembly::ShouldAbortHostEarly(
+                maxObservedHostLine_, lastHostConvLines_)) {
+            SendSysCmd(net, "CNV2:A", x, y, z, 0, lastHostConvId_);
+            GCIV_LOG("ConversationSync: Host conv#%u aborted early at line %d/%u -> relaying abort",
+                     lastHostConvId_, static_cast<int>(maxObservedHostLine_), lastHostConvLines_);
+        }
+        ResetHostObservation();
+    }
+
     void ResetHostObservation() {
         hostConvWasActive_   = false;
         lastHostConvFp_      = 0;
@@ -494,7 +491,7 @@ private:
         nativeHoldDeadline_ = 0;
         nativeOriginalDeadline_ = 0;
         partnerAsm_.Reset();
-        abortedConvId_ = 0;
+        aborts_ = {};
         lastStartedConvMs_ = 0;
     }
 
@@ -645,7 +642,7 @@ private:
     std::vector<PendingGxt>      partnerPendingGxts_;
     uint32_t                     nativeHoldDeadline_ = 0;
     uint32_t                     nativeOriginalDeadline_ = 0;
-    uint32_t                     abortedConvId_ = 0;
+    policy::ConversationAbortBoundary aborts_{};
     uint32_t                     lastStartedConvMs_ = 0;
 };
 
