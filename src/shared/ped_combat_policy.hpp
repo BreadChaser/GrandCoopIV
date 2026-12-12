@@ -7,6 +7,18 @@
 
 namespace gciv::policy {
 
+// Replay a host knockdown once. A local impact may already have started it.
+struct PedKnockdown {
+    bool active = false;
+
+    bool Observe(uint16_t flags, uint32_t ageMs, bool alreadyFalling) {
+        const bool falling = (flags & NPF_RAGDOLL) && !(flags & (NPF_DEAD | NPF_IN_VEHICLE));
+        const bool start = falling && !active && !alreadyFalling && ageMs <= 350u;
+        active = falling;
+        return start;
+    }
+};
+
 struct PedCombatPolicy {
     static constexpr uint32_t kHitHoldMs = 1400;
     static constexpr uint32_t kRetaliationMs = 3000;

@@ -33,6 +33,17 @@ void Check(bool cond, const char* name) {
 
 void TestPedCombatPolicy() {
     using gciv::policy::PedCombatPolicy;
+    gciv::policy::PedKnockdown fall;
+    Check(fall.Observe(gciv::NPF_RAGDOLL, 10, false), "Host knockdown starts a partner reaction");
+    Check(!fall.Observe(gciv::NPF_RAGDOLL, 20, false), "Repeated snapshots do not restart a fall");
+    Check(!fall.Observe(0, 10, false), "Recovery rearms the next impact");
+    Check(!fall.Observe(gciv::NPF_RAGDOLL, 10, true), "Local impact already played");
+    Check(!fall.Observe(gciv::NPF_RAGDOLL, 10, false), "Host echo cannot repeat a local impact");
+    Check(!fall.Observe(gciv::NPF_RAGDOLL | gciv::NPF_IN_VEHICLE, 10, false), "Do not eject passengers");
+    Check(!fall.Observe(gciv::NPF_RAGDOLL | gciv::NPF_DEAD, 10, false), "Death owns its animation");
+    Check(!fall.Observe(gciv::NPF_RAGDOLL, 800, false), "No delayed fall after streaming");
+    fall.Observe(0, 0, false);
+    Check(fall.Observe(gciv::NPF_RAGDOLL, 10, false), "A new hit after recovery can knock down again");
     const auto grazed = PedCombatPolicy::CaptureHit(200, 193, false, false, true);
     Check(grazed.damage == 7 && !grazed.lethal, "a graze relays the actual damage");
     const auto hurt = PedCombatPolicy::CaptureHit(245, 112, false, false, true);

@@ -63,6 +63,7 @@ struct SyncedPedEntry {
     float         lastAimZ = 0.0f;
     ext::PedPoseRing poses;
     policy::MissionPedOutfit outfit;
+    policy::PedKnockdown knockdown;
 };
 
 class PedSyncHelper {
@@ -274,6 +275,7 @@ public:
                 if (c.inCombat)            f |= NPF_IN_COMBAT | NPF_HOSTILE;
                 if (c.shooting)            f |= NPF_SHOOTING;
                 if (c.vehNet != 0)         f |= NPF_IN_VEHICLE;
+                if (!(f & (NPF_DEAD | NPF_IN_VEHICLE)) && iv::IsPedRagdoll(c.ped)) f |= NPF_RAGDOLL;
                 dst.flags = f;
                 if (c.isMission) SampleOutfit(c.ped, outfitComponent_, dst.reserved);
             }
@@ -626,6 +628,7 @@ public:
             e.killRetries     = 0;
             e.lastKnownHealth = (e.data.health > 0) ? static_cast<uint32_t>(e.data.health) : 200u;
             e.lastKnownDead = false;
+            e.knockdown = {};
             e.lastLocalHitMs = 0;
             e.lethalHitMs = 0;
             e.shootingAtPartner = false;
@@ -676,6 +679,7 @@ public:
             }
 
             const bool hostDead = (e.data.flags & NPF_DEAD) != 0;
+            if (hostDead || (e.data.flags & NPF_IN_VEHICLE)) e.knockdown = {};
             if (!hostDead) {
                 CapturePartnerHit(e, localPed, nowMs, net);
                 if (e.lastKnownDead) {
@@ -865,7 +869,12 @@ public:
                 iv::GetCharHeading(e.handle, &ch);
                 float d = Math::Dist3D(cx, cy, cz, target.posX, target.posY, target.posZ);
 
-                const bool ragdolling = iv::IsPedRagdoll(e.handle);
+                bool ragdolling = iv::IsPedRagdoll(e.handle);
+                if (e.knockdown.Observe(e.data.flags, nowMs - e.lastRecvMs, ragdolling)) {
+                    iv::SwitchPedToRagdoll(e.handle, 650u);
+                    e.lastMoveTaskMs = 0;
+                    ragdolling = true;
+                }
                 const bool inHitReact = (e.hitReactUntilMs != 0 &&
                                          static_cast<int32_t>(nowMs - e.hitReactUntilMs) < 0);
                 const bool isUnarmedBrawl = ((e.data.flags & NPF_IN_COMBAT) != 0 && desiredWep == 0);
