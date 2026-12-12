@@ -9,6 +9,7 @@
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
+#include "../shared/mission_fade_policy.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -27,8 +28,7 @@ struct DeepCounters {
     uint32_t framesInWindow = 0;
     uint32_t fpsWindowStartMs = 0;
     uint32_t lastFps = 0;
-    uint32_t fadeOutStartMs = 0;
-    bool     stuckFadeReported = false;
+    policy::MissionFadePolicy fade;
     bool     wasDead = false;
     bool     lowVmemReported = false;
 };
@@ -91,17 +91,9 @@ inline void TickFrameStats(DeepCounters& c, uint32_t nowMs, iv::Ped localPed, Ne
         EmitEvent(net, lx, ly, lz, "LOCAL_RESPAWNED");
     }
 
-    if (!iv::IsScreenFadedIn()) {
-        if (c.fadeOutStartMs == 0) {
-            c.fadeOutStartMs = nowMs;
-            c.stuckFadeReported = false;
-        } else if (!c.stuckFadeReported && (nowMs - c.fadeOutStartMs) >= 3500) {
-            c.stuckFadeReported = true;
-            EmitEvent(net, lx, ly, lz, "STUCK_FADE %ums", static_cast<unsigned>(nowMs - c.fadeOutStartMs));
-        }
-    } else {
-        c.fadeOutStartMs = 0;
-        c.stuckFadeReported = false;
+    const bool nativeCutscene = iv::HasCutsceneLoaded() && !iv::HasCutsceneFinished();
+    if (c.fade.Observe(nowMs, !iv::IsScreenFadedIn(), nativeCutscene)) {
+        EmitEvent(net, lx, ly, lz, "STUCK_FADE %ums", static_cast<unsigned>(c.fade.FadedMs()));
     }
 }
 
