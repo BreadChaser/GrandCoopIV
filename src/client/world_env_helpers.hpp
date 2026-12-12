@@ -8,6 +8,7 @@
 #include "../shared/protocol.hpp"
 #include "../shared/mission_blip_policy.hpp"
 #include "../shared/sync_policies.hpp"
+#include "../shared/vehicle_cleanup_policy.hpp"
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
 
@@ -302,6 +303,7 @@ public:
 
     void Prune(iv::Ped localPed, const Hooks& hooks,
                std::vector<iv::Ped>& tmpPeds, std::vector<iv::Vehicle>& tmpVehs) {
+        using Cleanup = policy::VehicleCleanupPolicy;
         IVHooks::Instance().SetTickPhase("world.PruneSetup");
         std::unordered_set<iv::Vehicle> keepVehs;
         std::unordered_set<iv::Ped>     keepPeds;
@@ -325,7 +327,7 @@ public:
         iv::GetCharCoordinates(localPed, &plx, &ply, &plz);
         uint32_t localInterior = 0;
         iv::GetInteriorFromChar(localPed, &localInterior);
-        const bool partnerNoMission = !iv::GetMissionFlag();
+        const bool inMission = iv::GetMissionFlag();
         iv::GetAllPedHandles(tmpPeds);
         const int pedBudget = (tmpPeds.size() > 50) ? 16 : 12;
         int removedPeds = 0;
@@ -333,29 +335,18 @@ public:
             if (removedPeds >= pedBudget) break;
             if (keepPeds.count(p)) continue;
             if (!iv::DoesCharExist(p)) continue;
-            bool isAmbient = IVHooks::Instance().IsPedAmbient(p);
-            if (isAmbient) {
-                if (iv::IsCharInAnyCar(p)) continue;
-                iv::Ped copy = p;
-                iv::DeleteChar(&copy);
-                ++removedPeds;
-                continue;
-            }
-            if (!partnerNoMission) continue;
-            // Orphaned dead corpse (e.g. leaked mission ped from earlier hot-reload/fight)
-            if (iv::IsCharDead(p)) {
-                if (iv::IsCharInAnyCar(p)) {
-                    float px = 0, py = 0, pz = 0;
-                    iv::GetCharCoordinates(p, &px, &py, &pz);
-                    iv::WarpCharFromCarToCoord(p, px, py, pz + 1.0f);
-                }
+            const bool ambient = IVHooks::Instance().IsPedAmbient(p);
+            const auto action = Cleanup::ClassifyPed(
+                iv::IsCharInAnyCar(p), ambient, inMission,
+                !ambient && !inMission && iv::IsCharDead(p), tmpPeds.size() > 52);
+            if (action == Cleanup::PedAction::Remove) {
                 iv::Ped copy = p;
                 iv::DeleteChar(&copy);
                 ++removedPeds;
                 continue;
             }
             // Under pool pressure (>52), reap distant orphaned mission-flagged peds outside local interior
-            if (tmpPeds.size() > 52 && !iv::IsCharInAnyCar(p)) {
+            if (action == Cleanup::PedAction::CheckDistance) {
                 float px = 0, py = 0, pz = 0;
                 iv::GetCharCoordinates(p, &px, &py, &pz);
                 if (Math::Dist3D(plx, ply, plz, px, py, pz) > 50.0f) {
@@ -370,7 +361,7 @@ public:
             }
         }
 
-        // Prune un-synced ambient cars > 28m away (and ambient-only occupied traffic cars > 38m away)
+        // Leave occupied traffic to the engine, even beyond streaming distance.
         IVHooks::Instance().SetTickPhase("world.PruneVehs");
         iv::GetAllVehicleHandles(tmpVehs);
         int removedVehs = 0;
@@ -382,42 +373,12 @@ public:
             float vx = 0, vy = 0, vz = 0;
             iv::GetCarCoordinates(v, &vx, &vy, &vz);
             float dist = Math::Dist3D(plx, ply, plz, vx, vy, vz);
-            if (dist < 28.0f) continue;
+            if (dist < Cleanup::kMinDistance) continue;
             iv::Ped drv = 0;
             iv::GetDriverOfCar(v, &drv);
-            uint32_t numPass = 0;
+            uint32_t numPass = UINT32_MAX; // Missing count must not look empty.
             iv::GetNumberOfPassengers(v, &numPass);
-            if (iv::DoesCharExist(drv) || numPass > 0) {
-                if (dist < 38.0f) continue;
-                // Break the ambient car/driver deadlock: only reap if ALL occupants are non-keep ambient peds
-                bool allAmbient = true;
-                std::vector<iv::Ped> occs;
-                if (iv::DoesCharExist(drv)) {
-                    if (keepPeds.count(drv) || !IVHooks::Instance().IsPedAmbient(drv)) allAmbient = false;
-                    else occs.push_back(drv);
-                }
-                if (allAmbient && numPass > 0) {
-                    uint32_t maxSeats = 0;
-                    iv::GetMaximumNumberOfPassengers(v, &maxSeats);
-                    if (maxSeats > 8) maxSeats = 8;
-                    for (uint32_t s = 0; s < maxSeats; ++s) {
-                        iv::Ped occ = 0;
-                        iv::GetCharInCarPassengerSeat(v, s, &occ);
-                        if (!iv::DoesCharExist(occ)) continue;
-                        if (keepPeds.count(occ) || !IVHooks::Instance().IsPedAmbient(occ)) {
-                            allAmbient = false;
-                            break;
-                        }
-                        occs.push_back(occ);
-                    }
-                }
-                if (!allAmbient) continue;
-                for (iv::Ped occ : occs) {
-                    iv::WarpCharFromCarToCoord(occ, vx, vy, vz + 1.5f);
-                    iv::Ped copyP = occ;
-                    iv::DeleteChar(&copyP);
-                }
-            }
+            if (!Cleanup::CanRemoveCar(dist, drv, numPass)) continue;
             iv::Vehicle copy = v;
             iv::DeleteCar(&copy);
             ++removedVehs;
