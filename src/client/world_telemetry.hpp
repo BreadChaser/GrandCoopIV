@@ -115,7 +115,7 @@ template <typename RemoteMap, typename HostVehMap, typename PartnerVehMap,
 void SendDeepTelemetry(const RemoteMap& remotes,
                        const HostVehMap& hostVehs, const PartnerVehMap& partnerVehs,
                        const HostPedMap& hostPeds, const PartnerPedMap& partnerPeds,
-                       const BlipVec& syncedBlips,
+                       const BlipVec& syncedBlips, const WorldStatePayload& sentWorld,
                        telem::DeepCounters& counters,
                        uint32_t nowMs, iv::Ped localPed, NetClient& net,
                        const Hooks& hooks,
@@ -253,32 +253,10 @@ void SendDeepTelemetry(const RemoteMap& remotes,
     // Collect active mission blips on both Host & Partner for exact objective diffing
     std::vector<telem::BlipSnap> blips;
     if (isHost) {
-        std::unordered_set<iv::Blip> ownBlips;
-        for (const auto& kv : remotes) {
-            if (kv.second.blip != 0) ownBlips.insert(kv.second.blip);
-            if (kv.second.coordBlip != 0) ownBlips.insert(kv.second.coordBlip);
-        }
-        static constexpr uint32_t kMissionSprites[] = { 0, 1, 2, 3, 4, 8, 27, 30, 56 };
-        for (uint32_t sp : kMissionSprites) {
-            iv::Blip b = iv::GetFirstBlipInfoId(sp);
-            int guard = 0;
-            while (iv::DoesBlipExist(b) && blips.size() < 4 && guard++ < 48) {
-                if (ownBlips.find(b) == ownBlips.end() && iv::GetBlipInfoIdDisplay(b) != 0) {
-                    Vec3Native bpos{};
-                    int32_t col = 0;
-                    iv::GetBlipCoords(b, &bpos);
-                    iv::GetBlipColour(b, &col);
-                    if (std::fabs(bpos.x) > 0.1f || std::fabs(bpos.y) > 0.1f) {
-                        blips.push_back({ bpos.x, bpos.y, bpos.z, iv::GetBlipSprite(b), col });
-                    }
-                }
-                b = iv::GetNextBlipInfoId(sp);
-            }
-        }
-        Vec3Native washPos{};
-        int32_t washColor = 0;
-        if (FindCleanGetawayWashBlip(iv::GetMissionFlag(), !blips.empty(), washPos, washColor)) {
-            blips.push_back({washPos.x, washPos.y, washPos.z, policy::MissionBlipPolicy::kCarWashSprite, washColor});
+        // Report the same snapshot we sent instead of scanning a different sprite list.
+        for (uint8_t i = 0; i < sentWorld.blipCount && i < 4; ++i) {
+            const auto& b = sentWorld.blips[i];
+            blips.push_back({b.x, b.y, b.z, b.sprite, b.color});
         }
     } else {
         for (iv::Blip b : syncedBlips) {
@@ -287,7 +265,7 @@ void SendDeepTelemetry(const RemoteMap& remotes,
             int32_t col = 0;
             iv::GetBlipCoords(b, &bpos);
             iv::GetBlipColour(b, &col);
-            blips.push_back({ bpos.x, bpos.y, bpos.z, iv::GetBlipSprite(b), col });
+            blips.push_back({ bpos.x, bpos.y, bpos.z, iv::GetBlipSprite(b), policy::BlipColourPolicy::HudColourToBlipColour(col) });
         }
     }
 

@@ -92,15 +92,6 @@ inline void QuatSlerp(float ax, float ay, float az, float aw,
 
 } // namespace Math
 
-// Host capture policy shared with the portable story-marker tests.
-inline bool ShouldCaptureStoryBlip(uint32_t infoType, bool inMission) {
-    return policy::MissionBlipPolicy::CanCapture(infoType, inMission);
-}
-
-inline bool IsStoryBlipMissionObjective(uint32_t infoType, bool inMission) {
-    return policy::MissionBlipPolicy::IsMissionObjective(infoType, inMission);
-}
-
 // Clean Getaway uses the existing wash icon as its objective until the lockup blip returns.
 inline bool FindCleanGetawayWashBlip(bool inMission, bool hasObjective, Vec3Native& pos, int32_t& color) {
     using Policy = policy::MissionBlipPolicy;
@@ -121,6 +112,64 @@ inline bool FindCleanGetawayWashBlip(bool inMission, bool hasObjective, Vec3Nati
     return false;
 }
 
+template <typename RemoteMap>
+inline void CaptureWorldBlips(const RemoteMap& remotes, WorldStatePayload& ws) {
+    // Collect active mission/objective blips (exclude our own remote player blips)
+    std::unordered_set<iv::Blip> ownBlips;
+    for (const auto& kv : remotes) {
+        if (kv.second.blip != 0) ownBlips.insert(kv.second.blip);
+        if (kv.second.coordBlip != 0) ownBlips.insert(kv.second.coordBlip);
+    }
+
+    uint8_t count = 0;
+    using Policy = policy::MissionBlipPolicy;
+    for (uint32_t sp : Policy::kSprites) {
+        if (count == MAX_SYNCED_BLIPS) break;
+        iv::Blip b = iv::GetFirstBlipInfoId(sp);
+        int guard = 0;
+        while (iv::DoesBlipExist(b) && count < MAX_SYNCED_BLIPS && guard++ < 64) {
+            if (ownBlips.find(b) == ownBlips.end() && iv::GetBlipInfoIdDisplay(b) != 0) {
+                Vec3Native pos{};
+                int32_t col = 0;
+                iv::GetBlipCoords(b, &pos);
+                iv::GetBlipColour(b, &col);
+                if (std::fabs(pos.x) > 0.1f || std::fabs(pos.y) > 0.1f) {
+                    const auto sprite = static_cast<uint8_t>(iv::GetBlipSprite(b));
+                    bool dup = false;
+                    for (uint8_t k = 0; k < count; ++k) {
+                        if (Policy::Duplicate(sprite, ws.blips[k].sprite, Math::Dist3D(ws.blips[k].x, ws.blips[k].y, ws.blips[k].z,
+                                         pos.x, pos.y, pos.z))) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        auto& dst = ws.blips[count++];
+                        dst.x         = pos.x;
+                        dst.y         = pos.y;
+                        dst.z         = pos.z;
+                        dst.color     = policy::BlipColourPolicy::HudColourToBlipColour(col);
+                        dst.sprite    = sprite;
+                        dst.isMission = Policy::IsMissionObjective(sprite, ws.inMission != 0) ? 1 : 0;
+                    }
+                }
+            }
+            b = iv::GetNextBlipInfoId(sp);
+        }
+    }
+    // Contact icons do not displace the scripted car-wash objective.
+    bool hasObjective = false;
+    for (uint8_t i = 0; i < count; ++i) hasObjective |= ws.blips[i].isMission != 0;
+    Vec3Native washPos{};
+    int32_t washColor = 0;
+    if (count < MAX_SYNCED_BLIPS && FindCleanGetawayWashBlip(ws.inMission != 0, hasObjective, washPos, washColor)) {
+        ws.blips[count++] = {washPos.x, washPos.y, washPos.z,
+                            policy::BlipColourPolicy::HudColourToBlipColour(washColor),
+                            policy::MissionBlipPolicy::kCarWashSprite, 1, 0};
+    }
+    ws.blipCount = count;
+}
+
 // ---------------------------------------------------------------------------
 // MissionBlipSync: applies Host mission/objective blips on the Partner while
 // diffing against the previous set so the active GPS route never flickers.
@@ -134,7 +183,7 @@ public:
             for (uint8_t i = 0; i < cnt; ++i) {
                 const auto& a = ws.blips[i];
                 const auto& b = lastBlips_[i];
-                if (a.color != b.color || a.sprite != b.sprite || a.isMission != b.isMission ||
+                if (!iv::DoesBlipExist(blips_[i]) || a.color != b.color || a.sprite != b.sprite || a.isMission != b.isMission ||
                     Math::Dist3D(a.x, a.y, a.z, b.x, b.y, b.z) > 2.5f) {
                     unchanged = false;
                     break;

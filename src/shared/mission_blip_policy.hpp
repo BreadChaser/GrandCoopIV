@@ -7,16 +7,25 @@ namespace gciv::policy {
 struct MissionBlipPolicy {
     static constexpr uint32_t kCarWashSprite = 91u;
 
-    // Blip info type 5 is used for contact/story-giver map icons. These remain
-    // useful in free roam, when there is no active mission flag to classify them.
-    static constexpr uint32_t kStoryGiverInfoType = 5u;
+    // GET_FIRST_BLIP_INFO_ID iterates radar sprites (IV SDK eRadarSprite).
+    // Keep objectives ahead of contacts when the 12-slot packet fills up.
+    static constexpr uint32_t kFaustin = 28;
+    static constexpr uint32_t kSprites[] = {
+        0, 1, 2, 3, 4, 5, 8, kFaustin, 27, 30, 56,
+        23, 25, 26, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45
+    };
 
-    static constexpr bool CanCapture(uint32_t infoType, bool inMission) {
-        return inMission || infoType == kStoryGiverInfoType;
+    static constexpr bool IsContact(uint32_t sprite) {
+        return sprite == 23 || (sprite >= 25 && sprite <= 28) ||
+               (sprite >= 31 && sprite <= 45);
     }
 
-    static constexpr bool IsMissionObjective(uint32_t infoType, bool inMission) {
-        return inMission || infoType == 0u || infoType == 8u;
+    static constexpr bool IsMissionObjective(uint32_t sprite, bool inMission) {
+        return !IsContact(sprite) && (inMission || sprite == 0 || sprite == 8);
+    }
+
+    static constexpr bool Duplicate(uint32_t a, uint32_t b, float distance) {
+        return distance < 2.0f && (a == b || (!IsContact(a) && !IsContact(b)));
     }
 
     static constexpr bool CanUseCarWash(bool inMission, bool hasObjective, int32_t hudColor) {

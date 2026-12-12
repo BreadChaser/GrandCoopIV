@@ -1,23 +1,23 @@
 #include "../src/shared/mission_blip_policy.hpp"
-
-#include <cstdio>
+#include <algorithm>
+#include <cassert>
+#include <iterator>
 
 int main() {
-    using gciv::policy::MissionBlipPolicy;
-    int failures = 0;
-    const auto check = [&failures](bool ok, const char* name) {
-        if (!ok) {
-            std::fprintf(stderr, "FAIL: %s\n", name);
-            ++failures;
-        }
+    using P = gciv::policy::MissionBlipPolicy;
+    const auto captured = [](unsigned sprite) {
+        return std::count(std::begin(P::kSprites), std::end(P::kSprites), sprite) == 1;
     };
-
-    check(MissionBlipPolicy::CanCapture(5u, false), "free-roam story giver captured");
-    check(!MissionBlipPolicy::CanCapture(1u, false), "free-roam ambient category ignored");
-    check(MissionBlipPolicy::CanCapture(1u, true), "mission blips captured");
-    check(!MissionBlipPolicy::IsMissionObjective(5u, false), "story giver does not claim objective route");
-    check(MissionBlipPolicy::IsMissionObjective(5u, true), "active mission blips remain objectives");
-    check(MissionBlipPolicy::IsMissionObjective(0u, false), "waypoint remains a routed objective");
-    check(MissionBlipPolicy::IsMissionObjective(8u, false), "pickup remains a routed objective");
-    return failures == 0 ? 0 : 1;
+    for (unsigned id : {0, 1, 2, 3, 4, 5, 8, 23, 26, 27, 28, 30, 56})
+        assert(captured(id));
+    assert(!P::IsContact(5));
+    assert(P::IsContact(28));
+    assert(!P::IsMissionObjective(28, false));
+    assert(!P::IsMissionObjective(28, true));
+    assert(P::IsMissionObjective(5, true));
+    assert(P::IsMissionObjective(8, false));
+    assert(!P::Duplicate(28, 8, 0.0f));
+    assert(P::Duplicate(28, 28, 1.0f));
+    assert(P::Duplicate(3, 4, 1.0f));
+    assert(!P::Duplicate(3, 4, 3.0f));
 }

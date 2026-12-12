@@ -1291,56 +1291,7 @@ private:
         }
         std::strncpy(ws.missionHint, hint.c_str(), sizeof(ws.missionHint) - 1);
 
-        // Collect active mission/objective blips (exclude our own remote player blips)
-        std::unordered_set<iv::Blip> ownBlips;
-        for (const auto& kv : remoteSync_.Players()) {
-            if (kv.second.blip != 0) ownBlips.insert(kv.second.blip);
-            if (kv.second.coordBlip != 0) ownBlips.insert(kv.second.coordBlip);
-        }
-
-        uint8_t count = 0;
-        static constexpr uint32_t kMissionSprites[] = { 0, 1, 2, 3, 4, 5, 8, 27, 30, 56 };
-        for (uint32_t sp : kMissionSprites) {
-            if (!ShouldCaptureStoryBlip(sp, ws.inMission != 0)) continue;
-            iv::Blip b = iv::GetFirstBlipInfoId(sp);
-            int guard = 0;
-            while (iv::DoesBlipExist(b) && count < MAX_SYNCED_BLIPS && guard++ < 64) {
-                if (ownBlips.find(b) == ownBlips.end() && iv::GetBlipInfoIdDisplay(b) != 0) {
-                    Vec3Native pos{};
-                    int32_t col = 0;
-                    iv::GetBlipCoords(b, &pos);
-                    iv::GetBlipColour(b, &col);
-                    if (std::fabs(pos.x) > 0.1f || std::fabs(pos.y) > 0.1f) {
-                        bool dup = false;
-                        for (uint8_t k = 0; k < count; ++k) {
-                            if (Math::Dist3D(ws.blips[k].x, ws.blips[k].y, ws.blips[k].z,
-                                             pos.x, pos.y, pos.z) < 2.0f) {
-                                dup = true;
-                                break;
-                            }
-                        }
-                        if (!dup) {
-                            auto& dst = ws.blips[count++];
-                            dst.x         = pos.x;
-                            dst.y         = pos.y;
-                            dst.z         = pos.z;
-                            dst.color     = policy::BlipColourPolicy::HudColourToBlipColour(col);
-                            dst.sprite    = static_cast<uint8_t>(iv::GetBlipSprite(b) & 0xFF);
-                            dst.isMission = IsStoryBlipMissionObjective(sp, ws.inMission != 0) ? 1 : 0;
-                        }
-                    }
-                }
-                b = iv::GetNextBlipInfoId(sp);
-            }
-        }
-        Vec3Native washPos{};
-        int32_t washColor = 0;
-        if (FindCleanGetawayWashBlip(ws.inMission != 0, count != 0, washPos, washColor)) {
-            ws.blips[count++] = {washPos.x, washPos.y, washPos.z,
-                                policy::BlipColourPolicy::HudColourToBlipColour(washColor),
-                                policy::MissionBlipPolicy::kCarWashSprite, 1, 0};
-        }
-        ws.blipCount = count;
+        CaptureWorldBlips(remoteSync_.Players(), ws);
         lastWorldState_ = ws;
         hasWorldState_  = true;
         net.SendUnreliable(MsgType::WorldState, ws);
@@ -1462,7 +1413,7 @@ private:
     void SendDeepTelemetry(uint32_t nowMs, iv::Ped localPed, NetClient& net) {
         worldtelem::SendDeepTelemetry(
             remoteSync_.Players(), vehicleSync_.HostVehNetToHandle(), vehicleSync_.PartnerVehicles(),
-            pedSync_.HostPedNetToHandle(), pedSync_.PartnerPeds(), missionBlips_.Blips(), deepCounters_,
+            pedSync_.HostPedNetToHandle(), pedSync_.PartnerPeds(), missionBlips_.Blips(), lastWorldState_, deepCounters_,
             nowMs, localPed, net, MakeTelemetryHooks(), tmpPeds_, tmpVehs_);
     }
 #endif
