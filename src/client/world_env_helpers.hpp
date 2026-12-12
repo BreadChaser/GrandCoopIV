@@ -92,6 +92,15 @@ inline void QuatSlerp(float ax, float ay, float az, float aw,
 
 } // namespace Math
 
+// Host capture policy shared with the portable story-marker tests.
+inline bool ShouldCaptureStoryBlip(uint32_t infoType, bool inMission) {
+    return policy::MissionBlipPolicy::CanCapture(infoType, inMission);
+}
+
+inline bool IsStoryBlipMissionObjective(uint32_t infoType, bool inMission) {
+    return policy::MissionBlipPolicy::IsMissionObjective(infoType, inMission);
+}
+
 // Clean Getaway uses the existing wash icon as its objective until the lockup blip returns.
 inline bool FindCleanGetawayWashBlip(bool inMission, bool hasObjective, Vec3Native& pos, int32_t& color) {
     using Policy = policy::MissionBlipPolicy;

@@ -1299,8 +1299,9 @@ private:
         }
 
         uint8_t count = 0;
-        static constexpr uint32_t kMissionSprites[] = { 0, 1, 2, 3, 4, 8, 27, 30, 56 };
+        static constexpr uint32_t kMissionSprites[] = { 0, 1, 2, 3, 4, 5, 8, 27, 30, 56 };
         for (uint32_t sp : kMissionSprites) {
+            if (!ShouldCaptureStoryBlip(sp, ws.inMission != 0)) continue;
             iv::Blip b = iv::GetFirstBlipInfoId(sp);
             int guard = 0;
             while (iv::DoesBlipExist(b) && count < MAX_SYNCED_BLIPS && guard++ < 64) {
@@ -1325,7 +1326,7 @@ private:
                             dst.z         = pos.z;
                             dst.color     = policy::BlipColourPolicy::HudColourToBlipColour(col);
                             dst.sprite    = static_cast<uint8_t>(iv::GetBlipSprite(b) & 0xFF);
-                            dst.isMission = (ws.inMission || sp == 0 || sp == 8) ? 1 : 0;
+                            dst.isMission = IsStoryBlipMissionObjective(sp, ws.inMission != 0) ? 1 : 0;
                         }
                     }
                 }
