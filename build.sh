@@ -60,7 +60,7 @@ if [[ -f src/client/payload_main.cpp ]]; then
     cp dist/client/GrandCoopIV.Client.dll dist/server/windows/client/GrandCoopIV.Client.dll
 fi
 
-RELEASE_VER="${RELEASE_VER:-v1_0_8}"
+RELEASE_VER="${RELEASE_VER:-v1_0_9}"
 rm -rf dist/tools dist/server-template dist/.pkg "dist/GrandCoopIV-${RELEASE_VER}.zip"
 cp -r tools dist/tools
 cp -r server-template dist/server-template
