@@ -25,6 +25,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `ped_regroup_policy.hpp` — interior room assignment and model request cleanup.
   - `vehicle_cleanup_policy.hpp` — keep occupied vehicles out of traffic cleanup.
   - `vehicle_authority_policy.hpp` — driver handoff, motion and engine damage reconciliation.
+  - `seat_swap_policy.hpp` — targeted driver and passenger exchanges, transition order and timeout.
   - `vehicle_seat_policy.hpp` — validates NPC seat claims against current occupancy and snapshot age.
 - `tools/first_person.py` — optional CE .59 camera setup check and explicit INI edits.
   See `docs/first-person.md` and run `python3 -B tests/test_first_person.py`.

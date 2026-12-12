@@ -8,10 +8,32 @@ int main() {
     auto check = [&](bool ok, const char* name) {
         if (!ok) { std::printf("FAIL %s\n", name); ++failures; }
     };
-    check(SeatSwapPolicy::CanStart(true, true, true, true, true, false), "start.passenger_with_driver");
-    check(!SeatSwapPolicy::CanStart(true, true, true, false, true, false), "start.same_vehicle_required");
-    check(!SeatSwapPolicy::CanStart(true, false, true, true, true, false), "start.requester_must_be_passenger");
-    check(!SeatSwapPolicy::CanStart(true, true, true, true, true, true), "start.cutscene_blocked");
+    using S = SeatSwapPolicy;
+    for (int seat = 0; seat < 8; ++seat) {
+        check(S::CanStart(seat, -1, true, false), "passenger starts");
+        check(S::AcceptStart(S::Offer, seat, -1, false), "driver offers");
+        check(S::AcceptStart(S::Request, -1, seat, false), "driver accepts passenger request");
+        check(!S::AcceptStart(S::Request, -1, seat, true), "duplicate cannot reset pending swap");
+    }
+    check(S::CanExchange(0, 0, -1), "two seats without reservations");
+    check(!S::CanExchange(1, 0, -1), "story passenger needs the vacated seat");
+    check(S::CanExchange(1, 0, 1), "spare seat avoids story passenger");
+    check(!S::CanExchange(2, 0, 1), "spare seat reserved");
+    check(!S::CanExchange(256, 0, 1), "story driver reserved");
+    check(!S::CanStart(-1, -2, true, false), "missing passenger");
+    check(!S::CanStart(0, 1, true, false), "two passengers");
+    check(!S::CanStart(-1, 0, false, false), "moving car");
+    check(!S::CanStart(0, -1, true, true), "cutscene");
+    check(S::AcceptNext(S::Request, S::PeerSeated), "spare seat");
+    check(S::AcceptNext(S::Request, S::NeedVacate), "full car");
+    check(S::AcceptNext(S::NeedVacate, S::Vacated), "driver sees exit");
+    check(S::AcceptNext(S::Vacated, S::PeerSeated), "driver moved");
+    check(S::AcceptNext(S::PeerSeated, S::DriverTaken), "passenger took wheel");
+    check(S::AcceptNext(S::DriverTaken, S::Confirmed), "driver confirmed");
+    check(S::AcceptNext(S::Confirmed, S::Confirmed), "passenger confirmed");
+    check(!S::AcceptNext(S::DriverTaken, S::NeedVacate), "delayed exit ignored");
+    check(!S::AcceptNext(S::Request, S::Confirmed), "premature success ignored");
+    check(S::IsLive(UINT32_MAX-500, 100), "clock wrap");
     check(SeatSwapPolicy::IsTargeted(7, 7, 9, 9, 22, 22), "routing.exact_peer_and_vehicle");
     check(!SeatSwapPolicy::IsTargeted(0, 7, 9, 9, 22, 22), "routing.broadcast_rejected");
     check(!SeatSwapPolicy::IsTargeted(7, 7, 10, 9, 22, 22), "routing.unrelated_peer_rejected");
@@ -25,8 +47,5 @@ int main() {
     check(SeatSwapPolicy::IsPeerOccupancyVerified(true, true, true, true), "occupancy.verified");
     check(!SeatSwapPolicy::IsPeerOccupancyVerified(true, true, true, false), "occupancy.entity_seat_mismatch");
     check(!SeatSwapPolicy::IsPeerOccupancyVerified(false, true, true, true), "occupancy.stale_state_rejected");
-    check(SeatSwapPolicy::CanBeginPassengerRequest(true, true, true, true, false), "request.stationary_verified_driver");
-    check(!SeatSwapPolicy::CanBeginPassengerRequest(true, true, true, false, false), "request.moving_vehicle_blocked");
-    check(!SeatSwapPolicy::CanBeginPassengerRequest(true, true, true, true, true), "request.cutscene_blocked");
     return failures == 0 ? 0 : 1;
 }
