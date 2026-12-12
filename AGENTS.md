@@ -21,6 +21,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `ped_combat_policy.hpp` — partner hit attribution, host damage, and NPC retaliation bounds.
   - `player_damage_policy.hpp` — friendly-fire relay, respawn and damage-source rules.
   - `vehicle_seat_policy.hpp` — validates NPC seat claims against current occupancy and snapshot age.
+- `tools/first_person.py` — optional CE .59 camera setup check and explicit INI edits.
+  See `docs/first-person.md` and run `python3 -B tests/test_first_person.py`.
 - `tests/check_package.py` — checks packaged files against the clean release manifest.
 - `src/server/main.cpp` — standalone relay server (Linux + 32-bit Windows builds).
 - `src/client/` — game-side code, all headers are include-once-per-TU style:

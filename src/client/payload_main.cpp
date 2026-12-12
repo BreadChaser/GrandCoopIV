@@ -48,6 +48,10 @@ public:
                  static_cast<uint32_t>(hostApi_.loadedPayloadHash >> 32),
                  static_cast<uint32_t>(hostApi_.loadedPayloadHash & 0xFFFFFFFFu));
 
+        if (GetModuleHandleW(L"FirstPersonCutscene.asi")) {
+            GCIV_LOG("Payload: FirstPersonCutscene.asi loaded. Reserve F7 for co-op, use ToggleKey=F3.");
+        }
+
         cfg_.Load();
         if (hostApi_.serverIp[0] != '\0') {
             cfg_.serverIp = hostApi_.serverIp;

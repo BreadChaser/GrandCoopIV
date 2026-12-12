@@ -213,6 +213,8 @@ player should close the game and replace `plugins/GrandCoopIV.asi` before joinin
    the server updates), `GrandCoopIV.asi` automatically downloads and hot-loads
    `GrandCoopIV.Client.dll` into `plugins/GrandCoopIV_cache/`.
 
+For an optional local camera on CE 1.2.0.59, see [First Person Overhaul IV setup](docs/first-person.md).
+
 **Server host (only one person)**
 
 1. From `GrandCoopIV-v1_0_9.zip`, extract `server/windows/` (Windows) or
