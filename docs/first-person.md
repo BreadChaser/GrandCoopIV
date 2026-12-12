@@ -16,7 +16,7 @@ Keep the usual Proton launch options if testing .59.
 2. Reserve **F7** for co-op. In the camera INI under `[General]`, set
    `ToggleKey = F3`, `StartEnabled = 0` and `DebugMode = 0`.
    The optional Python 3 helper checks the executable file version, file presence
-   and these settings. Run from the Grand Coop IV source folder (Windows can use
+   and these settings. Run from the extracted Grand Coop IV ZIP or source folder (Windows can use
    `py -3`). Omit `--apply` for a read-only check.
 
    ```sh

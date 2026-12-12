@@ -4,6 +4,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+python3 -B tests/test_first_person.py
+
 mkdir -p dist/server/linux/client dist/server/windows/client dist/client dist/tests
 
 echo "[build] Compiling Linux server -> dist/server/linux/GrandCoopIV.Server"
@@ -63,7 +65,8 @@ fi
 
 RELEASE_VER="${RELEASE_VER:-v1_0_9}"
 rm -rf dist/tools dist/server-template dist/.pkg "dist/GrandCoopIV-${RELEASE_VER}.zip"
-cp -r tools dist/tools
+mkdir -p dist/tools
+cp tools/setup-{client,server}.{bat,ps1,sh} tools/first_person.py dist/tools/
 cp -r server-template dist/server-template
 mkdir -p dist/.pkg/client
 cp dist/client/GrandCoopIV.asi dist/.pkg/client/GrandCoopIV.asi
@@ -78,8 +81,10 @@ cp dist/server/linux/GrandCoopIV.Server dist/.pkg/server/linux/
 cp dist/server/windows/GrandCoopIV.Server.exe dist/.pkg/server/windows/
 cp -r dist/server-template dist/.pkg/server-template
 cp -r dist/tools dist/.pkg/tools
+mkdir -p dist/.pkg/docs
+cp docs/first-person.md dist/.pkg/docs/
 echo "[build] Packaging dist/GrandCoopIV-${RELEASE_VER}.zip"
-(cd dist/.pkg && python3 -m zipfile -c "../GrandCoopIV-${RELEASE_VER}.zip" client server server-template tools)
+(cd dist/.pkg && python3 -m zipfile -c "../GrandCoopIV-${RELEASE_VER}.zip" client server server-template tools docs)
 python3 tests/check_package.py "dist/GrandCoopIV-${RELEASE_VER}.zip"
 rm -rf dist/.pkg
 ls -lh dist/client/GrandCoopIV.asi dist/client/GrandCoopIV.Client.dll "dist/GrandCoopIV-${RELEASE_VER}.zip"

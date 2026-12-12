@@ -4,6 +4,8 @@ import sys
 from zipfile import ZipFile
 
 expected = {
+    "tools/first_person.py": Path("tools/first_person.py"),
+    "docs/first-person.md": Path("docs/first-person.md"),
     "client/GrandCoopIV.asi": Path("dist/client/GrandCoopIV.asi"),
     "server-template/GrandCoopIV.Server.ini": Path("server-template/GrandCoopIV.Server.ini"),
 }
