@@ -10,6 +10,7 @@
 #include "script_obj_pickup_sync.hpp"
 #include "script_native_hook.hpp"
 #include "../shared/protocol.hpp"
+#include "../shared/landmark_interior.hpp"
 #include "../shared/cutscene_policy.hpp"
 #include "../shared/sync_policies.hpp"
 
@@ -529,7 +530,7 @@ public:
         objPickup_.ReplayToPartners(net, targetPlayerId);
         // Probe Host's Roman Cab Depot (+ LOD) & Hove Beach Apartment intact/burnt state
         // using verified brook_s.wpl coords & models so joining Partners match Host immediately!
-        for (const auto& lm : kLandmarks_) {
+        for (const auto& lm : policy::kLandmarks) {
             uint32_t intactH = iv::Joaat(lm.intactName);
             uint32_t burntH  = iv::Joaat(lm.burntName);
             uint64_t kIntact = (static_cast<uint64_t>(burntH) << 32) | static_cast<uint64_t>(intactH);
@@ -698,17 +699,13 @@ public:
                 uint64_t key = (static_cast<uint64_t>(fromM) << 32) | static_cast<uint64_t>(toM);
                 uint64_t revKey = (static_cast<uint64_t>(toM) << 32) | static_cast<uint64_t>(fromM);
                 partnerSwaps_.erase(revKey);
-                if (partnerSwaps_.size() < 32u || partnerSwaps_.count(key)) {
-                    partnerSwaps_[key] = SwapRecord{ cmd.x, cmd.y, cmd.z, rad, fromM, toM };
-                }
+                SwapRecord swap{ cmd.x, cmd.y, cmd.z, rad, fromM, toM };
                 bool hadFrom = HasBuildingModelNear(cmd.x, cmd.y, cmd.z, rad, fromM);
                 iv::SwapNearestBuildingModel(cmd.x, cmd.y, cmd.z, rad, fromM, toM);
                 bool hasTo = HasBuildingModelNear(cmd.x, cmd.y, cmd.z, rad, toM);
-                // When restoring an intact landmark (Cab Depot / Apartment), also re-activate its interior
-                if (toM == 0x508968BBu || toM == 0xB073342Cu) {
-                    uint32_t intr = 0;
-                    iv::GetInteriorAtCoords(cmd.x, cmd.y, cmd.z, &intr);
-                    if (intr != 0) iv::ActivateInterior(intr, true);
+                if (!partnerInCutscene) swap.RestoreInterior();
+                if (partnerSwaps_.size() < 32u || partnerSwaps_.count(key)) {
+                    partnerSwaps_[key] = swap;
                 }
                 GCIV_LOG("ScriptEnvSync: Partner applied SWAP_NEAREST_BUILDING_MODEL(0x%X -> 0x%X r=%.0f hadFrom=%d hasTo=%d)",
                          fromM, toM, rad, hadFrom ? 1 : 0, hasTo ? 1 : 0);
@@ -787,23 +784,22 @@ public:
         if (!partnerInCutscene && !partnerSwaps_.empty() &&
             (lastPartnerSwapMs_ == 0 || (nowMs - lastPartnerSwapMs_) >= 2000u)) {
             lastPartnerSwapMs_ = nowMs;
-            for (const auto& kv : partnerSwaps_) {
-                const SwapRecord& rec = kv.second;
+            for (auto& kv : partnerSwaps_) {
+                SwapRecord& rec = kv.second;
                 float dx = rec.x - lx, dy = rec.y - ly, dz = rec.z - lz;
                 if ((dx * dx + dy * dy + dz * dz) <= 240.0f * 240.0f) {
                     bool hadFrom = HasBuildingModelNear(rec.x, rec.y, rec.z, rec.radius, rec.fromModel);
                     iv::SwapNearestBuildingModel(rec.x, rec.y, rec.z, rec.radius, rec.fromModel, rec.toModel);
+                    if (hadFrom) rec.interiorHandle = 0;
+                    rec.RestoreInterior();
                     if (hadFrom && net && net->IsConnected()) {
                         bool hasTo = HasBuildingModelNear(rec.x, rec.y, rec.z, rec.radius, rec.toModel);
-                        if (rec.toModel == 0x508968BBu || rec.toModel == 0xB073342Cu) {
-                            uint32_t intr = 0;
-                            iv::GetInteriorAtCoords(rec.x, rec.y, rec.z, &intr);
-                            if (intr != 0) iv::ActivateInterior(intr, true);
-                        }
                         telem::EmitEvent(*net, rec.x, rec.y, rec.z,
                                          "SCR_BS_RE %X->%X to=%d",
                                          rec.fromModel, rec.toModel, hasTo ? 1 : 0);
                     }
+                } else {
+                    rec.interiorHandle = 0;
                 }
             }
         }
@@ -865,6 +861,11 @@ private:
         float    radius    = 60.0f;
         uint32_t fromModel = 0;
         uint32_t toModel   = 0;
+        uint32_t interiorHandle = 0;
+
+        void RestoreInterior() {
+            policy::RestoreLandmarkInterior(toModel, interiorHandle, iv::GetInteriorAtCoords, iv::ActivateInterior);
+        }
     };
 
     void LocateCutsceneSkipPatchSite() {
@@ -1373,7 +1374,7 @@ private:
         // Exact coordinates & model hashes verified from pc/data/maps/east/brook_s.wpl + east_xr.ide + brook_s.ide:
         //   Roman's Cab Depot:      (808.31, -273.73, 18.34) rh5a_ksun <-> rh5aburnt_ksun (+ LOD)
         //   Roman's Hove Beach Apt: (886.09, -497.56, 24.08) rt4_she_ksun <-> rt4_she_fire_ksun
-        for (const auto& lm : kLandmarks_) {
+        for (const auto& lm : policy::kLandmarks) {
             float dx = lm.x - lx, dy = lm.y - ly, dz = lm.z - lz;
             if ((dx * dx + dy * dy + dz * dz) > 220.0f * 220.0f) continue;
             uint32_t intactH = iv::Joaat(lm.intactName);
@@ -1408,17 +1409,6 @@ private:
         }
     }
 
-    struct LandmarkPair {
-        float x, y, z;
-        float intrX, intrY, intrZ;
-        const char* intactName;
-        const char* burntName;
-    };
-    static constexpr LandmarkPair kLandmarks_[3] = {
-        { 808.31f, -273.73f, 18.34f, 815.5f, -256.0f, 15.5f, "rh5a_ksun",      "rh5aburnt_ksun"      }, // Roman's Cab Depot
-        { 808.31f, -273.73f, 18.34f, 815.5f, -256.0f, 15.5f, "lod_rh5a2_ksun", "lod_rh5aburnt_ksun"  }, // Roman's Cab Depot LOD
-        { 886.09f, -497.56f, 24.08f, 891.0f, -499.0f, 19.4f, "rt4_she_ksun",   "rt4_she_fire_ksun"   }, // Roman's Hove Beach Apt
-    };
     struct SwapLogEntry {
         uint32_t fromM = 0, toM = 0;
         bool     hadFrom = false, hasTo = false;

@@ -22,6 +22,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `ped_combat_policy.hpp` — partner hit attribution, host damage, and NPC retaliation bounds.
   - `player_damage_policy.hpp` — friendly-fire relay, respawn and damage-source rules.
   - `wanted_policy.hpp` — share new partner wanted levels and reconcile host reductions.
+  - `landmark_interior.hpp` — shared landmark locations and partner interior activation.
   - `ped_regroup_policy.hpp` — interior room assignment and model request cleanup.
   - `vehicle_cleanup_policy.hpp` — keep occupied vehicles out of traffic cleanup.
   - `vehicle_authority_policy.hpp` — driver handoff, motion and engine damage reconciliation.
