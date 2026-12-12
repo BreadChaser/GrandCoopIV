@@ -32,8 +32,10 @@ struct CutsceneStagePolicy {
         return (stage == 1 || stage == 2 || stage == 3) && hostEnded && !hasQueuedNext;
     }
 
-    static bool ShouldQueueReplacement(int stage) {
-        return stage == 3 || stage == 4 || stage == 6 || stage == 7 || stage == 8;
+    static bool ShouldQueueReplacement(int stage, bool hasQueuedNext = false) {
+        // Standby can receive STOP A, preload B, START C in one tick. Replace
+        // B in the queue or its pending load will supersede C during init.
+        return hasQueuedNext || stage == 3 || stage == 4 || stage == 6 || stage == 7 || stage == 8;
     }
 
     static bool CanClearNativeCutscene(bool playbackStarted, bool nativeFinished) {

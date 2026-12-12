@@ -29,6 +29,13 @@ struct ScriptedCameraPolicy {
         return activityActive && !namedScene && !paused && hasDrawCam;
     }
 
+    // The host refreshes at 20 Hz. After a fade or scene boundary require a
+    // fresh sample even if the unreliable stop was lost inside the expiry window.
+    static bool KeepPose(MissionCameraPayload& pose, uint32_t age, bool blocked) {
+        if (blocked || age >= ExpiryMs) pose = {};
+        return pose.active != 0;
+    }
+
     static bool CanView(const MissionCameraPayload& pose, uint32_t age,
                         float x, float y, float z, bool localScene, bool foreignCamera) {
         if (!pose.active || age >= ExpiryMs || localScene || foreignCamera) return false;

@@ -281,7 +281,7 @@ public:
             // An initialized native cutscene owns the engine until teardown. A replacement
             // can queue here and let TickPartner finish the load/playback before clearing it.
             if (partnerScene_.pending ||
-                policy::CutsceneStagePolicy::ShouldQueueReplacement(partnerCutsceneStage_)) {
+                policy::CutsceneStagePolicy::ShouldQueueReplacement(partnerCutsceneStage_, HasQueuedCutscene())) {
                 QueueCutscene(reqName, ceX, ceY, ceZ, true);
                 return;
             }

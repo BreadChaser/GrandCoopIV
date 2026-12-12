@@ -104,7 +104,7 @@ private:
     void TickPartner(uint32_t nowMs, bool enabled, Policy::SceneBlock scene, bool paused) {
         const bool blocked = !enabled || scene.blocksPlayback || paused || !iv::IsScreenFadedIn() ||
                              remotePose_.episode != LocalEpisode();
-        if (blocked || !remotePose_.active || nowMs - receivedMs_ >= Policy::ExpiryMs) {
+        if (!Policy::KeepPose(remotePose_, nowMs - receivedMs_, blocked)) {
             ReleaseCamera(scene.preservesNativeCamera);
             return;
         }
