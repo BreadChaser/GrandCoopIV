@@ -29,6 +29,18 @@ struct PedCombatPolicy {
         bool lethal = false;
     };
 
+    // CaptureHit has just sampled this replica. Advance its baseline along with
+    // the scripted injury so the next frame cannot echo that loss to the host.
+    static bool ReconcileLivingHealth(int hostHp, uint32_t holdUntil, uint32_t now,
+                                      uint32_t& sampledHp) {
+        if (hostHp <= 0 || hostHp > 1000 ||
+            (holdUntil && static_cast<int32_t>(now - holdUntil) < 0)) return false;
+        const auto target = static_cast<uint32_t>(hostHp);
+        if (sampledHp == target) return false;
+        sampledHp = target;
+        return true;
+    }
+
     static Hit CaptureHit(uint32_t previousHealth, uint32_t health, bool wasDead,
                           bool dead, bool damagedByLocal) {
         if (!damagedByLocal || wasDead) return {};

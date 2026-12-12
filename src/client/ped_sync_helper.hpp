@@ -753,15 +753,9 @@ public:
                 ++it;
                 continue;
             }
-            if (e.data.health >= 101 && e.data.health <= 1000 &&
-                (e.hitReactUntilMs == 0 || static_cast<int32_t>(nowMs - e.hitReactUntilMs) >= 0)) {
-                uint32_t curHp = 200;
-                iv::GetCharHealth(e.handle, &curHp);
-                uint32_t hostHp = static_cast<uint32_t>(e.data.health);
-                if (curHp != hostHp) {
-                    iv::SetCharHealth(e.handle, hostHp);
-                    e.lastKnownHealth = hostHp;
-                }
+            if (policy::PedCombatPolicy::ReconcileLivingHealth(
+                    e.data.health, e.hitReactUntilMs, nowMs, e.lastKnownHealth)) {
+                iv::SetCharHealth(e.handle, e.lastKnownHealth);
             }
 
             // Weapon & ammo hygiene (sanitize via policy, showNow=true, re-equip if holstered, top up ammo)
