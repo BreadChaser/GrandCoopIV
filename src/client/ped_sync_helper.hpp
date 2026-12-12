@@ -9,6 +9,7 @@
 #include "../shared/mission_ped_outfit.hpp"
 #include "../shared/mission_combat_objectives.hpp"
 #include "../shared/ped_combat_policy.hpp"
+#include "../shared/ped_regroup_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
 #include "deep_telemetry.hpp"
@@ -36,6 +37,8 @@ struct SyncedPedEntry {
     policy::LatestSequence stateSequence;
     iv::Ped       handle = 0;
     uint32_t      streamingModel = 0;
+    bool          waitingForLoad = false;
+    uint32_t      assignedRoom = 0;
     uint32_t      streamStartMs = 0;
     uint32_t      nextSpawnTryMs = 0;
     uint32_t      lastWeapon = 0;
@@ -454,6 +457,7 @@ public:
         // Pass 1: expiry + collect unspawned candidates for priority-ordered spawning
         for (auto it = partnerPeds_.begin(); it != partnerPeds_.end();) {
             SyncedPedEntry& e = it->second;
+            e.waitingForLoad = false;
             float distToLocal = Math::Dist3D(lx, ly, lz, e.data.posX, e.data.posY, e.data.posZ);
             bool existed = iv::DoesCharExist(e.handle);
             bool isDeadPed = ((e.data.flags & NPF_DEAD) != 0) || (existed && iv::IsCharDead(e.handle));
@@ -566,7 +570,7 @@ public:
             }
             if (e.streamingModel != model) {
                 size_t streamLimit = sc.isHighPrio ? (kMaxConcurrentPedStreams + 2u) : kMaxConcurrentPedStreams;
-                if ((!sc.isHighPrio && pauseAmbientStreams) || activePedStreams >= streamLimit) {
+                if ((!sc.isHighPrio && pauseAmbientStreams) || (e.streamingModel == 0 && activePedStreams >= streamLimit)) {
                     continue;
                 }
                 if (e.streamingModel != 0) {
@@ -579,12 +583,14 @@ public:
                 iv::RequestModel(model);
             }
             if (!iv::HasModelLoaded(model)) {
-                if (nowMs >= e.streamStartMs && (nowMs - e.streamStartMs > 4000)) {
+                if (nowMs - e.streamStartMs > 4000u) {
                     ++Dc().modelTimeouts;
                     iv::MarkModelAsNoLongerNeeded(model);
                     e.streamingModel = 0;
                     if (activePedStreams > 0) --activePedStreams;
                     e.nextSpawnTryMs = nowMs + 1500;
+                } else {
+                    e.waitingForLoad = true;
                 }
                 continue;
             }
@@ -620,6 +626,7 @@ public:
             IVHooks::Instance().ClearPedWaitingForCollision(p);
             iv::FreezeCharPosition(p, false);
             iv::SetCharCoordinatesNoOffset(p, e.data.posX, e.data.posY, e.data.posZ);
+            e.assignedRoom    = 0;
             e.handle          = p;
             e.spawnMs         = (nowMs != 0) ? nowMs : 1u;
             e.physicsWoken    = false;
@@ -662,13 +669,26 @@ public:
         }
 
         // Pass 3: update all spawned synced peds
+        const bool checkRooms = nowMs - lastRoomCheckMs_ >= 500u;
+        uint32_t localInterior = 0, localKey = 0;
+        if (checkRooms) {
+            lastRoomCheckMs_ = nowMs;
+            iv::GetInteriorFromChar(localPed, &localInterior);
+            if (localInterior) localKey = RoomKey(localPed);
+        }
         for (auto it = partnerPeds_.begin(); it != partnerPeds_.end();) {
             SyncedPedEntry& e = it->second;
+            if (policy::PedRegroupPolicy::ReleaseStream(e.streamingModel, e.waitingForLoad)) {
+                iv::MarkModelAsNoLongerNeeded(e.streamingModel);
+                e.streamingModel = 0;
+            }
             if (!iv::DoesCharExist(e.handle)) {
                 ++it;
                 continue;
             }
 
+            if (checkRooms && (localKey || e.assignedRoom))
+                CheckMissionRoom(e, lx, ly, lz, localInterior, localKey);
             ApplyOutfit(e);
 
             // One-shot post-spawn physics wake once collision settles
@@ -1091,6 +1111,39 @@ public:
     const std::unordered_map<uint32_t, iv::Ped>& HostPedNetToHandle() const { return hostPedNetToHandle_; }
 
 private:
+    uint32_t lastRoomCheckMs_ = 0;
+
+    static uint32_t RoomKey(iv::Ped ped) {
+        uint32_t key = 0;
+        iv::Call<void>(0x266D0801u, ped, &key); // GET_KEY_FOR_CHAR_IN_ROOM
+        return key;
+    }
+
+    static void CheckMissionRoom(SyncedPedEntry& e, float x, float y, float z,
+                                 uint32_t interior, uint32_t key) {
+        using Policy = policy::PedRegroupPolicy;
+        const auto& d = e.data;
+        uint32_t targetInterior = 0;
+        if (key && Policy::NearMissionPed((d.flags & NPF_MISSION_PED) != 0,
+                (d.flags & NPF_IN_VEHICLE) != 0, Math::Dist3D(x, y, z, d.posX, d.posY, d.posZ),
+                d.posZ - z)) {
+            iv::GetInteriorAtCoords(d.posX, d.posY, d.posZ, &targetInterior);
+        } else if (!e.assignedRoom) {
+            return;
+        }
+        const uint32_t current = RoomKey(e.handle);
+        const auto action = Policy::Room(e.assignedRoom, current, key, interior, targetInterior);
+        if (action == Policy::RoomAction::Bind) {
+            iv::Call<void>(0x620C26D8u, e.handle, key); // SET_ROOM_FOR_CHAR_BY_KEY
+            e.assignedRoom = key;
+        } else if (action == Policy::RoomAction::Clear) {
+            iv::Call<void>(0x405B16CFu, e.handle); // CLEAR_ROOM_FOR_CHAR
+            e.assignedRoom = 0;
+        } else if (current != e.assignedRoom) {
+            e.assignedRoom = 0;
+        }
+    }
+
     static void SampleOutfit(iv::Ped ped, uint32_t component, uint8_t (&sample)[3]) {
         const uint32_t drawable = iv::GetCharDrawableVariation(ped, component);
         const uint32_t texture = iv::GetCharTextureVariation(ped, component);
