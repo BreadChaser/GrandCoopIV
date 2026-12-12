@@ -42,7 +42,26 @@ int main() {
     assert(VehicleAuthority::SetEngine(1, 0));
     assert(VehicleAuthority::SetEngine(-1, 0));
     assert(VehicleAuthority::SetEngine(399, 401));
-    assert(!VehicleAuthority::SetEngine(990, 1000));
+    assert(VehicleAuthority::SetEngine(909, 889));
+    assert(!VehicleAuthority::SetEngine(999.5f, 1000));
+    const auto damaged = VehicleAuthority::EncodeBody(855) | gciv::VF_ENGINE_ON;
+    assert(VehicleAuthority::CorrectBody(1000, damaged));
+    assert(VehicleAuthority::DecodeBody(damaged) == 855);
+    assert(!VehicleAuthority::CorrectBody(855, damaged));
+    assert(!VehicleAuthority::CorrectBody(855, gciv::VF_ENGINE_ON));
+    assert(!VehicleAuthority::CorrectBody(855, damaged | gciv::VF_DEAD));
+    assert(!VehicleAuthority::CorrectBody(2000, damaged));
+    assert(!VehicleAuthority::CorrectBody(0, damaged));
+    assert(!VehicleAuthority::EncodeBody(0));
+    assert(!VehicleAuthority::EncodeBody(1001));
+    assert(VehicleAuthority::DecodeBody(0x3ff) == 0);
+    for (unsigned hp = 1; hp <= 1000; ++hp) {
+        auto bits = VehicleAuthority::EncodeBody(hp);
+        assert(!(bits & 0x3ff));
+        auto replica = VehicleAuthority::DecodeBody(bits | 0x3ff);
+        assert(replica && replica <= 1000 && std::abs(int(replica) - int(hp)) <= 8);
+        assert(VehicleAuthority::EncodeBody(replica) == bits);
+    }
 
     assert(VehicleAuthority::ForwardSpeed(0, 0, 0, 1, 0, -8) == -8);
     assert(VehicleAuthority::ForwardSpeed(0, 0, 0, 1, 8, 0) == 0);

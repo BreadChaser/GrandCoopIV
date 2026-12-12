@@ -15,6 +15,7 @@
 #include "mission_vehicle_seats.hpp"
 #include "net_client.hpp"
 #include "vehicle_sync_state.hpp"
+#include "vehicle_damage_sync.hpp"
 #include "world_env_helpers.hpp"
 #include "world_sync_ext.hpp"
 
@@ -1082,50 +1083,8 @@ public:
             const bool applyVehDamage = e.damagePending &&
                 policy::VehicleAuthority::ApplyDamage(isHost, e.data.ownerPlayerId, localIsDriver);
             e.damagePending = false;
-            if (applyVehDamage && (e.data.flags & VF_DEAD) == 0 && !iv::IsCarDead(e.handle)) {
-                float hostEh = Math::Clamp(e.data.engineHealth, -400.0f, 1000.0f);
-                // Detect Pay 'n' Spray or F7 Repair: engineHealth jumped back to full (>=990) from damaged (<850)
-                if (hostEh >= 990.0f && e.lastAppliedEngineHealth < 850.0f) {
-                    iv::FixCar(e.handle);
-                    e.lastAppliedDamageMask   = 0;
-                    e.lastKnownHealth         = 1000;
-                    e.lastBrokenWindowMask    = 0;
-                }
-                // Playback collisions can stall a replica even when the sender's
-                // health never changed. Compare the actual engine on each new sample.
-                e.lastAppliedEngineHealth = hostEh;
-                if (policy::VehicleAuthority::SetEngine(iv::GetEngineHealth(e.handle), hostEh)) {
-                    iv::SetEngineHealth(e.handle, hostEh);
-                    uint32_t curHp = 1000;
-                    iv::GetCarHealth(e.handle, &curHp);
-                    e.lastKnownHealth = curHp;
-                }
-                if (e.data.reserved != e.lastAppliedDamageMask) {
-                    for (int ti = 0; ti < 4; ++ti) {
-                        bool wantBurst = policy::VehicleDamageMask::IsTyreBurst(e.data.reserved, ti);
-                        bool hadBurst  = policy::VehicleDamageMask::IsTyreBurst(e.lastAppliedDamageMask, ti);
-                        if (wantBurst != hadBurst) {
-                            uint32_t wheelIdx = policy::VehicleDamageMask::kWheelIndices[ti];
-                            if (wantBurst) iv::BurstCarTyre(e.handle, wheelIdx);
-                            else           iv::FixCarTyre(e.handle, wheelIdx);
-                        }
-                        bool wantDoorDmg = policy::VehicleDamageMask::IsDoorBroken(e.data.reserved, ti);
-                        bool hadDoorDmg  = policy::VehicleDamageMask::IsDoorBroken(e.lastAppliedDamageMask, ti);
-                        if (wantDoorDmg && !hadDoorDmg) {
-                            iv::BreakCarDoor(e.handle, static_cast<uint32_t>(ti), true);
-                        }
-                    }
-                    e.lastAppliedDamageMask = e.data.reserved;
-                }
-                // Explicit car fire sync: ignite or extinguish to match owner's VF_ON_FIRE state
-                bool wantFire = (e.data.flags & VF_ON_FIRE) != 0;
-                bool hasFire  = iv::IsCarOnFire(e.handle);
-                if (wantFire && !hasFire) {
-                    iv::StartCarFire(e.handle);
-                } else if (!wantFire && hasFire) {
-                    iv::ExtinguishCarFire(e.handle);
-                }
-            }
+            if (applyVehDamage && (e.data.flags & VF_DEAD) == 0 && !iv::IsCarDead(e.handle))
+                ApplyReplicaDamage(e);
             if (applyVehDamage && (e.data.flags & VF_DEAD) != 0 && !iv::IsCarDead(e.handle)) {
                 // Suppress local explosion probe at this car's coords so the synced
                 // car-death blast is never echo-rebroadcast back to the owner.
@@ -1429,7 +1388,9 @@ private:
         if (policy::VehicleVisualPolicy::ShouldShowBrakeLights(prev.lastSpeed, speedMps, dtSec, hasDriver)) {
             flags |= VF_BRAKELIGHTS;
         }
-        dst.flags = flags;
+        uint32_t hp = 0;
+        iv::GetCarHealth(v, &hp);
+        dst.flags = flags | policy::VehicleAuthority::EncodeBody(hp);
 
         prev.lastHeading = curHeading;
         prev.lastSpeed   = speedMps;

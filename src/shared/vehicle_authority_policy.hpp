@@ -49,8 +49,26 @@ struct VehicleAuthority {
         return !localDriver && (!host || owner != 0);
     }
 
+    // Bits 0..9 remain the original VehicleFlags. Zero in the high six bits
+    // means unknown (legacy sender, special health or destruction via VF_DEAD).
+    // Encode 1..1000 HP in 63 buckets, keeping both endpoints exact.
+    static constexpr uint16_t EncodeBody(uint32_t hp) {
+        if (!hp || hp > 1000) return 0;
+        return static_cast<uint16_t>((1u + ((hp - 1u) * 62u + 499u) / 999u) << 10);
+    }
+
+    static constexpr uint32_t DecodeBody(uint16_t flags) {
+        const uint32_t code = flags >> 10;
+        return code ? 1u + ((code - 1u) * 999u + 31u) / 62u : 0u;
+    }
+
+    static constexpr bool CorrectBody(uint32_t actual, uint16_t flags) {
+        return actual && actual <= 1000 && DecodeBody(flags) &&
+               !(flags & VF_DEAD) && EncodeBody(actual) != (flags & 0xfc00u);
+    }
+
     static bool SetEngine(float actual, float target) {
-        return std::fabs(actual - target) >= 35.0f ||
+        return std::fabs(actual - target) >= 1.0f ||
                (actual < 400.0f) != (target < 400.0f) ||
                (actual <= 0.0f) != (target <= 0.0f) ||
                (actual < 0.0f) != (target < 0.0f);
