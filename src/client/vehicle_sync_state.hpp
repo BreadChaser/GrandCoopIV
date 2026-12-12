@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../shared/protocol.hpp"
-#include "../shared/sync_policies.hpp"
+#include "../shared/vehicle_authority_policy.hpp"
 #include "iv_natives.hpp"
 #include "world_sync_ext.hpp"
 
@@ -26,7 +26,8 @@ struct SyncedVehicleEntry {
     uint8_t           lastAppliedDamageMask = 0;
     uint8_t           lastAppliedOpenDoorMask = 0;
     uint8_t           lastBrokenWindowMask = 0;
-    bool              wasLocalDriver = false;
+    policy::VehicleAuthority authority;
+    bool              damagePending = false;
     uint32_t          localDriveStartMs = 0;
     bool              localDriveLogged = false;
     float             localDriveStartX = 0.0f;
