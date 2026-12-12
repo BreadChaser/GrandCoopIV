@@ -4,6 +4,7 @@
 #include "net_client.hpp"
 #include "world_sync.hpp"
 #include "../shared/protocol.hpp"
+#include "../shared/seat_swap_policy.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +30,7 @@ public:
         }
         pendingWingmanSpawns_.clear();
         pendingSeat_.active = false;
+        pendingSwap_ = {};
         deferredPassEntry_  = {};
         lastFullVehHintMs_  = 0;
     }
@@ -380,6 +382,7 @@ public:
 
     // Swap driver <-> passenger seat cleanly
     void SwapDriverPassengerSeats(NetClient& net, WorldSync& world) {
+        const uint32_t nowMs = GetTickCount();
         iv::Ped me = iv::GetLocalPlayerPed();
         if (!iv::DoesCharExist(me) || !iv::IsCharInAnyCar(me)) {
             Notify("Get inside a vehicle to swap seats.");
@@ -389,35 +392,57 @@ public:
         iv::StoreCarCharIsInNoSave(me, &v);
         if (!iv::DoesVehicleExist(v)) return;
 
-        iv::Ped drv = 0;
-        iv::GetDriverOfCar(v, &drv);
-        iv::LockCarDoors(v, 1);
-
-        if (drv == me) {
-            int freeSeat = FindFreePassengerSeat(v);
-            if (freeSeat >= 0) {
-                iv::WarpCharIntoCarAsPassenger(me, v, static_cast<uint32_t>(freeSeat));
-                Notify("Moved to passenger seat.");
-            } else {
-                // Ask peer to swap
-                CoopCmdPayload cmd{};
-                cmd.kind  = static_cast<uint8_t>(CoopCmdKind::SwapSeatsReq);
-                cmd.netId = world.GetNetIdForLocalVehicle(v, net.IsHost());
-                if (net.IsConnected()) net.SendReliable(MsgType::CoopCmd, cmd);
-                Notify("Requested seat swap.");
-            }
-        } else {
-            if (!iv::DoesCharExist(drv)) {
-                iv::WarpCharIntoCar(me, v);
-                Notify("Moved to driver seat.");
-            } else {
-                CoopCmdPayload cmd{};
-                cmd.kind  = static_cast<uint8_t>(CoopCmdKind::SwapSeatsReq);
-                cmd.netId = world.GetNetIdForLocalVehicle(v, net.IsHost());
-                if (net.IsConnected()) net.SendReliable(MsgType::CoopCmd, cmd);
-                Notify("Requested seat swap with driver.");
-            }
+        if (!net.IsConnected()) {
+            Notify("Connect to your co-op partner to swap seats.");
+            return;
         }
+        if (pendingSwap_.active) {
+            Notify("Seat swap already in progress.");
+            return;
+        }
+        const uint32_t netId = world.GetNetIdForLocalVehicle(v, net.IsHost());
+        if (netId == 0 || iv::IsCarDead(v)) {
+            Notify("Seat swap needs a synced, working vehicle.");
+            return;
+        }
+        const uint32_t peerId = FindSwapPeerId(net, world, netId);
+        const RemotePlayer* peer = FindRemotePlayer(world, peerId);
+        const int localSeat = LocalSeat(v, me);
+        float carSpeed = 0.0f;
+        iv::GetCarSpeed(v, &carSpeed);
+        const bool peerIsDriver = peer && peer->state.seatIndex == policy::SeatSwapPolicy::Driver;
+        if (!peer || !policy::SeatSwapPolicy::IsPeerOccupancyVerified(
+                peer->hasState && nowMs - peer->lastStateMs <= 3000u,
+                peer->state.vehNetId == netId && (peer->state.flags & PF_IN_VEHICLE) != 0,
+                iv::DoesCharExist(peer->ped), LocalSeat(v, peer->ped) == peer->state.seatIndex) ||
+            localSeat == -2 || localSeat == peer->state.seatIndex) {
+            Notify("Your co-op partner must be in this vehicle to swap seats.");
+            return;
+        }
+        if (localSeat >= 0 && !policy::SeatSwapPolicy::CanBeginPassengerRequest(
+                true, peerIsDriver, !iv::IsCarDead(v), std::fabs(carSpeed) <= 1.0f,
+                world.IsCutsceneActive())) {
+            Notify("Stop the vehicle and finish the cutscene before swapping seats.");
+            return;
+        }
+        if (localSeat == policy::SeatSwapPolicy::Driver) {
+            const int freeSeat = world.FindSafePassengerSeat(v, netId);
+            if (freeSeat >= 0) {
+                iv::LockCarDoors(v, 1);
+                iv::WarpCharIntoCarAsPassenger(me, v, static_cast<uint32_t>(freeSeat));
+                if (LocalSeat(v, me) == freeSeat) Notify("Moved to passenger seat.");
+            } else {
+                Notify("Ask your passenger to start the swap from their seat.");
+            }
+            return;
+        }
+        iv::LockCarDoors(v, 1);
+        pendingSwap_ = {true, netId, peerId, static_cast<int8_t>(localSeat), nowMs, false, 0};
+        pendingSwap_.initiator = true;
+        pendingSwap_.lastPhase = policy::SeatSwapPolicy::Request;
+        pendingSwap_.lastSeat = static_cast<int8_t>(localSeat);
+        SendSeatSwap(net, peerId, netId, policy::SeatSwapPolicy::Request, localSeat);
+        Notify("Requesting the driver seat from your partner...");
     }
 
     // F12 Unfreeze Player (emergency recovery)
@@ -478,26 +503,9 @@ public:
                 Notify("Regrouping with new Mission Host...");
                 break;
             }
-            case CoopCmdKind::SwapSeatsReq: {
-                if (senderId == net.GetLocalPlayerId() || cmd.netId == 0) return;
-                iv::Ped me = iv::GetLocalPlayerPed();
-                if (!iv::DoesCharExist(me) || !iv::IsCharInAnyCar(me)) return;
-                iv::Vehicle myVeh = 0;
-                iv::StoreCarCharIsInNoSave(me, &myVeh);
-                if (world.GetNetIdForLocalVehicle(myVeh, net.IsHost()) != cmd.netId) return;
-
-                iv::Ped drv = 0;
-                iv::GetDriverOfCar(myVeh, &drv);
-                if (drv == me) {
-                    int freeSeat = FindFreePassengerSeat(myVeh);
-                    if (freeSeat >= 0) {
-                        iv::WarpCharIntoCarAsPassenger(me, myVeh, static_cast<uint32_t>(freeSeat));
-                    }
-                } else {
-                    iv::WarpCharIntoCar(me, myVeh);
-                }
+            case CoopCmdKind::SwapSeatsReq:
+                HandleSeatSwap(cmd, senderId, net, world, nowMs);
                 break;
-            }
             case CoopCmdKind::NotifyToast: {
                 char msg[65] = {};
                 std::memcpy(msg, cmd.text, 64);
@@ -521,6 +529,27 @@ public:
 
     // Per-tick processing for async Wingman spawn (Host), Wingman seating (Partner), and full-car help toast
     void Tick(uint32_t nowMs, NetClient& net, WorldSync& world) {
+        if (pendingSwap_.active && !policy::SeatSwapPolicy::IsLive(pendingSwap_.startedAt, nowMs)) {
+            if (pendingSwap_.exited) {
+                iv::Ped me = iv::GetLocalPlayerPed();
+                iv::Vehicle vehicle = world.GetLocalVehicleByNetId(pendingSwap_.netId, net.IsHost());
+                if (iv::DoesCharExist(me) && iv::DoesVehicleExist(vehicle)) {
+                    const int freeSeat = world.FindSafePassengerSeat(vehicle, pendingSwap_.netId);
+                    if (freeSeat >= 0) {
+                        iv::LockCarDoors(vehicle, 1);
+                        iv::WarpCharIntoCarAsPassenger(me, vehicle, static_cast<uint32_t>(freeSeat));
+                    }
+                }
+            }
+            pendingSwap_ = {};
+            Notify("Seat swap timed out; no seats were confirmed.");
+        }
+        if (net.IsConnected() && pendingSwap_.active && pendingSwap_.lastPhase != policy::SeatSwapPolicy::Request &&
+            nowMs - pendingSwap_.lastSentAt >= 500u) {
+            SendSeatSwap(net, pendingSwap_.peerId, pendingSwap_.netId,
+                         static_cast<policy::SeatSwapPolicy::Phase>(pendingSwap_.lastPhase), pendingSwap_.lastSeat);
+            pendingSwap_.lastSentAt = nowMs;
+        }
         if (!net.IsConnected()) return;
 
         TickDeferredPassengerEntry();
@@ -548,6 +577,173 @@ private:
         uint32_t lastColReqMs    = 0;
         bool     warpedNear      = false;
     };
+
+    struct PendingSeatSwap {
+        bool active = false;
+        uint32_t netId = 0;
+        uint32_t peerId = 0;
+        int8_t originalSeat = -2;
+        uint32_t startedAt = 0;
+        bool exited = false;
+        uint32_t lastSentAt = 0;
+        bool initiator = false;
+        uint8_t lastPhase = 255;
+        int8_t lastSeat = -2;
+    };
+
+    static const RemotePlayer* FindRemotePlayer(const WorldSync& world, uint32_t playerId) {
+        const auto& players = world.GetRemotePlayers();
+        const auto it = players.find(playerId);
+        return it == players.end() ? nullptr : &it->second;
+    }
+
+    static uint32_t FindSwapPeerId(const NetClient& net, const WorldSync& world, uint32_t netId) {
+        if (!net.IsHost()) return net.GetHostPlayerId();
+        for (const auto& kv : world.GetRemotePlayers()) {
+            const auto& rp = kv.second;
+            if (rp.hasState && rp.state.vehNetId == netId && (rp.state.flags & PF_IN_VEHICLE) != 0)
+                return kv.first;
+        }
+        return 0;
+    }
+
+    static int LocalSeat(iv::Vehicle vehicle, iv::Ped ped) {
+        iv::Ped driver = 0;
+        iv::GetDriverOfCar(vehicle, &driver);
+        if (driver == ped) return policy::SeatSwapPolicy::Driver;
+        uint32_t maxPassengers = 0;
+        iv::GetMaximumNumberOfPassengers(vehicle, &maxPassengers);
+        for (uint32_t seat = 0; seat < std::min<uint32_t>(maxPassengers, 8u); ++seat) {
+            iv::Ped occupant = 0;
+            iv::GetCharInCarPassengerSeat(vehicle, seat, &occupant);
+            if (occupant == ped) return static_cast<int>(seat);
+        }
+        return -2;
+    }
+
+    static void VacateSwapVehicle(iv::Ped ped, iv::Vehicle vehicle) {
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        iv::GetCarCoordinates(vehicle, &x, &y, &z);
+        iv::WarpCharFromCarToCoord(ped, x + 2.5f, y, policy::PedVerticalSyncPolicy::CenterZToFeetZ(z + 0.3f));
+    }
+
+    static void SendSeatSwap(NetClient& net, uint32_t target, uint32_t netId,
+                             policy::SeatSwapPolicy::Phase phase, int seat) {
+        CoopCmdPayload reply{};
+        reply.kind = static_cast<uint8_t>(CoopCmdKind::SwapSeatsReq);
+        reply.flag = static_cast<uint8_t>(phase);
+        reply.targetPlayerId = target;
+        reply.netId = netId;
+        reply.seatIndex = static_cast<int8_t>(seat);
+        net.SendReliable(MsgType::CoopCmd, reply);
+    }
+
+    void HandleSeatSwap(const CoopCmdPayload& cmd, uint32_t senderId, NetClient& net,
+                        WorldSync& world, uint32_t nowMs) {
+        using Swap = policy::SeatSwapPolicy;
+        if (senderId == net.GetLocalPlayerId() || !Swap::IsValidPhase(cmd.flag) || cmd.netId == 0) return;
+        const RemotePlayer* peer = FindRemotePlayer(world, senderId);
+        if (!peer || !peer->hasState || nowMs - peer->lastStateMs > 3000u) return;
+        const auto phase = static_cast<Swap::Phase>(cmd.flag);
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) return;
+        iv::Vehicle vehicle = 0;
+        if (iv::IsCharInAnyCar(me)) iv::StoreCarCharIsInNoSave(me, &vehicle);
+        if (phase == Swap::Request) {
+            if (cmd.targetPlayerId != net.GetLocalPlayerId() || !iv::DoesVehicleExist(vehicle) ||
+                iv::IsCarDead(vehicle) || world.GetNetIdForLocalVehicle(vehicle, net.IsHost()) != cmd.netId ||
+                peer->state.vehNetId != cmd.netId || peer->state.seatIndex != cmd.seatIndex ||
+                !iv::DoesCharExist(peer->ped) || LocalSeat(vehicle, peer->ped) != cmd.seatIndex ||
+                LocalSeat(vehicle, me) == cmd.seatIndex) return;
+            const int localSeat = LocalSeat(vehicle, me);
+            if (cmd.seatIndex >= 0 || localSeat != Swap::Driver) return;
+            float speed = 0.0f;
+            iv::GetCarSpeed(vehicle, &speed);
+            if (!policy::SeatSwapPolicy::CanBeginPassengerRequest(
+                    true, true, !iv::IsCarDead(vehicle), std::fabs(speed) <= 1.0f,
+                    world.IsCutsceneActive())) return;
+            pendingSwap_ = {true, cmd.netId, senderId, static_cast<int8_t>(localSeat), nowMs, false,
+                            nowMs, false, static_cast<uint8_t>(Swap::NeedVacate),
+                            static_cast<int8_t>(localSeat)};
+            const int freeSeat = world.FindSafePassengerSeat(vehicle, cmd.netId);
+            if (freeSeat >= 0) {
+                iv::LockCarDoors(vehicle, 1);
+                iv::WarpCharIntoCarAsPassenger(me, vehicle, static_cast<uint32_t>(freeSeat));
+                if (LocalSeat(vehicle, me) == freeSeat) {
+                    SendSeatSwap(net, senderId, cmd.netId, Swap::PeerSeated, freeSeat);
+                    pendingSwap_.lastPhase = Swap::PeerSeated;
+                    pendingSwap_.lastSeat = static_cast<int8_t>(freeSeat);
+                    pendingSwap_.lastSentAt = nowMs;
+                }
+            } else {
+                SendSeatSwap(net, senderId, cmd.netId, Swap::NeedVacate, localSeat);
+                pendingSwap_.lastSentAt = nowMs;
+            }
+            return;
+        }
+        if (!pendingSwap_.active || !Swap::IsTargeted(cmd.targetPlayerId, net.GetLocalPlayerId(),
+                senderId, pendingSwap_.peerId, cmd.netId, pendingSwap_.netId)) return;
+        if (!iv::DoesVehicleExist(vehicle)) vehicle = world.GetLocalVehicleByNetId(cmd.netId, net.IsHost());
+        if (!iv::DoesVehicleExist(vehicle) || iv::IsCarDead(vehicle)) return;
+        if (phase == Swap::NeedVacate) {
+            if (pendingSwap_.originalSeat < 0 || !iv::IsCharInCar(me, vehicle)) return;
+            VacateSwapVehicle(me, vehicle);
+            if (iv::IsCharInCar(me, vehicle)) return;
+            pendingSwap_.exited = true;
+            pendingSwap_.lastSentAt = nowMs;
+            pendingSwap_.lastPhase = Swap::Vacated;
+            pendingSwap_.lastSeat = pendingSwap_.originalSeat;
+            SendSeatSwap(net, senderId, cmd.netId, Swap::Vacated, pendingSwap_.originalSeat);
+        } else if (phase == Swap::Vacated) {
+            float speed = 0.0f;
+            iv::GetCarSpeed(vehicle, &speed);
+            const bool peerVacated = !iv::DoesCharExist(peer->ped) || LocalSeat(vehicle, peer->ped) == -2;
+            if (!Swap::CanDriverMoveToPassenger(LocalSeat(vehicle, me) == Swap::Driver, peerVacated,
+                    iv::DoesVehicleExist(vehicle) && !iv::IsCarDead(vehicle), std::fabs(speed) <= 1.0f) ||
+                cmd.seatIndex < 0) return;
+            const int freeSeat = world.FindSafePassengerSeat(vehicle, cmd.netId, cmd.seatIndex);
+            if (freeSeat != cmd.seatIndex) return;
+            iv::WarpCharIntoCarAsPassenger(me, vehicle, static_cast<uint32_t>(freeSeat));
+            if (LocalSeat(vehicle, me) != freeSeat) return;
+            SendSeatSwap(net, senderId, cmd.netId, Swap::PeerSeated, freeSeat);
+            pendingSwap_.lastPhase = Swap::PeerSeated;
+            pendingSwap_.lastSeat = static_cast<int8_t>(freeSeat);
+            pendingSwap_.lastSentAt = nowMs;
+        } else if (phase == Swap::PeerSeated && pendingSwap_.originalSeat >= 0) {
+            const RemotePlayer* fresh = FindRemotePlayer(world, senderId);
+            if (!fresh || !fresh->hasState || fresh->state.vehNetId != cmd.netId ||
+                fresh->state.seatIndex != cmd.seatIndex || LocalSeat(vehicle, fresh->ped) != cmd.seatIndex ||
+                (LocalSeat(vehicle, me) != -2 && LocalSeat(vehicle, me) != pendingSwap_.originalSeat)) return;
+            iv::WarpCharIntoCar(me, vehicle);
+            if (LocalSeat(vehicle, me) == Swap::Driver) {
+                SendSeatSwap(net, senderId, cmd.netId, Swap::DriverTaken, Swap::Driver);
+                pendingSwap_.lastPhase = Swap::DriverTaken;
+                pendingSwap_.lastSeat = Swap::Driver;
+                pendingSwap_.lastSentAt = nowMs;
+            }
+        } else if (phase == Swap::DriverTaken && LocalSeat(vehicle, me) >= 0) {
+            const RemotePlayer* fresh = FindRemotePlayer(world, senderId);
+            if (!fresh || !fresh->hasState || fresh->state.vehNetId != cmd.netId ||
+                fresh->state.seatIndex != Swap::Driver || LocalSeat(vehicle, fresh->ped) != Swap::Driver) return;
+            SendSeatSwap(net, senderId, cmd.netId, Swap::Confirmed, LocalSeat(vehicle, me));
+            pendingSwap_.lastPhase = Swap::Confirmed;
+            pendingSwap_.lastSeat = static_cast<int8_t>(LocalSeat(vehicle, me));
+            pendingSwap_.lastSentAt = nowMs;
+        } else if (phase == Swap::Confirmed) {
+            const RemotePlayer* fresh = FindRemotePlayer(world, senderId);
+            if (!fresh || !fresh->hasState || fresh->state.vehNetId != cmd.netId ||
+                LocalSeat(vehicle, fresh->ped) != fresh->state.seatIndex) return;
+            if (pendingSwap_.initiator && LocalSeat(vehicle, me) == Swap::Driver && fresh->state.seatIndex >= 0) {
+                SendSeatSwap(net, senderId, cmd.netId, Swap::Confirmed, Swap::Driver);
+                Notify("Seat swap complete.");
+                pendingSwap_ = {};
+            } else if (!pendingSwap_.initiator && LocalSeat(vehicle, me) >= 0 &&
+                       fresh->state.seatIndex == Swap::Driver) {
+                Notify("Seat swap complete.");
+                pendingSwap_ = {};
+            }
+        }
+    }
 
     int FindFreePassengerSeat(iv::Vehicle veh) const {
         if (!iv::DoesVehicleExist(veh)) return -1;
@@ -792,6 +988,7 @@ private:
     ToastFn toastFn_;
     std::vector<PendingWingmanSpawn> pendingWingmanSpawns_;
     PendingWingmanSeat               pendingSeat_{};
+    PendingSeatSwap                  pendingSwap_{};
     DeferredPassengerEntry           deferredPassEntry_{};
     uint32_t                         lastFullVehHintMs_ = 0;
     iv::Vehicle                      lastPassEnterVeh_  = 0;
