@@ -381,8 +381,8 @@ public:
     }
 
     // Swap driver <-> passenger seat cleanly
-    void SwapDriverPassengerSeats(NetClient& net, WorldSync& world) {
-        const uint32_t nowMs = GetTickCount();
+    // An incoming offer runs before Tick in the same frame. Use its frame clock throughout.
+    void SwapDriverPassengerSeats(NetClient& net, WorldSync& world, uint32_t nowMs) {
         iv::Ped me = iv::GetLocalPlayerPed();
         if (!iv::DoesCharExist(me) || !iv::IsCharInAnyCar(me)) {
             Notify("Get inside a vehicle to swap seats.");
@@ -539,7 +539,7 @@ public:
             Notify("Seat swap timed out before confirmation.");
         }
         if (net.IsConnected() && pendingSwap_.active &&
-            nowMs - pendingSwap_.lastSentAt >= 500u) {
+            policy::SeatSwapPolicy::RetryDue(pendingSwap_.lastSentAt, nowMs)) {
             SendSeatSwap(net, pendingSwap_.peerId, pendingSwap_.netId,
                          static_cast<policy::SeatSwapPolicy::Phase>(pendingSwap_.lastPhase), pendingSwap_.lastSeat);
             pendingSwap_.lastSentAt = nowMs;
@@ -663,7 +663,7 @@ private:
                 !(peer->state.flags & PF_IN_VEHICLE) || world.IsCutsceneActive() ||
                 !NearStoppedCar(me, vehicle)) return;
             if (phase == Swap::Offer) {
-                SwapDriverPassengerSeats(net, world);
+                SwapDriverPassengerSeats(net, world, nowMs);
                 return;
             }
             pendingSwap_ = {true, cmd.netId, senderId, static_cast<int8_t>(localSeat), nowMs, false,

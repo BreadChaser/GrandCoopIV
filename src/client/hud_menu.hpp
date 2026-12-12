@@ -660,7 +660,7 @@ private:
                     }
                     break;
                 case 5:
-                    if (!rightOnly) { CloseMenu(); ride.SwapDriverPassengerSeats(net, world); }
+                    if (!rightOnly) { CloseMenu(); ride.SwapDriverPassengerSeats(net, world, nowMs); }
                     break;
                 case 6:
                     if (!rightOnly) { CloseMenu(); ride.UnfreezePlayer(); }

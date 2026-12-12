@@ -33,6 +33,10 @@ int main() {
     check(S::AcceptNext(S::Confirmed, S::Confirmed), "passenger confirmed");
     check(!S::AcceptNext(S::DriverTaken, S::NeedVacate), "delayed exit ignored");
     check(!S::AcceptNext(S::Request, S::Confirmed), "premature success ignored");
+    check(S::IsLive(1001, 1000), "offer accepted one millisecond after frame start");
+    check(!S::RetryDue(1001, 1000), "no duplicate request in offer frame");
+    check(!S::RetryDue(1001, 1500) && S::RetryDue(1001, 1501), "retry deadline");
+    check(S::RetryDue(UINT32_MAX - 499, 0), "retry across clock wrap");
     check(S::IsLive(UINT32_MAX-500, 100), "clock wrap");
     check(SeatSwapPolicy::IsTargeted(7, 7, 9, 9, 22, 22), "routing.exact_peer_and_vehicle");
     check(!SeatSwapPolicy::IsTargeted(0, 7, 9, 9, 22, 22), "routing.broadcast_rejected");

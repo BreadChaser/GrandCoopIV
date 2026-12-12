@@ -19,8 +19,18 @@ struct SeatSwapPolicy {
 
     static constexpr uint32_t kTimeoutMs = 8000u;
 
+    // A timestamp sampled later in this frame must not wrap to a multi-day age.
+    static uint32_t Elapsed(uint32_t start, uint32_t now) {
+        const uint32_t age = now - start;
+        return age > UINT32_MAX - 1000u ? 0u : age;
+    }
+
+    static bool RetryDue(uint32_t lastSent, uint32_t nowMs) {
+        return Elapsed(lastSent, nowMs) >= 500u;
+    }
+
     static bool IsLive(uint32_t startedAt, uint32_t nowMs) {
-        return nowMs - startedAt <= kTimeoutMs;
+        return Elapsed(startedAt, nowMs) <= kTimeoutMs;
     }
 
     static bool IsTargeted(uint32_t target, uint32_t localId, uint32_t sender,
