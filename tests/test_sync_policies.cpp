@@ -825,7 +825,24 @@ void TestLocalMissionStartPolicy() {
           "partner activities outside the mission launcher keep the native result");
 }
 
+void TestQueuedSceneMask() {
+    using Stage = gciv::policy::CutsceneStagePolicy;
+    Check(Stage::MaskQueuedScene("FAU1_B", true, true), "mask faded partner basement transition");
+    Check(!Stage::MaskQueuedScene("FAU1_A", true, true), "leave other scenes alone");
+    Check(!Stage::MaskQueuedScene("FAU1_B", false, true), "respect local playback");
+    Check(!Stage::MaskQueuedScene("FAU1_B", true, false), "leave visible transitions alone");
+    for (int stage : {1, 2, 3})
+        Check(Stage::TransitionAlpha(stage, 0, 2000) == 255, "cover preload until playback");
+    Check(Stage::TransitionAlpha(4, 1000, 1950) == 255, "hold from playback start");
+    Check(Stage::TransitionAlpha(4, 1000, 2100) == 127, "reveal over 300 ms");
+    Check(Stage::TransitionAlpha(4, 1000, 2250) == 0, "release after reveal");
+    Check(Stage::TransitionAlpha(4, 0xffffff00u, 844u) == 127, "reveal across clock wrap");
+    for (int stage : {0, 5, 6, 7, 8})
+        Check(Stage::TransitionAlpha(stage, 1000, 1001) == 0, "release on abort or teardown");
+}
+
 void TestCutsceneStagePolicy() {
+    TestQueuedSceneMask();
     gciv::policy::CutsceneLoadTiming timing{};
     timing.Tick(0xfffffff0u);
     timing.Tick(0x10u);

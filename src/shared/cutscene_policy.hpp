@@ -32,6 +32,19 @@ struct CutsceneLoadTiming {
 // wrap-safe Host-flag fallback unlock).
 // ---------------------------------------------------------------------------
 struct CutsceneStagePolicy {
+    // Native blackout throttles streaming between the two Faustin scenes.
+    // Keep the display covered while the basement becomes visible.
+    static bool MaskQueuedScene(std::string_view name, bool ownsPlayer, bool fadedOut) {
+        return ownsPlayer && fadedOut && name == "FAU1_B";
+    }
+
+    static uint32_t TransitionAlpha(int stage, uint32_t playbackMs, uint32_t nowMs) {
+        if (stage >= 1 && stage <= 3) return 255u;
+        const uint32_t elapsed = nowMs - playbackMs;
+        if (stage != 4 || elapsed >= 1250u) return 0;
+        return elapsed <= 950u ? 255u : (1250u - elapsed) * 255u / 300u;
+    }
+
     // Scripted weather may change after loading. Leave preload and teardown alone.
     static bool SyncPlaybackWeather(bool playing, bool ending, uint32_t current, uint32_t host) {
         return playing && !ending && current != host && host <= 9u;

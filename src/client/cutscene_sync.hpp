@@ -351,6 +351,16 @@ public:
             case 7: RestorePlayerControl(nowMs, pid, studio); break;
             case 8: FinishPartnerCutscene(nowMs, net, studio); break;
         }
+        if (partnerScene_.maskTransition) {
+            const auto alpha = policy::CutsceneStagePolicy::TransitionAlpha(
+                partnerCutsceneStage_, partnerCutsceneStartMs_, GetTickCount());
+            if (alpha) {
+                iv::DrawRect(0.5f, 0.5f, 2.0f, 2.0f, 0, 0, 0, alpha);
+            } else {
+                partnerScene_.maskTransition = false;
+                TraceStartup("mask-ended");
+            }
+        }
     }
 
 private:
@@ -367,6 +377,7 @@ private:
         bool requested = false;
         bool pending = false;
         bool usesExtraRoom = false;
+        bool maskTransition = false;
 #ifdef GCIV_DEV_TELEMETRY
         policy::CutsceneLoadTiming timing;
 #endif
@@ -650,6 +661,12 @@ private:
         queuedCutscene_ = {};
         StartSequence(cutscene.name, cutscene.x, cutscene.y, cutscene.z,
                       studio, nowMs, cutscene.confirmed);
+        if (policy::CutsceneStagePolicy::MaskQueuedScene(
+                cutscene.name, partnerCutsceneOwnsPlayer_, iv::IsScreenFadedOut())) {
+            partnerScene_.maskTransition = true;
+            TraceStartup("masked-fade-in");
+            iv::DoScreenFadeIn(350);
+        }
         return true;
     }
 
