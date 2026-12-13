@@ -1104,24 +1104,20 @@ struct VehicleWheelDrivePolicy {
         outLatErr   = nx * dy - ny * dx; // 2D cross
     }
 
-    // Hand the car to physics only while it is genuinely moving forward
-    // (fwdDotVel >= 0.8 m/s — never reversing or sideways drifting), already close
-    // to the interpolated target, aligned with it (small lateral error) and not
-    // climbing or falling. Anything else keeps the deterministic coord blend.
+    // Rolling in either direction keeps the wheels spinning. During a slide
+    // a scalar speed along the nose cannot reproduce the lateral velocity.
     static bool ShouldUseVelocityDrive(float horizSpeed, float fwdDotVel,
                                        float dist, float latErr, float absDz) {
-        return horizSpeed >= 0.8f && fwdDotVel >= 0.8f && dist < 2.6f &&
-               std::fabs(latErr) < 1.2f && absDz < 0.7f;
+        return horizSpeed >= 0.8f && std::fabs(fwdDotVel) >= std::max(0.8f, horizSpeed * 0.85f) &&
+               dist < 2.6f && std::fabs(latErr) < 1.2f && absDz < 0.7f;
     }
 
-    // Nudge forward speed by the along-track error so physics closes the gap,
-    // clamped to a sane 0..55 m/s. Never let a moving car reverse below 0.2 m/s.
+    // Project the correction along travel, then restore the gear's sign.
     static float ComputeCorrectedForwardSpeed(float fwdSpeed, float alongErr) {
-        float v = fwdSpeed + alongErr * 3.0f;
-        if (v < 0.0f)  v = 0.0f;
-        if (v > 55.0f) v = 55.0f;
-        if (fwdSpeed >= 0.8f && v < 0.2f) v = 0.2f;
-        return v;
+        const float direction = fwdSpeed < 0.f ? -1.f : 1.f;
+        const float floor = std::fabs(fwdSpeed) >= 0.8f ? 0.2f : 0.f;
+        const float magnitude = std::fabs(fwdSpeed) + direction * alongErr * 3.f;
+        return direction * std::clamp(magnitude, floor, 55.f);
     }
 };
 

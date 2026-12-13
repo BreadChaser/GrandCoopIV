@@ -1,0 +1,115 @@
+#pragma once
+
+#include "vehicle_sync_state.hpp"
+#include "world_env_helpers.hpp"
+
+namespace gciv {
+
+// Called only after local driver, seat transition and stale ownership checks.
+inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, bool isHost,
+                              float distToLocal, float cx, float cy, float cz) {
+    // Render-delayed interpolated pose from the snapshot ring
+    // (linear position + quaternion slerp + bounded extrapolation)
+    ext::VehiclePose target{};
+    ext::VehiclePose pa{}, pb{};
+    float alpha = 0.0f, extrapSec = 0.0f;
+    if (e.poses.Sample(nowMs, pa, pb, alpha, extrapSec)) {
+        ext::BlendVehiclePose(pa, pb, alpha, extrapSec, target);
+    } else {
+        target.posX = e.data.posX;
+        target.posY = e.data.posY;
+        target.posZ = e.data.posZ;
+        target.velX = e.data.velX;
+        target.velY = e.data.velY;
+        target.velZ = e.data.velZ;
+        target.steer = e.data.steerAngle;
+        target.qx = e.data.qx;
+        target.qy = e.data.qy;
+        target.qz = e.data.qz;
+        target.qw = e.data.qw;
+    }
+
+    float speed = std::sqrt(target.velX * target.velX + target.velY * target.velY + target.velZ * target.velZ);
+    float horizSpeed = std::sqrt(target.velX * target.velX + target.velY * target.velY);
+
+    float dist = Math::Dist3D(cx, cy, cz, target.posX, target.posY, target.posZ);
+
+    float cqx = 0, cqy = 0, cqz = 0, cqw = 1.0f;
+    iv::GetVehicleQuaternion(e.handle, &cqx, &cqy, &cqz, &cqw);
+    float tqx = target.qx, tqy = target.qy, tqz = target.qz, tqw = target.qw;
+    Math::QuatNormalize(tqx, tqy, tqz, tqw);
+
+    if (isHost && e.loadCollisionPinned && distToLocal > 65.0f) {
+        iv::SetLoadCollisionForCarFlag(e.handle, false);
+        e.loadCollisionPinned = false;
+    }
+
+    if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
+                                   cz - target.posZ, e.poses.teleportSnapDist)) {
+        if (!isHost && dist > 40.0f) {
+            iv::RequestCollisionAtPosn(target.posX, target.posY, target.posZ);
+        }
+        iv::SetCarCoordinatesNoOffset(e.handle, target.posX, target.posY, target.posZ);
+        iv::SetVehicleQuaternion(e.handle, tqx, tqy, tqz, tqw);
+        iv::SetCarForwardSpeed(e.handle, (speed >= 0.35f) ?
+            policy::VehicleAuthority::ForwardSpeed(tqx, tqy, tqz, tqw, target.velX, target.velY) : 0.0f);
+    } else if (speed < 0.35f) {
+        iv::SetVehicleSteerBias(e.handle, 0.f);
+        float a = 1.0f - std::exp(-10.0f * dt);
+        if (dist > 0.03f) {
+            iv::SetCarCoordinatesNoOffset(e.handle,
+                                          Math::Lerp(cx, target.posX, a),
+                                          Math::Lerp(cy, target.posY, a),
+                                          Math::Lerp(cz, target.posZ, a));
+        }
+        float nqx, nqy, nqz, nqw;
+        Math::QuatSlerp(cqx, cqy, cqz, cqw, tqx, tqy, tqz, tqw, a, nqx, nqy, nqz, nqw);
+        iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
+        float curSpd = 0.0f;
+        iv::GetCarSpeed(e.handle, &curSpd);
+        if (curSpd > 0.25f) {
+            iv::SetCarForwardSpeed(e.handle, 0.0f);
+        }
+    } else {
+        // Preserve wheel rotation when the car tracks the road in either gear.
+        float aRot = 1.0f - std::exp(-14.0f * dt);
+        float nqx, nqy, nqz, nqw;
+        Math::QuatSlerp(cqx, cqy, cqz, cqw, tqx, tqy, tqz, tqw, aRot, nqx, nqy, nqz, nqw);
+
+        // Normalized horizontal forward unit vector of the car's current orientation.
+        // GTA IV is right-handed Z-up with +Y forward: q * (0,1,0) * q^-1 has
+        // fwdX = 2*(qx*qy - qw*qz), fwdY = 1 - 2*(qx*qx + qz*qz), reducing to
+        // (-sin h, cos h) for pure CCW yaw h (0 = North/+Y, 90 = West/-X).
+        float fwdX = 0.0f, fwdY = 0.0f;
+        policy::VehicleWheelDrivePolicy::QuatForwardXY(cqx, cqy, cqz, cqw, fwdX, fwdY);
+        float dx = target.posX - cx;
+        float dy = target.posY - cy;
+        float absDz = std::fabs(target.posZ - cz);
+        float alongErr = 0.0f, latErr = 0.0f;
+        policy::VehicleWheelDrivePolicy::ComputeForwardAndLateralError(
+            fwdX, fwdY, dx, dy, alongErr, latErr);
+        float fwdDotVel = fwdX * target.velX + fwdY * target.velY;
+
+        if (policy::VehicleWheelDrivePolicy::ShouldUseVelocityDrive(
+                horizSpeed, fwdDotVel, dist, latErr, absDz)) {
+            iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
+            iv::SetCarForwardSpeed(e.handle,
+                policy::VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(fwdDotVel, alongErr));
+            iv::SetVehicleSteerBias(e.handle, Math::Clamp(target.steer, -0.55f, 0.55f));
+        } else {
+            float aPos = 1.0f - std::exp(-16.0f * dt);
+            float nx = Math::Lerp(cx, target.posX, aPos);
+            float ny = Math::Lerp(cy, target.posY, aPos);
+            float nz = (absDz < 1.5f) ? Math::Lerp(cz, target.posZ, aPos) : target.posZ;
+            iv::SetCarCoordinatesNoOffset(e.handle, nx, ny, nz);
+            iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
+            iv::SetCarForwardSpeed(e.handle, policy::VehicleAuthority::ForwardSpeed(
+                nqx, nqy, nqz, nqw, target.velX, target.velY));
+            if (horizSpeed > 0.5f) {
+                iv::SetVehicleSteerBias(e.handle, Math::Clamp(target.steer, -0.55f, 0.55f));
+            }
+        }
+    }
+}
+
+} // namespace gciv

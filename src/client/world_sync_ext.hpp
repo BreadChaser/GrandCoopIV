@@ -6,6 +6,7 @@
 // Kept out of world_sync.hpp so both stay reviewable.
 
 #include "../shared/protocol.hpp"
+#include "../shared/vehicle_playback.hpp"
 #include "../shared/sync_policies.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
@@ -134,9 +135,7 @@ struct RemotePlayerPose {
     float heading = 0;
 };
 
-struct VehiclePose {
-    float posX = 0, posY = 0, posZ = 0;
-    float velX = 0, velY = 0, velZ = 0;
+struct VehiclePose : policy::VehicleMotion {
     float qx = 0, qy = 0, qz = 0, qw = 1;
 };
 
@@ -147,7 +146,9 @@ struct PedPose {
 };
 
 using PlayerPoseRing  = policy::SnapshotRing<RemotePlayerPose>;
-using VehiclePoseRing = policy::SnapshotRing<VehiclePose>;
+struct VehiclePoseRing : policy::SnapshotRing<VehiclePose> {
+    VehiclePoseRing() { maxExtrapSec = policy::VehicleMotion::maxCoastSec; }
+};
 using PedPoseRing     = policy::SnapshotRing<PedPose>;
 
 // ---------------------------------------------------------------------------
@@ -179,17 +180,10 @@ inline void BlendPlayerPose(const RemotePlayerPose& a, const RemotePlayerPose& b
 
 inline void BlendVehiclePose(const VehiclePose& a, const VehiclePose& b,
                              float alpha, float extrapSec, VehiclePose& out) {
-    out.posX = Lerp(a.posX, b.posX, alpha);
-    out.posY = Lerp(a.posY, b.posY, alpha);
-    out.posZ = Lerp(a.posZ, b.posZ, alpha);
+    policy::VehicleMotion::Blend(a, b, alpha, extrapSec, out);
     QuatSlerp(a.qx, a.qy, a.qz, a.qw, b.qx, b.qy, b.qz, b.qw, alpha,
               out.qx, out.qy, out.qz, out.qw);
     QuatNormalize(out.qx, out.qy, out.qz, out.qw);
-    out.velX = b.velX;
-    out.velY = b.velY;
-    out.velZ = b.velZ;
-    ApplyBoundedExtrapolation(out.posX, out.posY, out.posZ,
-                              b.velX, b.velY, b.velZ, extrapSec);
 }
 
 inline void BlendPedPose(const PedPose& a, const PedPose& b,

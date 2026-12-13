@@ -167,7 +167,12 @@ inline void TestVehicleWheelDrivePolicy(void (*Check)(bool, const char*), void (
     // ShouldUseVelocityDrive: fast enough, moving forward, close, low lateral error, small dz
     Check(VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 5.0f, 1.0f, 0.5f, 0.3f), "wheel.shouldDriveFastClose");
     Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(0.5f, 0.5f, 1.0f, 0.5f, 0.3f), "wheel.rejectSlow");
-    Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, -5.0f, 1.0f, 0.5f, 0.3f), "wheel.rejectReverse");
+    Check(VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, -5.0f, 1.0f, 0.5f, 0.3f), "wheel.rollInReverse");
+    Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(10.f, -3.f, 1.f, 0.f, 0.f), "wheel.rejectReverseSlide");
+    Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(10.f, 3.f, 1.f, 0.f, 0.f), "wheel.rejectForwardSlide");
+    CheckNear(VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(-5.f, -1.f), -8.f, "wheel.reverseBehind", 0.01f);
+    CheckNear(VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(-5.f, 1.f), -2.f, "wheel.reverseAhead", 0.01f);
+    CheckNear(VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(-5.f, 2.f), -0.2f, "wheel.neverFlipGear", 0.01f);
     Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 0.3f, 1.0f, 0.5f, 0.3f), "wheel.rejectSidewaysDrift");
     Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 5.0f, 5.0f, 0.5f, 0.3f), "wheel.rejectFar");
     Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 5.0f, 1.0f, 2.0f, 0.3f), "wheel.rejectLateral");

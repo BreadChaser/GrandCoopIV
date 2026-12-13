@@ -27,6 +27,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `reinforcement_policy.hpp` — outdoor enemy marker checks and mission-wide co-op spawn limits.
   - `ped_regroup_policy.hpp` — room recovery after character swaps and regroup, plus model request cleanup.
   - `vehicle_cleanup_policy.hpp` — keep occupied vehicles out of traffic cleanup.
+  - `vehicle_playback.hpp` — interpolate signed speed, steering and bounded coasting.
   - `vehicle_authority_policy.hpp` — driver handoff, motion and engine damage reconciliation.
   - `seat_swap_policy.hpp` — targeted driver and passenger exchanges, transition order and timeout.
   - `vehicle_seat_policy.hpp` — validates NPC seat claims against current occupancy and snapshot age.
@@ -51,6 +52,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     open-door & window polling, Partner synced-vehicle spawning/interpolation,
     damage/tyre/door/fire apply and Partner-driven upstream sync. Wired into
     `WorldSync` through small hooks (zero circular include).
+  - `vehicle_playback.hpp` — drive remote replicas after seat and authority checks.
   - `vehicle_damage_sync.hpp` — apply driver body and engine health, tyres, doors and fire to replicas.
   - `vehicle_sync_state.hpp` — tracked vehicle snapshots and occupied-car handoffs
     during role changes and payload reloads.
