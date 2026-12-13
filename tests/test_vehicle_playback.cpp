@@ -79,7 +79,35 @@ static void TestClock() {
     }
 }
 
+static void TestRecovery() {
+    for (int fps : {30, 60, 120}) {
+        const float dt = 1.f / fps;
+        for (float rate : {10.f, 16.f}) {
+            for (float start : {-6.f, 6.f}) {
+                float error = start;
+                for (int frame = 0; frame < fps; ++frame) {
+                    const float step = error * VehicleMotion::PositionBlend(std::fabs(error), dt, rate);
+                    assert(std::fabs(step) <= 8.f * dt + 1e-5f);
+                    error -= step;
+                    assert(error * start >= 0.f);
+                }
+                assert(std::fabs(error) < 0.05f);
+            }
+            Near(VehicleMotion::PositionBlend(0.f, dt, rate), 1.f - std::exp(-rate * dt));
+            for (float slide : {-20.f, 20.f}) {
+                float lag = 0.f;
+                for (int frame = 0; frame < fps * 2; ++frame) {
+                    lag += slide * dt;
+                    lag *= 1.f - VehicleMotion::PositionBlend(std::fabs(lag), dt, rate, slide);
+                }
+                assert(std::fabs(lag) < 2.f);
+            }
+        }
+    }
+}
+
 int main() {
+    TestRecovery();
     TestClock();
     TestCoast(20.f);
     TestCoast(-6.f);

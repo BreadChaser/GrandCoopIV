@@ -57,9 +57,11 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
         iv::SetVehicleSteerBias(e.handle, 0.f);
         float a = 1.0f - std::exp(-10.0f * dt);
         if (dist > 0.03f) {
+            const float xy = policy::VehicleMotion::PositionBlend(
+                std::hypot(target.posX - cx, target.posY - cy), dt, 10.f);
             iv::SetCarCoordinatesNoOffset(e.handle,
-                                          Math::Lerp(cx, target.posX, a),
-                                          Math::Lerp(cy, target.posY, a),
+                                          Math::Lerp(cx, target.posX, xy),
+                                          Math::Lerp(cy, target.posY, xy),
                                           Math::Lerp(cz, target.posZ, a));
         }
         float nqx, nqy, nqz, nqw;
@@ -97,10 +99,12 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
                 policy::VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(fwdDotVel, alongErr));
             iv::SetVehicleSteerBias(e.handle, Math::Clamp(target.steer, -0.55f, 0.55f));
         } else {
-            float aPos = 1.0f - std::exp(-16.0f * dt);
+            const float sideways = fwdX * target.velY - fwdY * target.velX;
+            const float aPos = policy::VehicleMotion::PositionBlend(std::hypot(dx, dy), dt, 16.f, sideways);
+            const float aZ = 1.f - std::exp(-16.f * dt);
             float nx = Math::Lerp(cx, target.posX, aPos);
             float ny = Math::Lerp(cy, target.posY, aPos);
-            float nz = (absDz < 1.5f) ? Math::Lerp(cz, target.posZ, aPos) : target.posZ;
+            float nz = (absDz < 1.5f) ? Math::Lerp(cz, target.posZ, aZ) : target.posZ;
             iv::SetCarCoordinatesNoOffset(e.handle, nx, ny, nz);
             iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
             iv::SetCarForwardSpeed(e.handle, policy::VehicleAuthority::ForwardSpeed(

@@ -38,6 +38,14 @@ struct VehicleMotion {
     // to zero instead of continuing to drive into a fixed position target.
     static constexpr float maxCoastSec = 0.2f;
 
+    // Limit horizontal catch-up after an outage. Forward speed is applied by
+    // the engine, but slides also need their sideways travel in this step.
+    static float PositionBlend(float distance, float dt, float rate, float sidewaysSpeed = 0.f) {
+        const float blend = 1.f - std::exp(-rate * dt);
+        const float budget = (8.f + std::fabs(sidewaysSpeed)) * dt;
+        return distance * blend > budget ? budget / distance : blend;
+    }
+
     static void Blend(const VehicleMotion& a, const VehicleMotion& b, float alpha,
                       float extrapSec, VehicleMotion& out) {
         const float t = std::clamp(extrapSec, 0.f, maxCoastSec);
