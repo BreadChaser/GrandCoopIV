@@ -4,6 +4,26 @@
 
 namespace gciv::policy {
 
+// Damage belongs to a physical car. A new replica of the same network ID
+// starts intact, and local collisions may change tyres between snapshots.
+struct ReplicaParts {
+    uint8_t applied = 0;
+    uint32_t lastCheckMs = 0;
+
+    template<class ReadTyre>
+    uint8_t Observe(uint32_t now, uint8_t wanted, ReadTyre readTyre) {
+        if (applied == wanted && now - lastCheckMs < 500u) return applied;
+        lastCheckMs = now;
+        uint8_t actual = applied & 0xf0u;
+        for (int i = 0; i < 4; ++i) {
+            if (readTyre(VehicleDamageMask::kWheelIndices[i]))
+                actual |= static_cast<uint8_t>(1u << i);
+        }
+        applied = wanted;
+        return actual;
+    }
+};
+
 struct VehicleAuthority {
     enum class Action { Enter, TakeWheel, Drive, Release, Wait, Playback };
     bool seated = false;

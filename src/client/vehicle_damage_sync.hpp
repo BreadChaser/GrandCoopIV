@@ -5,12 +5,12 @@
 namespace gciv {
 
 // Called only on a fresh snapshot for a live, non-locally-driven replica.
-inline void ApplyReplicaDamage(SyncedVehicleEntry& e) {
+inline void ApplyReplicaDamage(SyncedVehicleEntry& e, uint32_t nowMs) {
     const float hostEh = std::clamp(e.data.engineHealth, -400.0f, 1000.0f);
     if (policy::VehicleAuthority::FullRepair(e.lastAppliedEngineHealth, hostEh,
-            e.lastAppliedDamageMask, e.data.reserved, e.data.flags)) {
+            e.parts.applied, e.data.reserved, e.data.flags)) {
         iv::FixCar(e.handle);
-        e.lastAppliedDamageMask   = 0;
+        e.parts = {};
         e.lastKnownHealth         = 1000;
         e.lastBrokenWindowMask    = 0;
     }
@@ -31,22 +31,24 @@ inline void ApplyReplicaDamage(SyncedVehicleEntry& e) {
     }
     // A replicated correction is not damage caused by the local player.
     e.lastKnownHealth = hp;
-    if (e.data.reserved != e.lastAppliedDamageMask) {
+    const auto actual = e.parts.Observe(nowMs, e.data.reserved, [&](uint32_t wheel) {
+        return iv::IsCarTyreBurst(e.handle, wheel);
+    });
+    if (e.data.reserved != actual) {
         for (int ti = 0; ti < 4; ++ti) {
             bool wantBurst = policy::VehicleDamageMask::IsTyreBurst(e.data.reserved, ti);
-            bool hadBurst  = policy::VehicleDamageMask::IsTyreBurst(e.lastAppliedDamageMask, ti);
+            bool hadBurst  = policy::VehicleDamageMask::IsTyreBurst(actual, ti);
             if (wantBurst != hadBurst) {
                 uint32_t wheelIdx = policy::VehicleDamageMask::kWheelIndices[ti];
                 if (wantBurst) iv::BurstCarTyre(e.handle, wheelIdx);
                 else           iv::FixCarTyre(e.handle, wheelIdx);
             }
             bool wantDoorDmg = policy::VehicleDamageMask::IsDoorBroken(e.data.reserved, ti);
-            bool hadDoorDmg  = policy::VehicleDamageMask::IsDoorBroken(e.lastAppliedDamageMask, ti);
+            bool hadDoorDmg  = policy::VehicleDamageMask::IsDoorBroken(actual, ti);
             if (wantDoorDmg && !hadDoorDmg) {
                 iv::BreakCarDoor(e.handle, static_cast<uint32_t>(ti), true);
             }
         }
-        e.lastAppliedDamageMask = e.data.reserved;
     }
     // Explicit car fire sync: ignite or extinguish to match owner's VF_ON_FIRE state
     bool wantFire = (e.data.flags & VF_ON_FIRE) != 0;

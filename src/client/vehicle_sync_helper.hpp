@@ -801,6 +801,13 @@ public:
                 iv::ChangeCarColour(v, e.data.color1, e.data.color2);
                 iv::SetExtraCarColours(v, e.data.color3, e.data.color4);
                 e.handle = v;
+                // Never inherit the old handle's state when streaming back in.
+                e.parts = {};
+                e.lastAppliedEngineHealth = 1000.f;
+                e.lastAppliedOpenDoorMask = 0;
+                e.lastBrokenWindowMask = 0;
+                e.lastEngineOn = e.lastLightsOn = e.lastSirenOn = e.lastDoorsLocked = false;
+                e.damagePending = true;
                 e.lastC1 = e.data.color1; e.lastC2 = e.data.color2;
                 e.lastC3 = e.data.color3; e.lastC4 = e.data.color4;
                 uint32_t hp = 1000;
@@ -981,7 +988,7 @@ public:
                 policy::VehicleAuthority::ApplyDamage(isHost, e.data.ownerPlayerId, localIsDriver);
             e.damagePending = false;
             if (applyVehDamage && (e.data.flags & VF_DEAD) == 0 && !iv::IsCarDead(e.handle))
-                ApplyReplicaDamage(e);
+                ApplyReplicaDamage(e, nowMs);
             if (applyVehDamage && (e.data.flags & VF_DEAD) != 0 && !iv::IsCarDead(e.handle)) {
                 // Suppress local explosion probe at this car's coords so the synced
                 // car-death blast is never echo-rebroadcast back to the owner.
@@ -1204,7 +1211,7 @@ private:
         auto ride = partnerVehicles_.find(netId);
         if (ride != partnerVehicles_.end() && ride->second.handle == v) {
             ride->second.lastAppliedEngineHealth = batch.vehicles[0].engineHealth;
-            ride->second.lastAppliedDamageMask = batch.vehicles[0].reserved;
+            ride->second.parts.applied = batch.vehicles[0].reserved;
         }
         net.SendUnreliable(MsgType::VehicleBatch, batch);
     }

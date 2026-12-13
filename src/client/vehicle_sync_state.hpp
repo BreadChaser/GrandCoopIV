@@ -23,7 +23,7 @@ struct SyncedVehicleEntry {
     uint32_t          lastLightRefreshMs = 0;
     uint32_t          lastKnownHealth = 1000;
     float             lastAppliedEngineHealth = 1000.0f;
-    uint8_t           lastAppliedDamageMask = 0;
+    policy::ReplicaParts parts;
     uint8_t           lastAppliedOpenDoorMask = 0;
     uint8_t           lastBrokenWindowMask = 0;
     policy::VehicleAuthority authority;

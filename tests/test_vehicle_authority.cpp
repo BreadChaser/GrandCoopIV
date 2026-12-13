@@ -5,7 +5,35 @@
 using gciv::policy::VehicleAuthority;
 using Action = VehicleAuthority::Action;
 
+static void TestReplicaParts() {
+    gciv::policy::ReplicaParts parts;
+    unsigned reads = 0;
+    bool flat = false;
+    const auto check = [&](unsigned wheel) {
+        ++reads;
+        return flat && wheel == 4u;
+    };
+    // One broken door and one rear tyre. Preserve the door event while
+    // checking for physical tyre drift without refreshing every frame.
+    assert(parts.Observe(1000, 0x14, check) == 0);
+    assert(reads == 4);
+    flat = true;
+    assert(parts.Observe(1450, 0x14, check) == 0x14);
+    assert(reads == 4);
+    flat = false;
+    assert(parts.Observe(1500, 0x14, check) == 0x10);
+    assert(reads == 8);
+    parts = {};
+    assert(parts.Observe(1510, 0x14, check) == 0);
+    flat = true;
+    assert(parts.Observe(1550, 0, check) == 0x14);
+    assert(parts.Observe(2050, 0, check) == 0x04);
+    parts.lastCheckMs = 0xffffff00u;
+    assert(parts.Observe(300, 0, check) == 0x04);
+}
+
 int main() {
+    TestReplicaParts();
     const auto full = VehicleAuthority::EncodeBody(1000);
     assert(VehicleAuthority::FullRepair(1000, 1000, 0x10, 0, full));
     assert(VehicleAuthority::FullRepair(700, 1000, 0, 0, 0));
