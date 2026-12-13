@@ -38,6 +38,15 @@ struct VehicleMotion {
     // to zero instead of continuing to drive into a fixed position target.
     static constexpr float maxCoastSec = 0.2f;
 
+    // On a bend the engine drives along the replica's nose. Even a small
+    // persistent heading lag carries it outside the driver's curve. Track
+    // small turns quickly, keeping the old easing for abrupt rotations.
+    static float RotationBlend(float quaternionDot, float dt) {
+        // Absolute dot is cos(half the angle), independent of quaternion sign.
+        const float close = std::clamp((std::fabs(quaternionDot) - 0.9945f) / 0.005f, 0.f, 1.f);
+        return 1.f - std::exp(-(14.f + 42.f * close) * dt);
+    }
+
     // Limit horizontal catch-up after an outage. Forward speed is applied by
     // the engine, but slides also need their sideways travel in this step.
     static float PositionBlend(float distance, float dt, float rate, float sidewaysSpeed = 0.f) {

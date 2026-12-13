@@ -74,7 +74,8 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
         }
     } else {
         // Preserve wheel rotation when the car tracks the road in either gear.
-        float aRot = 1.0f - std::exp(-14.0f * dt);
+        const float aRot = policy::VehicleMotion::RotationBlend(
+            cqx * tqx + cqy * tqy + cqz * tqz + cqw * tqw, dt);
         float nqx, nqy, nqz, nqw;
         Math::QuatSlerp(cqx, cqy, cqz, cqw, tqx, tqy, tqz, tqw, aRot, nqx, nqy, nqz, nqw);
 

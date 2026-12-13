@@ -79,6 +79,26 @@ static void TestClock() {
     }
 }
 
+static void TestTurn(float speed, int fps) {
+    const float dt = 1.f / fps;
+    Near(VehicleMotion::RotationBlend(-1.f, dt), VehicleMotion::RotationBlend(1.f, dt));
+    Near(VehicleMotion::RotationBlend(0.7071f, dt), 1.f - std::exp(-14.f * dt));
+    float x = 0, y = 0, yaw = 0;
+    // Constant 0.4 rad/s turn, matching the 20 Hz circular driving replay.
+    for (int i = 0; i < 6 * fps; ++i) {
+        const float angle = 0.4f * i * dt;
+        const float dx = (std::cos(angle) - 1.f) * speed / 0.4f - x;
+        const float dy = std::sin(angle) * speed / 0.4f - y;
+        const float along = -std::sin(yaw) * dx + std::cos(yaw) * dy;
+        const float command = VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(
+            speed * std::cos(angle - yaw), along);
+        assert(std::hypot(dx, dy) < 0.07f * std::fabs(speed));
+        yaw += (angle - yaw) * VehicleMotion::RotationBlend(std::cos((angle - yaw) * 0.5f), dt);
+        x -= std::sin(yaw) * command * dt;
+        y += std::cos(yaw) * command * dt;
+    }
+}
+
 static void TestRecovery() {
     for (int fps : {30, 60, 120}) {
         const float dt = 1.f / fps;
@@ -108,6 +128,10 @@ static void TestRecovery() {
 
 int main() {
     TestRecovery();
+    for (int fps : {30, 60, 120}) {
+        TestTurn(12.f, fps);
+        TestTurn(-6.f, fps);
+    }
     TestClock();
     TestCoast(20.f);
     TestCoast(-6.f);
