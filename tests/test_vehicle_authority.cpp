@@ -6,6 +6,15 @@ using gciv::policy::VehicleAuthority;
 using Action = VehicleAuthority::Action;
 
 int main() {
+    const auto full = VehicleAuthority::EncodeBody(1000);
+    assert(VehicleAuthority::FullRepair(1000, 1000, 0x10, 0, full));
+    assert(VehicleAuthority::FullRepair(700, 1000, 0, 0, 0));
+    assert(!VehicleAuthority::FullRepair(1000, 1000, 0, 0, full));
+    assert(!VehicleAuthority::FullRepair(1000, 1000, 0x10, 0, 0));
+    assert(!VehicleAuthority::FullRepair(1000, 1000, 0x10, 0x01, full));
+    assert(!VehicleAuthority::FullRepair(1000, 1000, 0x10, 0, full | gciv::VF_ON_FIRE));
+    assert(!VehicleAuthority::FullRepair(1000, 1000, 0x10, 0, VehicleAuthority::EncodeBody(800)));
+
     const std::set<uint32_t> existing{0x80020001u, 0x80020002u};
     uint32_t sequence = 1;
     assert(VehicleAuthority::AllocateLocalId(2, sequence, existing) == 0x80020003u);

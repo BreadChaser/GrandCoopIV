@@ -390,6 +390,7 @@ public:
         hostPlayerId_ = newHostId;
         if (localId != 0u) localIsHost_ = (newHostId == localId);
         remoteSync_.SetHostPlayerId(newHostId);
+        if (wasHost && !localIsHost_) combatHelper_.ClearReinforcements();
         if (wasHost != localIsHost_) PreserveRoleHandoffRide(nowMs);
         // Clear old partner-side caches if becoming Host
         if (newHostId != 0) {
@@ -1278,7 +1279,7 @@ private:
         cutscene_.TickHostMonitor(nowMs, localPed, net);
 
         // 6. Co-op +0.8x mission enemy scaling (spawns matching reinforcements when Partner is connected)
-        combatHelper_.TickHostEnemyScaling(nowMs, localPed);
+        combatHelper_.TickHostEnemyScaling(nowMs, localPed, lastWorldState_);
 
         // 7. Open/shut car door/hood/trunk sync (throttled 700ms, closest 6 vehicles within 65m)
         vehicleSync_.PollHostVehicleOpenDoors(nowMs, hlx, hly, hlz, net);

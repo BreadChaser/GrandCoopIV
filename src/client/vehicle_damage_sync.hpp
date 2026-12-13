@@ -7,8 +7,8 @@ namespace gciv {
 // Called only on a fresh snapshot for a live, non-locally-driven replica.
 inline void ApplyReplicaDamage(SyncedVehicleEntry& e) {
     const float hostEh = std::clamp(e.data.engineHealth, -400.0f, 1000.0f);
-    // Detect Pay 'n' Spray or F7 Repair: engineHealth jumped back to full (>=990) from damaged (<850)
-    if (hostEh >= 990.0f && e.lastAppliedEngineHealth < 850.0f) {
+    if (policy::VehicleAuthority::FullRepair(e.lastAppliedEngineHealth, hostEh,
+            e.lastAppliedDamageMask, e.data.reserved, e.data.flags)) {
         iv::FixCar(e.handle);
         e.lastAppliedDamageMask   = 0;
         e.lastKnownHealth         = 1000;

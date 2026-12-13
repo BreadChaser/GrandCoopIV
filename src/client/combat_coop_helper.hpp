@@ -10,6 +10,7 @@
 
 #include "iv_natives.hpp"
 #include "../shared/sync_policies.hpp"
+#include "../shared/reinforcement_policy.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -45,19 +46,87 @@ public:
     void Configure(CombatCoopHooks hooks) { hooks_ = std::move(hooks); }
 
     void Reset() {
-        lastEnemyScaleMs_ = 0;
-        hostScaledEnemies_.clear();
-        hostReinforcementPeds_.clear();
+        ClearReinforcements();
         lastPartnerReviveMs_        = 0;
         partnerReviveShieldUntilMs_ = 0;
         partnerReviveShieldActive_  = false;
     }
 
-    // Host enemy cloning disabled: GTA IV's scripted fistfights & indoor brawls
-    // break completely when extra enemies are cloned mid-encounter.
-    void TickHostEnemyScaling(uint32_t /*nowMs*/, iv::Ped /*localPed*/) {
-        if (!hostScaledEnemies_.empty()) hostScaledEnemies_.clear();
-        if (!hostReinforcementPeds_.empty()) hostReinforcementPeds_.clear();
+    void RemoveExtras() {
+        for (auto ped : hostReinforcementPeds_) {
+            if (!iv::DoesCharExist(ped)) continue;
+            if (!iv::IsCharDead(ped)) iv::ClearCharTasks(ped);
+            if (!iv::IsCharInAnyCar(ped)) iv::DeleteChar(&ped);
+            if (iv::DoesCharExist(ped)) iv::MarkCharAsNoLongerNeeded(&ped);
+        }
+        hostReinforcementPeds_.clear();
+    }
+
+    void ClearReinforcements() {
+        RemoveExtras();
+        hostScaledEnemies_.clear();
+        lastEnemyScaleMs_ = 0;
+    }
+
+    void TickHostEnemyScaling(uint32_t nowMs, iv::Ped localPed, const WorldStatePayload& world) {
+        if (!iv::GetMissionFlag()) {
+            if (!hostScaledEnemies_.empty()) ClearReinforcements();
+            return;
+        }
+        if (!hooks_.remotePlayerCount || !hooks_.remotePlayerCount()) {
+            if (!hostReinforcementPeds_.empty()) {
+                RemoveExtras();
+            }
+            return;
+        }
+        if (nowMs - lastEnemyScaleMs_ < 1500u) return;
+        lastEnemyScaleMs_ = nowMs;
+        if ((hooks_.hostCutsceneActive && hooks_.hostCutsceneActive()) ||
+            !iv::IsScreenFadedIn() || !iv::IsPlayerControlOn(iv::GetPlayerId()) ||
+            !iv::DoesCharExist(localPed) || iv::IsCharDead(localPed) ||
+            iv::IsCharInMeleeCombat(localPed) || hostScaledEnemies_.size() >= 10) return;
+        uint32_t interior = 0;
+        iv::GetInteriorFromChar(localPed, &interior);
+        if (interior) return;
+        float hx, hy, hz;
+        iv::GetCharCoordinates(localPed, &hx, &hy, &hz);
+        std::vector<iv::Ped> players;
+        if (hooks_.collectRemotePeds) hooks_.collectRemotePeds(players);
+        const bool nearby = std::any_of(players.begin(), players.end(), [&](iv::Ped p) {
+            if (!iv::DoesCharExist(p) || iv::IsCharDead(p)) return false;
+            float x, y, z;
+            iv::GetCharCoordinates(p, &x, &y, &z);
+            return Distance3D(hx, hy, hz, x, y, z) <= 95.f;
+        });
+        if (!nearby) return;
+        std::vector<iv::Ped> all, originals;
+        iv::GetAllPedHandles(all);
+        if (all.size() >= 70) return;
+        std::unordered_set<iv::Ped> skip(players.begin(), players.end());
+        skip.insert(localPed);
+        skip.insert(hostReinforcementPeds_.begin(), hostReinforcementPeds_.end());
+        for (auto p : all) {
+            if (skip.count(p) || IVHooks::Instance().IsPedAmbient(p) || iv::IsCharDead(p) ||
+                iv::IsCharInAnyCar(p) || !iv::IsPedInCombat(p) || iv::IsCharInMeleeCombat(p)) continue;
+            float x, y, z;
+            iv::GetCharCoordinates(p, &x, &y, &z);
+            if (Distance3D(hx, hy, hz, x, y, z) > 85.f ||
+                !policy::Reinforcements::Marked(world, nowMs, x, y, z)) continue;
+            iv::GetInteriorFromChar(p, &interior);
+            if (interior) continue;
+            uint32_t item = 0;
+            iv::GetCurrentCharWeapon(p, &item);
+            if (policy::AimShootAnimPolicy::IsRangedFirearm(item)) originals.push_back(p);
+        }
+        size_t allowance = policy::Reinforcements::Allowance(
+            originals.size(), hostScaledEnemies_.size(), all.size());
+        for (auto src : originals) {
+            if (!allowance) break;
+            if (!hostScaledEnemies_.count(src) && SpawnExtra(src, localPed)) {
+                hostScaledEnemies_.insert(src);
+                --allowance;
+            }
+        }
     }
 
     // Partner: prevent death by intercepting just before the lethal blow and
@@ -101,6 +170,43 @@ public:
     }
 
 private:
+    bool SpawnExtra(iv::Ped src, iv::Ped localPed) {
+        uint32_t model = 0, wep = 0;
+        iv::GetCharModel(src, &model);
+        iv::GetCurrentCharWeapon(src, &wep);
+        if (model == 0 || !iv::IsThisModelAPed(model)) return false;
+        if (model == iv::Models::StoryProtagonistForEpisode(0) ||
+            model == iv::Models::StoryProtagonistForEpisode(1) ||
+            model == iv::Models::StoryProtagonistForEpisode(2) ||
+            model == iv::Models::MultiplayerMale() ||
+            model == iv::Models::MultiplayerFemale()) {
+            return false;
+        }
+        if (!iv::HasModelLoaded(model)) return false;
+        float x = 0, y = 0, z = 0, ground = 0;
+        iv::GetOffsetFromCharInWorldCoords(src, 2.5f, -1.f, 0.f, &x, &y, &z);
+        if (!policy::WireSanitizer::IsValidWorldPos(x, y, z) ||
+            !iv::GetGroundZFor3dCoord(x, y, z + 2.f, &ground) ||
+            !(std::fabs(ground - (z - 1.f)) <= 1.f)) return false;
+        uint32_t room = 0;
+        iv::GetInteriorAtCoords(x, y, ground + 1.f, &room);
+        if (room) return false;
+        iv::Ped clone = 0;
+        iv::CreateChar(4, model, x, y, ground + 0.1f, &clone, true);
+        if (!iv::DoesCharExist(clone)) return false;
+        iv::SetCharDefaultComponentVariation(clone);
+        iv::SetCharHealth(clone, 200);
+        if (policy::IsValidGiveableWeapon(wep)) {
+            iv::GiveWeaponToChar(clone, wep, 250, false);
+            iv::SetCurrentCharWeapon(clone, wep, true);
+        }
+        iv::SetCharRelationshipGroup(clone, 25); // RG_MISSION_ENEMY
+        iv::SetCharRelationship(clone, 5, 0);    // HATE player
+        iv::TaskCombat(clone, localPed);
+        hostReinforcementPeds_.push_back(clone);
+        return true;
+    }
+
     static float Distance3D(float ax, float ay, float az, float bx, float by, float bz) {
         float dx = ax - bx, dy = ay - by, dz = az - bz;
         return std::sqrt(dx * dx + dy * dy + dz * dz);

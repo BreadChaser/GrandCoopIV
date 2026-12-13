@@ -67,6 +67,14 @@ struct VehicleAuthority {
                !(flags & VF_DEAD) && EncodeBody(actual) != (flags & 0xfc00u);
     }
 
+    // A body-only repair can restore doors without changing engine health.
+    static bool FullRepair(float previous, float engine, uint8_t oldMask,
+                           uint8_t mask, uint16_t flags) {
+        if (engine < 990.f || (flags & (VF_ON_FIRE | VF_DEAD))) return false;
+        return previous < 850.f || (VehicleDamageMask::DoorBits(oldMask) != 0 &&
+               mask == 0 && DecodeBody(flags) == 1000);
+    }
+
     static bool SetEngine(float actual, float target) {
         return std::fabs(actual - target) >= 1.0f ||
                (actual < 400.0f) != (target < 400.0f) ||
