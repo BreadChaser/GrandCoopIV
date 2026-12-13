@@ -198,12 +198,16 @@ public:
             teamDist, closestOtherDist);
         if (!bestTarget) return;
 
-        // Normal Enter gives the mission host the wheel of a story vehicle.
-        // The explicit passenger action still lets the host ride alongside.
+        // A moving pickup must leave the teammate driving. Only claim the
+        // wheel of a stopped story vehicle on a manual entry request.
         if (net.IsHost() && iv::GetMissionFlag() && iv::IsCarAMissionCar(teamVeh)) {
-            MissionVehicleSeats::Instance().RequestHostDriver(me, teamVeh);
-            iv::TaskEnterCarAsDriver(me, teamVeh, 5000u);
-            return;
+            float speed = -1.f;
+            iv::GetCarSpeed(teamVeh, &speed);
+            if (policy::MissionSeatPolicy::CanRequestWheel(speed)) {
+                MissionVehicleSeats::Instance().RequestHostDriver(me, teamVeh);
+                iv::TaskEnterCarAsDriver(me, teamVeh, 5000u);
+                return;
+            }
         }
 
         int seat = world.FindSafePassengerSeat(teamVeh, teamNetId);

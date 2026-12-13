@@ -38,6 +38,12 @@ struct MissionSeatPolicy {
         return scriptOwned && !riding && distanceToCar <= 3.8f && carSpeed <= 1.0f;
     }
 
+    // A manual claim immediately moves the other player out of the driver
+    // seat. Use the same stopped threshold as a cooperative seat swap.
+    static bool CanRequestWheel(float speedMps) {
+        return speedMps >= 0.f && speedMps <= 1.f;
+    }
+
     static bool HostOwnsDriver(bool hostIsDriver, bool missionNpcIsDriver, uint16_t claims) {
         return hostIsDriver || missionNpcIsDriver || IsClaimed(claims, kDriver);
     }

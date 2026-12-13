@@ -53,6 +53,11 @@ inline void TestMissionSeatPolicy(void (*Check)(bool, const char*)) {
           "a nearby follower cannot eject the partner from a moving ride");
     Check(!Seat::CanReserveForGroupMember(false, false, 2.0f, 0.0f),
           "ambient group members cannot claim a story seat");
+    Check(Seat::CanRequestWheel(0.f) && Seat::CanRequestWheel(1.f),
+          "a stopped story car still gives the host the wheel");
+    Check(!Seat::CanRequestWheel(1.01f) && !Seat::CanRequestWheel(12.f),
+          "a moving pickup keeps the partner at the wheel");
+    Check(!Seat::CanRequestWheel(-1.f), "missing speed cannot trigger a driver claim");
     Check(Seat::HostOwnsDriver(false, true, 0), "a partner cannot take steering from an original NPC driver");
     Check(Seat::HostOwnsDriver(false, false, Seat::kDriverBit), "a scripted driver has priority before getting in");
     Check(!Seat::HostOwnsDriver(false, false, front), "a passenger claim leaves steering with the partner");
