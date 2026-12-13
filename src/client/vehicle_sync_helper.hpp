@@ -253,6 +253,8 @@ public:
             if (vd.netId == 0) continue;
             if (partnerInCutscene && partnerVehicles_.find(vd.netId) == partnerVehicles_.end()) continue;
             auto& entry = partnerVehicles_[vd.netId];
+            if (entry.authority.IsPlaybackEcho(senderId, hostId, vd.ownerPlayerId,
+                                               nowMs - entry.lastRecvMs)) continue;
             if (!entry.authority.Receive(senderId, batch.timestampMs)) continue;
             entry.damagePending = true;
             if (senderId == hostId) AttachDemotedRide(entry, vd, nowMs);
@@ -1318,7 +1320,8 @@ private:
         vp.qy = vd.qy;
         vp.qz = vd.qz;
         vp.qw = vd.qw;
-        e.poses.Push(vp, nowMs);
+        const auto time = e.timeline.Map(e.authority.source, e.authority.stamp, nowMs, e.poses);
+        e.poses.Push(vp, time);
     }
 
     // Sanitize an incoming wire vehicle entry; false means "drop this entry".

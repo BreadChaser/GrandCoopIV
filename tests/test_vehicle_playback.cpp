@@ -43,7 +43,44 @@ static void TestCoast(float speed) {
     }
 }
 
+static void TestClock() {
+    gciv::policy::VehicleTimeline clock;
+    SnapshotRing<VehicleMotion> ring;
+    VehicleMotion car;
+    const auto push = [&](uint32_t source, uint32_t stamp, uint32_t now) {
+        const auto local = clock.Map(source, stamp, now, ring);
+        ring.Push(car, local);
+        return local;
+    };
+    // Different clock origins, 32-bit wrap and two deliveries on one frame.
+    assert(push(2, 0xfffffff0u, 1000) == 1000);
+    assert(push(2, 34, 1090) == 1051);
+    assert(push(2, 84, 1090) == 1101);
+    assert(ring.Size() == 3);
+    assert(push(3, 123, 1150) == 1150);
+    assert(ring.Size() == 1);
+    assert(push(3, 723, 1750) == 1750);
+    assert(ring.Size() == 1);
+    ring.Clear();
+    assert(push(3, 773, 1875) == 1875);
+
+    ring.Clear();
+    car.velX = 15;
+    for (uint32_t n = 0; n < 100; ++n) {
+        car.posX = n * 0.75f;
+        const uint32_t now = 2000 + n * 50;
+        const auto mapped = push(3, n * 50, now + ((n % 2) ? 40 : 0));
+        // A smooth 15 m/s drive must not inherit alternating 90/10 ms delivery intervals.
+        if (n > 0) {
+            const auto end = mapped + ring.renderDelayMs;
+            const auto dx = Render(ring, end).posX - Render(ring, end - 10).posX;
+            assert(dx > 0.14f && dx < 0.16f);
+        }
+    }
+}
+
 int main() {
+    TestClock();
     TestCoast(20.f);
     TestCoast(-6.f);
     SnapshotRing<VehicleMotion> ring;

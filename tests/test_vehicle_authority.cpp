@@ -67,6 +67,11 @@ int main() {
     assert(ride.Step(true, false) == Action::TakeWheel); // direct seat swap
     assert(ride.Receive(2, 0xfffffff0u));
     assert(ride.Receive(2, 12));
+    assert(ride.IsPlaybackEcho(1, 1, 2, 50));
+    assert(!ride.IsPlaybackEcho(1, 1, 2, 200)); // driver stopped sending
+    assert(!ride.IsPlaybackEcho(1, 1, 1, 10));  // Host took the wheel
+    assert(!ride.IsPlaybackEcho(3, 1, 3, 10));  // new Partner driver
+    assert(!ride.IsPlaybackEcho(2, 1, 2, 10));  // same Partner driver
     assert(!ride.Receive(2, 0xfffffff1u));
 
     // Host passenger accepts the partner driver's damage. Local drivers ignore echoes.

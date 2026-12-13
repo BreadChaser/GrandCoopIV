@@ -4,6 +4,31 @@
 
 namespace gciv::policy {
 
+// Arrival times include network jitter and frame scheduling. Keep the spacing
+// measured by the driver, steering the local clock slowly towards arrivals.
+// Only differences from the same sender can be compared across machines.
+struct VehicleTimeline {
+    uint32_t sender = 0, sentMs = 0, localMs = 0;
+
+    template<class Ring>
+    uint32_t Map(uint32_t source, uint32_t stamp, uint32_t now, Ring& ring) {
+        const int32_t step = TimeDiffMs(stamp, sentMs);
+        const uint32_t predicted = localMs + (stamp - sentMs);
+        const int32_t error = TimeDiffMs(now, predicted);
+        if (!ring.HasSamples() || source != sender || step <= 0 || step > 500 ||
+            error < -250 || error > 250) {
+            ring.Clear();
+            localMs = now;
+        } else {
+            const int32_t correction = std::clamp(error / 16, -1, 1);
+            localMs = predicted + std::max(1 - step, correction);
+        }
+        sender = source;
+        sentMs = stamp;
+        return localMs;
+    }
+};
+
 struct VehicleMotion {
     float posX = 0, posY = 0, posZ = 0;
     float velX = 0, velY = 0, velZ = 0;

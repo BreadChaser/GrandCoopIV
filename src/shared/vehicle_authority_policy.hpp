@@ -31,7 +31,13 @@ struct VehicleAuthority {
     uint32_t source = 0;
     uint32_t stamp = 0;
 
-    // Compare only stamps from the same sender. Local receive time drives interpolation.
+    // A spectator can hear both the driver's own stream and the Host's
+    // delayed replica. Prefer direct samples while that driver is still active.
+    bool IsPlaybackEcho(uint32_t sender, uint32_t host, uint32_t owner, uint32_t ageMs) const {
+        return sender == host && source && source != host && owner == source && ageMs < 200;
+    }
+
+    // Compare only stamps from the same sender.
     bool Receive(uint32_t sender, uint32_t timestamp) {
         if (source != 0 && source == sender && TimeDiffMs(timestamp, stamp) <= 0) return false;
         source = sender;
