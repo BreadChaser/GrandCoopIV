@@ -28,6 +28,26 @@ int main() {
     room = original;
     assert(!recover(room, true, 0, 0, 8711, 895.f));
 
+    using Retry = gciv::policy::IndoorWalkRetry;
+    Retry retry;
+    const Retry::Point stuck{790.83f, -534.58f, 7.54f}, goal{795.92f, -540.64f, 7.52f};
+    assert(!retry.Stalled(100, 45, stuck, goal));
+    assert(!retry.Stalled(1400, 30, stuck, goal));
+    assert(retry.Stalled(2700, 50, stuck, goal));
+    assert(!retry.Stalled(4000, 50, stuck, goal));
+    assert(!retry.Stalled(5300, 500, stuck, goal));
+    assert(!retry.Stalled(6600, 50, stuck, goal));
+    assert(!retry.Stalled(7900, 50, stuck, goal));
+    assert(!retry.Stalled(9200, 50, {791.6f, -535.f, 7.54f}, goal));
+    assert(!retry.Stalled(10500, 50, stuck, goal));
+    assert(!retry.Stalled(11800, 50, stuck, goal));
+    assert(!retry.Stalled(13100, 50, stuck, {795.f, -540.f, 7.52f}));
+    assert(!retry.Stalled(14400, 50, stuck, goal));
+    assert(!retry.Stalled(15700, 50, stuck, goal));
+    assert(!retry.Stalled(19000, 50, stuck, goal));
+    assert(!retry.Stalled(20300, 50, stuck, goal));
+    assert(!retry.Stalled(21600, 50, stuck, {795.f, -540.f, 10.f}));
+
     // The four closest replicas existed 2–5 m from the partner in the shop.
     // Only borrow the player's room for an unassigned replica in that interior.
     assert(Policy::NearMissionPed(true, false, 5.f, -0.8f));

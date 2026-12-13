@@ -45,6 +45,7 @@ struct SyncedPedEntry {
     uint32_t      lastKnownHealth = 200;
     uint32_t      lastTaskMs = 0;
     uint32_t      lastMoveTaskMs = 0;
+    policy::IndoorWalkRetry walkRetry;
     uint32_t      lastWalkMode = 0;
     float         lastWalkGoalX = 0.0f;
     float         lastWalkGoalY = 0.0f;
@@ -1012,6 +1013,10 @@ public:
                                         (moveSpeed != e.lastWalkMode) ||
                                         (goalDelta > 1.8f && (nowMs - e.lastMoveTaskMs) >= 400u) ||
                                         ((nowMs - e.lastMoveTaskMs) >= 1300u);
+                        if (needTask && RecoverIndoorWalk(e, nowMs, {cx, cy, cz}, spd)) {
+                            ++it;
+                            continue;
+                        }
                         if (needTask) {
                             e.lastMoveTaskMs = nowMs;
                             e.lastWalkMode   = moveSpeed;
@@ -1106,6 +1111,33 @@ public:
 
 private:
     uint32_t lastRoomCheckMs_ = 0;
+
+    static bool RecoverIndoorWalk(SyncedPedEntry& e, uint32_t now,
+                                  policy::IndoorWalkRetry::Point here, float speed) {
+        const auto& d = e.data;
+        if (!(d.flags & NPF_MISSION_PED) || (d.flags & (NPF_IN_VEHICLE | NPF_DEAD |
+                NPF_RAGDOLL | NPF_IN_COMBAT | NPF_SHOOTING)) || speed > 0.25f || !e.lastMoveTaskMs) {
+            e.walkRetry = {};
+            return false;
+        }
+        if (!e.walkRetry.Stalled(now, now - e.lastRecvMs, here, {d.posX, d.posY, d.posZ}))
+            return false;
+
+        uint32_t interior = 0, destination = 0;
+        iv::GetInteriorFromChar(e.handle, &interior);
+        if (!interior || iv::IsCharInAnyCar(e.handle)) return false;
+        iv::GetInteriorAtCoords(d.posX, d.posY, d.posZ, &destination);
+#if defined(GCIV_DEV_TELEMETRY)
+        GCIV_LOG("IndoorWalk: model=%08X age=%u flags=%X target=(%.2f,%.2f,%.2f) interior=%u destination=%u",
+                 d.modelHash, now - e.lastRecvMs, d.flags, d.posX, d.posY, d.posZ, interior, destination);
+#endif
+        if (destination != interior) return false;
+        iv::ClearCharTasks(e.handle);
+        iv::SetCharCoordinatesNoOffset(e.handle, d.posX, d.posY, d.posZ);
+        iv::SetCharHeading(e.handle, d.heading);
+        e.lastMoveTaskMs = 0;
+        return true;
+    }
 
     static void CheckMissionRoom(SyncedPedEntry& e, float x, float y, float z,
                                  uint32_t interior, uint32_t key) {

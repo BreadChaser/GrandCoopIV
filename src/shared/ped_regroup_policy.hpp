@@ -20,6 +20,41 @@ struct ModelSwapRoom {
     }
 };
 
+// Sample on actual walk requests (normally 1.3 seconds apart). A straight
+// path can keep running into a wall after a script moves an actor indoors.
+struct IndoorWalkRetry {
+    struct Point {
+        float x, y, z;
+        float DistanceSquared(Point b) const {
+            const float dx = x - b.x, dy = y - b.y, dz = z - b.z;
+            return dx * dx + dy * dy + dz * dz;
+        }
+    };
+    Point origin{}, goal{};
+    uint32_t start = 0, last = 0;
+    unsigned samples = 0;
+
+    bool Stalled(uint32_t now, uint32_t age, Point here, Point target) {
+        const float gap = here.DistanceSquared(target);
+        if (age > 400 || !(gap >= 16.f && gap <= 9.5f * 9.5f) ||
+            here.z - target.z > 1.f || target.z - here.z > 1.f) {
+            samples = 0;
+            return false;
+        }
+        if (!samples || now - last > 1800 || origin.DistanceSquared(here) > 0.25f ||
+            goal.DistanceSquared(target) > 0.0625f) {
+            origin = here;
+            goal = target;
+            start = now;
+            samples = 0;
+        }
+        last = now;
+        if (++samples < 3 || now - start < 2500) return false;
+        samples = 0;
+        return true;
+    }
+};
+
 struct PedRegroupPolicy {
     // A request owns a slot only while the candidate still reaches the model
     // loader. Seat, range and pool gates can otherwise bypass its timeout forever.
