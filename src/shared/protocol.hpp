@@ -33,7 +33,7 @@ enum class MsgType : uint8_t {
 
     // Combat & events (reliable)
     BulletShot      = 30,  // C->S->C: muzzle pos -> impact pos, weaponHash
-    EntityDamage    = 31,  // Partner->S->Host: netId, isVehicle, damage, weaponHash, headshot
+    EntityDamage    = 31,  // Partner->Host or Host->current driver: netId, isVehicle, damage, weaponHash, headshot
     CoopCmd         = 32,  // Bidirectional co-op command (Wingman, Summon, CutsceneStop, Toast)
     CutsceneEvent   = 33,  // Host->S->Partners: active/stopped, name, regroup coords, vehNetId, seat
     PlayerHit       = 34,  // Any->S->target: observed friendly-fire hit

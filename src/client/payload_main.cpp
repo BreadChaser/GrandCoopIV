@@ -385,6 +385,8 @@ private:
                 if (len < sizeof(EntityDamagePayload)) break;
                 EntityDamagePayload dmg{};
                 std::memcpy(&dmg, data, sizeof(dmg));
+                if (!isHost && (hdr.senderId == 0 || hdr.senderId != net_.GetHostPlayerId() ||
+                                hdr.senderId != dmg.attackerPlayerId || dmg.isVehicle != 1)) break;
                 world_.OnEntityDamage(dmg, isHost);
                 break;
             }

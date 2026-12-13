@@ -554,14 +554,18 @@ public:
     }
 
     void OnEntityDamage(const EntityDamagePayload& dmg, bool isHost) {
-        if (!isHost || cutscene_.AnyActive() || dmg.targetNetId == 0 || dmg.damage <= 0) return;
-
+        if (cutscene_.AnyActive() || !dmg.targetNetId || dmg.damage <= 0) return;
+        if (!isHost && (!dmg.isVehicle || dmg.damage > 1000)) return;
         if (dmg.isVehicle) {
-            auto it = vehicleSync_.HostVehNetToHandle().find(dmg.targetNetId);
-            if (it != vehicleSync_.HostVehNetToHandle().end() && iv::DoesVehicleExist(it->second)) {
-                iv::Vehicle v = it->second;
-                if (iv::IsCarDead(v)) return;
-                if (iv::GetMissionFlag() && iv::IsCarAMissionCar(v)) {
+            iv::Vehicle v = GetLocalVehicleByNetId(dmg.targetNetId, isHost);
+            if (iv::DoesVehicleExist(v) && !iv::IsCarDead(v)) {
+                if (!isHost) {
+                    const auto me = iv::GetLocalPlayerPed();
+                    iv::Ped driver = 0;
+                    iv::GetDriverOfCar(v, &driver);
+                    if (!iv::DoesCharExist(me) || driver != me || iv::IsCharDead(me)) return;
+                }
+                if (isHost && iv::GetMissionFlag() && iv::IsCarAMissionCar(v)) {
                     MissionCombatObjectives::Instance().RecordVehicleHit(v, GetTickCount());
                 }
                 uint32_t curHp = 0;
@@ -1249,6 +1253,9 @@ private:
             lastHostDead_ = curDead;
         }
 
+        // Capture local impacts before driver snapshots reconcile the replica.
+        vehicleSync_.CheckReplicaDamage(localPed, net,
+            policy::AimShootAnimPolicy::IsShotLatched(lastLocalShotMs_, nowMs), nowMs);
         // 1. Update Partner-owned vehicles smoothly on Host (e.g. Partner driving Wingman car)
         vehicleSync_.UpdateSyncedVehiclesKinematics(nowMs, dt, localPed, net, true);
         MissionVehicleSeats::Instance().PollGroupBoarding(localPed, nowMs);
@@ -1352,8 +1359,8 @@ private:
         const bool pauseAmbientStreams = studio.HasPendingModelLoad() || remoteSync_.HasPendingModelLoad();
 
         // Capture locally attributed damage before applying the next host snapshot.
-        vehicleSync_.CheckPartnerVehicleDamage(localPed, net,
-            policy::AimShootAnimPolicy::IsShotLatched(lastLocalShotMs_, nowMs));
+        vehicleSync_.CheckReplicaDamage(localPed, net,
+            policy::AimShootAnimPolicy::IsShotLatched(lastLocalShotMs_, nowMs), nowMs);
 
         // 2. Smooth synced vehicle update + Partner-driven vehicle upstream sync
         IVHooks::Instance().SetTickPhase("world.P_Veh");

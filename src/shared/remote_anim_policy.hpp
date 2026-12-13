@@ -55,6 +55,10 @@ struct RemoteAnimPolicy {
         return (flags & PF_JUMPING) == 0 && velZ >= 1.3f && horizSpeed <= 2.6f;
     }
 
+    static bool HoldSeatOnly(uint32_t flags) {
+        return (flags & (PF_DEAD | PF_IN_VEHICLE)) == (PF_DEAD | PF_IN_VEHICLE);
+    }
+
     static bool ShouldHoldRagdoll(uint32_t flags) {
         return (flags & PF_IN_VEHICLE) == 0 && (flags & (PF_DEAD | PF_RAGDOLL)) != 0;
     }

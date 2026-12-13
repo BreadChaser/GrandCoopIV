@@ -35,9 +35,14 @@ struct PlayerDamagePolicy {
         return localSource && health < kReplicaHealth ? std::min(kReplicaHealth - health, kMaxDamage) : 0;
     }
 
-    static bool HasRemoteDriver(const PlayerStatePayload& state, uint32_t ageMs) {
+    static bool HasRemoteDriver(const PlayerStatePayload& state, uint64_t ageMs) {
         return (state.flags & (PF_IN_VEHICLE | PF_DEAD)) == PF_IN_VEHICLE &&
                state.seatIndex == -1 && state.vehNetId != 0 && ageMs < 1200;
+    }
+
+    static bool DrivesTarget(const PlayerStatePayload& state, uint64_t age, uint32_t vehicle) {
+        return HasRemoteDriver(state, age) &&
+               !(state.flags & PF_IN_CUTSCENE) && state.vehNetId == vehicle;
     }
 
     static PlayerHitKind HitKind(uint32_t weapon) {

@@ -507,6 +507,7 @@ struct ClientSession {
     uint8_t episode = 0;
     uint64_t lastSeenMs = 0;
     uint32_t nextServerSeq = 1;
+    uint64_t playerStateMs = 0;
     gciv::policy::LatestSequence playerStateSequence;
     gciv::PlayerStatePayload playerState{};
     gciv::policy::LatestSequence missionCameraSequence;
@@ -1379,6 +1380,7 @@ private:
         if (!client.playerStateSequence.Accept(seq)) return;
         st.playerId = client.id;
         client.playerState = st;
+        client.playerStateMs = nowMs();
 
         for (auto& kv : clients_) {
             if (kv.first == client.id) continue;
@@ -1505,16 +1507,28 @@ private:
 
     void handleEntityDamage(ClientSession& client, const uint8_t* payload, size_t payloadLen) {
         if (payloadLen < sizeof(gciv::EntityDamagePayload)) return;
-        if (hostPlayerId_ == 0 || client.id == hostPlayerId_) return;
-
-        auto hostIt = clients_.find(hostPlayerId_);
-        if (hostIt == clients_.end()) return;
-
+        if (!hostPlayerId_) return;
         gciv::EntityDamagePayload dmg{};
         std::memcpy(&dmg, payload, sizeof(dmg));
         dmg.attackerPlayerId = client.id;
 
-        sendReliable(hostIt->second, gciv::MsgType::EntityDamage, client.id, &dmg, sizeof(dmg));
+        if (client.id != hostPlayerId_) {
+            auto host = clients_.find(hostPlayerId_);
+            if (host != clients_.end())
+                sendReliable(host->second, gciv::MsgType::EntityDamage, client.id, &dmg, sizeof(dmg));
+            return;
+        }
+        if (!config_.friendlyFire || dmg.isVehicle != 1 || dmg.damage <= 0 || dmg.damage > 1000) return;
+        ClientSession* driver = nullptr;
+        const auto now = nowMs();
+        for (auto& pair : clients_) {
+            auto& peer = pair.second;
+            if (!gciv::policy::PlayerDamagePolicy::DrivesTarget(
+                    peer.playerState, now - peer.playerStateMs, dmg.targetNetId)) continue;
+            if (driver || peer.id == client.id) return; // ambiguous during seat changes
+            driver = &peer;
+        }
+        if (driver) sendReliable(*driver, gciv::MsgType::EntityDamage, client.id, &dmg, sizeof(dmg));
     }
 
     void handleCutsceneEvent(ClientSession& client, const uint8_t* payload, size_t payloadLen,

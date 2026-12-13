@@ -86,6 +86,15 @@ void TestPedCombatPolicy() {
 void TestPlayerDamagePolicy() {
     using namespace gciv;
     using policy::PlayerDamagePolicy;
+    PlayerStatePayload driving{};
+    driving.flags = PF_IN_VEHICLE;
+    driving.seatIndex = -1;
+    driving.vehNetId = 42;
+    Check(PlayerDamagePolicy::DrivesTarget(driving, 50, 42), "current driver receives vehicle damage");
+    Check(!PlayerDamagePolicy::DrivesTarget(driving, 50, 43), "damage stays with the correct car");
+    Check(!PlayerDamagePolicy::DrivesTarget(driving, 1200, 42), "stale driver ignored");
+    driving.seatIndex = 0;
+    Check(!PlayerDamagePolicy::DrivesTarget(driving, 10, 42), "passengers cannot own damage");
     PlayerStatePayload host{}, partner{};
     host.playerId = 1;
     host.flags = PF_PLAYER_DAMAGE;
@@ -799,6 +808,9 @@ void TestRemoteAnimPolicy() {
                                       0.0f, 0.0f), "a reported climb takes priority over airborne detection");
     Check(!RemoteAnimPolicy::IsClimbing(gciv::PF_EXPLICIT_ANIM, 1.4f, 0.4f),
           "current clients do not infer climbing from motion alone");
+    Check(RemoteAnimPolicy::HoldSeatOnly(gciv::PF_DEAD | gciv::PF_IN_VEHICLE), "recover dead occupant after stream-in");
+    Check(!RemoteAnimPolicy::HoldSeatOnly(gciv::PF_IN_VEHICLE), "live occupants keep normal animations");
+    Check(!RemoteAnimPolicy::HoldSeatOnly(gciv::PF_DEAD), "on-foot death has no seat");
     Check(RemoteAnimPolicy::ShouldHoldRagdoll(gciv::PF_DEAD), "a dead on-foot avatar uses a ragdoll");
     Check(RemoteAnimPolicy::ShouldHoldRagdoll(gciv::PF_RAGDOLL), "a live knockdown uses a ragdoll");
     Check(!RemoteAnimPolicy::ShouldHoldRagdoll(gciv::PF_DEAD | gciv::PF_IN_VEHICLE),

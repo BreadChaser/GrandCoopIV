@@ -560,6 +560,19 @@ public:
             }
 
             playerDamage_.Capture(rp, localPed, canPlay, nowMs, net);
+            if (policy::RemoteAnimPolicy::HoldSeatOnly(rp.state.flags)) {
+                rp.ragdollTaskMs = 0;
+                ClearCarEnter(rp, false);
+                rp.carExitAnimStartMs = 0;
+                const auto car = FindTargetVehicle(rp.state, isHost);
+                const auto seat = rp.state.seatIndex;
+                if (car && !iv::DoesCharExist(MissionVehicleSeats::Occupant(car, seat)) &&
+                    !(isHost && policy::MissionSeatPolicy::IsClaimed(
+                        MissionVehicleSeats::Instance().Claims(car, nowMs), seat))) {
+                    WarpIntoSeat(rp.ped, car, seat);
+                }
+                continue;
+            }
             if (UpdateRagdoll(rp, nowMs) ||
                 (rp.playerHitReactionEnd != 0 && policy::TimeDiffMs(rp.playerHitReactionEnd, nowMs) > 0)) continue;
 
@@ -824,7 +837,7 @@ private:
     static bool UpdateRagdoll(RemotePlayer& rp, uint32_t nowMs) {
         if (!policy::RemoteAnimPolicy::ShouldHoldRagdoll(rp.state.flags)) {
             rp.ragdollTaskMs = 0;
-            return (rp.state.flags & PF_DEAD) != 0;
+            return false;
         }
 
         if (rp.ragdollTaskMs == 0) {

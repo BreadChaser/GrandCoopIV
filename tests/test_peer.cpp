@@ -573,7 +573,7 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
     }
 
     int passed = 0;
-    const int total = 11;
+    const int total = 12;
     auto report = [&](int num, const char* name, bool ok, const std::string& detail = "") {
         if (ok) {
             ++passed;
@@ -968,6 +968,46 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
         report(8, "PlayerState relay rejects a delayed seat snapshot", seatRelayed && exitRelayed && !staleRelayed);
     }
 
+    // Route vehicle damage only to the current driver and retire the route on exit.
+    {
+        host.clearInbox();
+        partner.clearInbox();
+        gciv::PlayerStatePayload state{};
+        state.flags = gciv::PF_IN_VEHICLE;
+        state.vehNetId = 42;
+        state.seatIndex = -1;
+        auto update = [&](uint32_t stamp) {
+            state.timestampMs = stamp;
+            partner.sendUnreliable(gciv::MsgType::PlayerState, &state, sizeof(state));
+            return waitFor({&host, &partner}, [&]() {
+                return hasPacket<gciv::PlayerStatePayload>(host, gciv::MsgType::PlayerState,
+                    [&](const gciv::PacketHeader&, const gciv::PlayerStatePayload& got) {
+                        return got.timestampMs == stamp && got.playerId == partner.playerId();
+                    });
+            }, 2000);
+        };
+        auto received = [&](int amount, int timeout) {
+            gciv::EntityDamagePayload dmg{};
+            dmg.isVehicle = 1;
+            dmg.targetNetId = 42;
+            dmg.damage = amount;
+            host.sendReliable(gciv::MsgType::EntityDamage, &dmg, sizeof(dmg));
+            return waitFor({&host, &partner}, [&]() {
+                return hasPacket<gciv::EntityDamagePayload>(partner, gciv::MsgType::EntityDamage,
+                    [&](const gciv::PacketHeader& hdr, const gciv::EntityDamagePayload& got) {
+                        return hdr.senderId == host.playerId() && got.attackerPlayerId == host.playerId()
+                            && got.targetNetId == 42 && got.isVehicle && got.damage == amount;
+                    });
+            }, timeout);
+        };
+        const bool delivered = update(1003) && received(35, 2000);
+        state.flags = 0;
+        state.vehNetId = 0;
+        state.seatIndex = -2;
+        const bool retired = update(1004) && !received(36, 250);
+        report(9, "Host vehicle damage reaches Partner driver only until exit", delivered && retired);
+    }
+
     // A delayed sample must not bring a finished mission camera back.
     {
         host.clearInbox();
@@ -1011,11 +1051,11 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
         const bool sawNewEpisode = waitFor({&host, &partner}, [&]() {
             return sawView(partner, host.playerId(), true, pose.episode);
         }, 1000);
-        report(9, "MissionCamera allows live episode changes and rejects stale or non-host views",
+        report(10, "MissionCamera allows live episode changes and rejects stale or non-host views",
                !sawPartnerView && sawHostView && sawStop && !sawStaleView && sawNewEpisode);
     }
 
-    // Test 10: Disconnect failover (Host disconnects -> Partner automatically promoted)
+    // Test 11: Disconnect failover (Host disconnects -> Partner automatically promoted)
     {
         uint32_t oldHostId = host.playerId();
         partner.clearInbox();
@@ -1032,10 +1072,10 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
             return sawLeave && partner.isHost() && partner.hostPlayerId() == partner.playerId();
         }, 2000);
 
-        report(10, "Disconnect failover (Host disconnect promotes Partner)", failoverOk);
+        report(11, "Disconnect failover (Host disconnect promotes Partner)", failoverOk);
     }
 
-    // Test 11: Unconnected client payload streaming (manifest + chunked download + live file-watch notify)
+    // Test 12: Unconnected client payload streaming (manifest + chunked download + live file-watch notify)
     {
         partner.sendPing();
 
@@ -1279,7 +1319,7 @@ int runAutoSuite(uint16_t port, const std::string& payloadFilePath) {
             detail << " hotReload=" << (hotReloadOk ? "OK" : "FAIL")
                    << " newHash=" << newHashBuf;
         }
-        report(11, "Client payload streaming (manifest + chunked download + live watch)",
+        report(12, "Client payload streaming (manifest + chunked download + live watch)",
                manifestOk && downloadOk && hotReloadOk, detail.str());
     }
 

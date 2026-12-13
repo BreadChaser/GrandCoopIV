@@ -1104,8 +1104,7 @@ public:
         }
     }
 
-    // --- PARTNER: detect damage the local player dealt to synced vehicles ---
-    void CheckPartnerVehicleDamage(iv::Ped localPed, NetClient& net, bool shotLatched) {
+    void CheckReplicaDamage(iv::Ped localPed, NetClient& net, bool shotLatched, uint32_t nowMs) {
         // Filter out accidental bump/ram false damage: while seated, only
         // deliberate shots count; on foot, only real attacks with a weapon.
         const bool localInVeh    = iv::IsCharInAnyCar(localPed);
@@ -1118,7 +1117,12 @@ public:
 
         for (auto& kv : partnerVehicles_) {
             SyncedVehicleEntry& e = kv.second;
+            if (net.IsHost() && (!e.data.ownerPlayerId || e.data.ownerPlayerId == net.GetLocalPlayerId() ||
+                                 nowMs - e.lastRecvMs > 500)) continue;
             if (!iv::DoesVehicleExist(e.handle)) continue;
+            iv::Ped driver = 0;
+            iv::GetDriverOfCar(e.handle, &driver);
+            if (driver == localPed) continue;
             uint32_t curHp = 1000;
             iv::GetCarHealth(e.handle, &curHp);
             const uint32_t priorHp = e.lastKnownHealth;
