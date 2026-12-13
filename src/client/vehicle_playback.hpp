@@ -44,6 +44,8 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
         e.loadCollisionPinned = false;
     }
 
+    const bool wasCorrecting = e.correctingSlide;
+    e.correctingSlide = false;
     if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
                                    cz - target.posZ, e.poses.teleportSnapDist)) {
         if (!isHost && dist > 40.0f) {
@@ -94,12 +96,13 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
         float fwdDotVel = fwdX * target.velX + fwdY * target.velY;
 
         if (policy::VehicleWheelDrivePolicy::ShouldUseVelocityDrive(
-                horizSpeed, fwdDotVel, dist, latErr, absDz)) {
+                horizSpeed, fwdDotVel, dist, latErr, absDz, wasCorrecting)) {
             iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
             iv::SetCarForwardSpeed(e.handle,
                 policy::VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(fwdDotVel, alongErr));
             iv::SetVehicleSteerBias(e.handle, Math::Clamp(target.steer, -0.55f, 0.55f));
         } else {
+            e.correctingSlide = true;
             const float sideways = fwdX * target.velY - fwdY * target.velX;
             const float aPos = policy::VehicleMotion::PositionBlend(std::hypot(dx, dy), dt, 16.f, sideways);
             const float aZ = 1.f - std::exp(-16.f * dt);

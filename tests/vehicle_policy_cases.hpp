@@ -173,6 +173,16 @@ inline void TestVehicleWheelDrivePolicy(void (*Check)(bool, const char*), void (
     Check(VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 5.0f, 1.0f, 0.5f, 0.3f), "wheel.shouldDriveFastClose");
     Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(0.5f, 0.5f, 1.0f, 0.5f, 0.3f), "wheel.rejectSlow");
     Check(VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, -5.0f, 1.0f, 0.5f, 0.3f), "wheel.rollInReverse");
+    for (float sign : {-1.f, 1.f}) {
+        Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(9.6f, sign * 8.3f, 0.2f, 0.1f, 0.f),
+              "a turn with 4.8 m/s of slide needs sideways correction");
+        Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.f, sign * 5.f, 0.6f, 0.6f, 0.f),
+              "a car drifting half a lane off its path needs correction");
+        Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.f, sign * 5.f, 0.4f, 0.4f, 0.f, true),
+              "finish lateral correction before resuming wheel drive");
+        Check(VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.f, sign * 5.f, 0.2f, 0.2f, 0.f, true),
+              "wheel motion resumes after the slide settles");
+    }
     Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(10.f, -3.f, 1.f, 0.f, 0.f), "wheel.rejectReverseSlide");
     Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(10.f, 3.f, 1.f, 0.f, 0.f), "wheel.rejectForwardSlide");
     CheckNear(VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(-5.f, -1.f), -8.f, "wheel.reverseBehind", 0.01f);

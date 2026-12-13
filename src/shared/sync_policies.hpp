@@ -1108,9 +1108,13 @@ struct VehicleWheelDrivePolicy {
     // Rolling in either direction keeps the wheels spinning. During a slide
     // a scalar speed along the nose cannot reproduce the lateral velocity.
     static bool ShouldUseVelocityDrive(float horizSpeed, float fwdDotVel,
-                                       float dist, float latErr, float absDz) {
-        return horizSpeed >= 0.8f && std::fabs(fwdDotVel) >= std::max(0.8f, horizSpeed * 0.85f) &&
-               dist < 2.6f && std::fabs(latErr) < 1.2f && absDz < 0.7f;
+                                       float dist, float latErr, float absDz, bool correcting = false) {
+        // During a skid the nose can point along the road while the car moves
+        // across it. Finish correcting the slide before resuming wheel drive.
+        const float alignment = correcting ? 0.995f : 0.98f;
+        const float lateralLimit = correcting ? 0.25f : 0.55f;
+        return horizSpeed >= 0.8f && std::fabs(fwdDotVel) >= std::max(0.8f, horizSpeed * alignment) &&
+               dist < 2.6f && std::fabs(latErr) < lateralLimit && absDz < 0.7f;
     }
 
     // Project the correction along travel, then restore the gear's sign.

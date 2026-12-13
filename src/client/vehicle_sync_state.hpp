@@ -35,6 +35,7 @@ struct SyncedVehicleEntry {
     bool              spawnedBySync = false;
     bool              borrowedRoleRide = false;
     bool              loadCollisionPinned = false;
+    bool              correctingSlide = false;
     policy::VehicleTimeline timeline;
     ext::VehiclePoseRing poses;
 };
