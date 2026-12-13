@@ -188,6 +188,12 @@ inline void TestVehicleWheelDrivePolicy(void (*Check)(bool, const char*), void (
 inline void TestVehicleVisualPolicy(void (*Check)(bool, const char*), void (*CheckNear)(float, float, const char*, float)) {
     using gciv::policy::VehicleVisualPolicy;
 
+    CheckNear(VehicleVisualPolicy::EstimateSteerBias(-45.0f, -6.0f), 0.5f,
+              "Same steering input turns yaw the other way in reverse", 0.0001f);
+    CheckNear(VehicleVisualPolicy::EstimateSteerBias(45.0f, -6.0f), -0.5f,
+              "Reverse steering mirrors positive yaw", 0.0001f);
+    CheckNear(VehicleVisualPolicy::EstimateSteerBias(45.0f, -0.5f), 0.0f,
+              "Ignore steering noise while barely reversing", 0.0001f);
     CheckNear(VehicleVisualPolicy::EstimateSteerBias(90.0f, 0.5f), 0.0f,
               "vehVisual.steerStopped", 1e-4f);
     CheckNear(VehicleVisualPolicy::EstimateSteerBias(45.0f, 10.0f), 0.5f,

@@ -592,9 +592,10 @@ struct ScriptObjectSyncPolicy {
 // format needs no change.
 // ---------------------------------------------------------------------------
 struct VehicleVisualPolicy {
-    static float EstimateSteerBias(float yawRateDegPerSec, float speedMps) {
-        if (speedMps < 0.8f) return 0.0f;
-        float bias = yawRateDegPerSec / 90.0f;
+    static float EstimateSteerBias(float yawRateDegPerSec, float forwardSpeed) {
+        // Backing up reverses yaw for the same wheel angle.
+        if (std::fabs(forwardSpeed) < 0.8f) return 0.0f;
+        float bias = yawRateDegPerSec / (forwardSpeed < 0.f ? -90.f : 90.f);
         return std::max(-0.55f, std::min(0.55f, bias));
     }
 

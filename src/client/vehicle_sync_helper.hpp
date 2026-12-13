@@ -1248,10 +1248,12 @@ private:
             while (dh < -180.0f) dh += 360.0f;
             yawRate = dh / dtSec;
         }
-        dst.steerAngle = policy::VehicleVisualPolicy::EstimateSteerBias(yawRate, speedMps);
 
         iv::GetVehicleQuaternion(v, &dst.qx, &dst.qy, &dst.qz, &dst.qw);
         Math::QuatNormalize(dst.qx, dst.qy, dst.qz, dst.qw);
+        const float forward = policy::VehicleAuthority::ForwardSpeed(
+            dst.qx, dst.qy, dst.qz, dst.qw, vel.x, vel.y);
+        dst.steerAngle = policy::VehicleVisualPolicy::EstimateSteerBias(yawRate, forward);
 
         int32_t c1 = 0, c2 = 0, c3 = 0, c4 = 0;
         iv::GetCarColours(v, &c1, &c2);
