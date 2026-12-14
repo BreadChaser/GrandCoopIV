@@ -125,21 +125,10 @@ struct CutscenePlayerPolicy {
 };
 
 // ---------------------------------------------------------------------------
-// CutsceneHudPolicy: when a cutscene may hide the co-op HUD and swallow hotkeys.
-// A scene our own code runs (Host monitor, Partner playback/standby) hides it
-// for as long as it lasts. A native "loaded, not finished" state that nothing of
-// ours owns (a script that pre-loaded the next scene, or a stale flag after our
-// teardown) only hides it briefly, so hotkeys are never lost for minutes.
+// CutsceneHudPolicy: hotkeys pressed while a cutscene hides the co-op HUD are
+// remembered so the player gets one short note afterwards, not a silent miss.
 // ---------------------------------------------------------------------------
 struct CutsceneHudPolicy {
-    static constexpr uint32_t kNativeOnlyGraceMs = 3000u;
-
-    static bool HidesHud(bool ownedByUs, bool nativePlayback, uint32_t nativeOnlyMs) {
-        return ownedByUs || (nativePlayback && nativeOnlyMs < kNativeOnlyGraceMs);
-    }
-
-    // Keys pressed while the HUD is hidden are remembered so the player gets
-    // one short note afterwards instead of a silent miss.
     static bool ShouldNoteIgnoredKeys(bool hudHidden, bool ignoredKeyPending) {
         return !hudHidden && ignoredKeyPending;
     }
