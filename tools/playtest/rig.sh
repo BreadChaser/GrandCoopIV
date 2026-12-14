@@ -9,6 +9,7 @@
 #   rig.sh start              launch server + both clients (background it)
 #   rig.sh key ROLE ARGS...   xdotool into a client (key/keydown/keyup/type...)
 #   rig.sh hold ROLE SECS KEY...  hold keys down for SECS (needed for hotkeys)
+#   rig.sh fire ROLE [N]      aim (auto-lock) and fire N shots
 #   rig.sh shot ROLE LABEL    screenshot -> $GCIV_RIG/captures/ROLE-LABEL.png
 #   rig.sh status             running state and last log lines
 #   rig.sh stop               stop clients and server
@@ -111,6 +112,11 @@ cmd_key() {
     for k in "$@"; do cmd_key "$role" keydown "$k"; sleep 0.15; cmd_key "$role" keyup "$k"; sleep 0.1; done
     return
   fi
+  if [[ "${1:-}" == click ]]; then
+    shift
+    for b in "$@"; do cmd_key "$role" mousedown "$b"; sleep 0.15; cmd_key "$role" mouseup "$b"; sleep 0.1; done
+    return
+  fi
   local display; display=$(cat "$root/$role/display")
   in_ns env DISPLAY=":$display" XAUTHORITY=/dev/null bash -c '
     w=$(xdotool search --onlyvisible --name "Grand Theft Auto IV" 2>/dev/null | tail -n1 || true)
@@ -121,6 +127,14 @@ cmd_key() {
 cmd_hold() {
   role_ok "${1:-}"; local role=$1 secs=${2:?seconds}; shift 2
   cmd_key "$role" keydown "$@"; sleep "$secs"; cmd_key "$role" keyup "$@"
+}
+
+# Aim (right mouse, auto-locks onto the nearest enemy) and fire N times.
+cmd_fire() {
+  role_ok "${1:-}"; local role=$1 shots=${2:-5}
+  cmd_key "$role" mousedown 3; sleep 0.8
+  for _ in $(seq 1 "$shots"); do cmd_key "$role" mousedown 1; sleep 0.35; cmd_key "$role" mouseup 1; sleep 0.25; done
+  cmd_key "$role" mouseup 3
 }
 
 cmd_shot() {
@@ -154,6 +168,6 @@ cmd_clean() {
 
 c=${1:-}; shift || true
 case "$c" in
-  build|prepare|start|key|hold|shot|status|stop|clean) "cmd_$c" "$@" ;;
-  *) sed -n '2,17p' "$0"; exit 1 ;;
+  build|prepare|start|key|hold|fire|shot|status|stop|clean) "cmd_$c" "$@" ;;
+  *) sed -n '2,18p' "$0"; exit 1 ;;
 esac

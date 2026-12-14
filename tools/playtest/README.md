@@ -13,6 +13,8 @@ $R status                        # both clients log "Welcome" once connected (~1
 $R shot MissionHost look         # -> $GCIV_RIG/captures/MissionHost-look.png
 $R hold MissionHost 2 w          # hold W for 2 s
 $R key MissionPartner key Return
+$R fire MissionPartner 5           # aim (auto-locks onto the nearest enemy) and fire 5 shots
+$R key MissionHost click 5         # mouse wheel: next weapon
 $R stop; $R clean
 ```
 
@@ -26,7 +28,7 @@ $R stop; $R clean
 ## Keys
 
 The game polls keys with GetAsyncKeyState, so instant taps get missed: `key ROLE key K...`
-holds each key 0.15 s for you, and hotkeys are safest as `hold ROLE 0.6 KEY`. Movement is WASD; Space sprint/handbrake, F enter car, right mouse aim.
+and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys are safest as `hold ROLE 0.6 KEY`. Movement is WASD; Space sprint/handbrake, F enter car, right mouse aim.
 
 | Key | Effect |
 |---|---|
