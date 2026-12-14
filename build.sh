@@ -63,7 +63,7 @@ if [[ -f src/client/payload_main.cpp ]]; then
     cp dist/client/GrandCoopIV.Client.dll dist/server/windows/client/GrandCoopIV.Client.dll
 fi
 
-RELEASE_VER="${RELEASE_VER:-v1_0_9}"
+RELEASE_VER="${RELEASE_VER:-v1_0_10}"
 rm -rf dist/tools dist/server-template dist/.pkg "dist/GrandCoopIV-${RELEASE_VER}.zip"
 mkdir -p dist/tools
 cp tools/setup-{client,server}.{bat,ps1,sh} tools/first_person.py dist/tools/
