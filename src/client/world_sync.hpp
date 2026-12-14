@@ -637,6 +637,7 @@ public:
 
     // --- Main Per-Tick Update ---
     void Tick(uint32_t nowMs, float dt, NetClient& net, CharStudio& studio, const ClientConfig& cfg) {
+        cutscene_.UpdateNativeOnlyGrace(nowMs);
         const bool connected = net.IsConnected();
         if (!connected && !cutscene_.PartnerIn()) return;
 

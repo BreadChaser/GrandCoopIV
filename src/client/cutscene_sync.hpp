@@ -65,10 +65,24 @@ public:
     bool IsPartnerPlaybackActive() const { return partnerCutsceneStage_ == 4; }
 
     bool IsCutsceneActive() const {
-        if (AnyActive()) return true;
-        // Native scripts can set the cutscene name before starting playback.
-        return policy::CutsceneStagePolicy::IsNativePlayback(iv::HasCutsceneLoaded(),
-                                                            iv::HasCutsceneFinished());
+        // Native scripts can set the cutscene name before starting playback, so a
+        // native-only scene counts, but only for a grace period (hotkeys must not
+        // stay dead while a pre-loaded or stale native state lingers).
+        return policy::CutsceneHudPolicy::HidesHud(
+            AnyActive(),
+            policy::CutsceneStagePolicy::IsNativePlayback(iv::HasCutsceneLoaded(),
+                                                          iv::HasCutsceneFinished()),
+            nativeOnlyMs_);
+    }
+
+    // Call once per tick before anything reads IsCutsceneActive: times how long a
+    // native-only scene (none of ours owns it) has been reported.
+    void UpdateNativeOnlyGrace(uint32_t nowMs) {
+        const bool native = policy::CutsceneStagePolicy::IsNativePlayback(
+            iv::HasCutsceneLoaded(), iv::HasCutsceneFinished());
+        if (!native || AnyActive()) nativeOnlySinceMs_ = 0;
+        else if (nativeOnlySinceMs_ == 0) nativeOnlySinceMs_ = (nowMs != 0u) ? nowMs : 1u;
+        nativeOnlyMs_ = nativeOnlySinceMs_ ? nowMs - nativeOnlySinceMs_ : 0u;
     }
 
     bool IsPartnerWaitingToSkipCutscene() const {
@@ -712,7 +726,9 @@ private:
                 partnerObservedLocalPlayback_, nowMs - partnerBusySinceMs_)) return true;
         GCIV_LOG("WorldSync: Native cutscene state still busy after %ums -> releasing Partner anyway",
                  static_cast<unsigned>(nowMs - partnerBusySinceMs_));
-        if (iv::HasCutsceneFinished()) iv::ClearCutscene();
+        // Our own teardown is over: a scene still "loaded" but never finished would
+        // keep reporting playback, so clear it either way.
+        if (iv::HasCutsceneLoaded() || iv::HasCutsceneFinished()) iv::ClearCutscene();
         return false;
     }
 
@@ -873,6 +889,8 @@ private:
     bool        partnerCutsceneOwnsPlayer_ = false;
     bool        partnerControlSuppressed_ = false;
     uint32_t    partnerBusySinceMs_ = 0;
+    uint32_t    nativeOnlySinceMs_ = 0;
+    uint32_t    nativeOnlyMs_ = 0;
     bool        partnerCutscenePlaybackStarted_ = false;
     bool        partnerCutsceneSwappedModel_ = false;
     bool        partnerCutsceneHostEnded_ = false;

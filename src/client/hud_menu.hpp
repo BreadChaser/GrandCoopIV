@@ -102,6 +102,10 @@ public:
                                  "Waiting for Host to finish cutscene...");
                 }
                 bool f10Just = focused && WasKeyJustPressed(VK_F10);
+                if (focused && (WasKeyJustPressed(VK_F7) || WasKeyJustPressed(VK_F8) ||
+                                WasKeyJustPressed(VK_F11) || WasKeyJustPressed('G'))) {
+                    ignoredKeyPending_ = true;
+                }
                 PollAllKeys();
                 if (f10Just) {
                     OpenBugReportInput();
@@ -110,6 +114,11 @@ public:
                 }
             }
             return;
+        }
+
+        if (policy::CutsceneHudPolicy::ShouldNoteIgnoredKeys(false, ignoredKeyPending_)) {
+            ignoredKeyPending_ = false;
+            PushToast("Hotkey ignored during the cutscene - press it again");
         }
 
         // 1. Global hotkeys (only when game window is focused and not typing in a text field)
@@ -251,6 +260,8 @@ private:
         bool        disabled = false;
         std::string desc     = "";
     };
+
+    bool ignoredKeyPending_ = false;
 
     bool IsGameWindowFocused() const {
         HWND fg = GetForegroundWindow();
