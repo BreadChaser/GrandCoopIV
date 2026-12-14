@@ -17,6 +17,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `sync_policies.hpp` / `conversation_policy.hpp` / `remote_roster_policy.hpp` — pure,
     portable sync rules (snapshot interpolation, dedupe, wanted/radio/crash/conversation/
     seat/aim/roster policies). Must stay compilable by plain Linux g++.
+  - `weapon_loadout_policy.hpp` — `@SYS:WPL:` Host loadout re-announce format and the Partner ledger of missing weapons (`test_weapon_loadout.cpp`).
   - `mission_blip_policy.hpp` — contact sprites, waypoint deduplication and mission objective fallback.
   - `mission_fade_policy.hpp` — measures continuous gameplay fades outside native scenes.
   - `remote_anim_policy.hpp` — player pose, vehicle entry, climb, cover, and ragdoll rules.

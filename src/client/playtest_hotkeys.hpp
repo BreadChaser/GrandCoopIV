@@ -67,6 +67,14 @@ public:
         toast(msg);
     }
 
+    // Ctrl+F10 (any role): remove every weapon, to test that the Partner gets them back.
+    void StripWeapons(const ToastFn& toast) {
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me)) return;
+        iv::RemoveAllCharWeapons(me);
+        toast("Playtest: weapons removed.");
+    }
+
     void Tick(uint32_t nowMs, const ToastFn& toast) {
         TickCar(nowMs, toast);
         TickJumpGround(nowMs);

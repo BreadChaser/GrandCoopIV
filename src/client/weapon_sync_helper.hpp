@@ -2,10 +2,12 @@
 // Grand Coop IV - Host -> Partner Weapon Acquisition & Model-Swap Preservation
 // Clean-room slot polling (slots 1..8 via GET_CHAR_WEAPON_IN_SLOT) + @SYS:WPN: relay.
 
+#include "iv_hooks.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
+#include "../shared/weapon_loadout_policy.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -63,7 +65,11 @@ public:
     void Reset() {
         diff_.Reset();
         pendingGrants_.clear();
+        ledger_.Clear();
         lastPollMs_ = 0;
+        lastAnnounceMs_ = 0;
+        lastPartnerCheckMs_ = 0;
+        pendingReplayTarget_ = 0;
     }
 
     // Host polls its own slots 1..8 every 500ms; broadcasts @SYS:WPN:<id>:<ammo>:<notify>
@@ -82,9 +88,25 @@ public:
 
         policy::WeaponSyncPolicy::WeaponGrantMsg events[policy::WeaponSyncPolicy::kSlotCount]{};
         size_t count = diff_.UpdateAndDiff(cur, validForPoll, events);
-        if (count == 0 || !net.IsConnected() || !hasRemotePlayers) return;
+        if (!net.IsConnected() || !hasRemotePlayers) return;
+
+        if (validForPoll) {
+            // The Host ped was not ready when the Partner joined: send the loadout now.
+            if (pendingReplayTarget_ != 0) {
+                uint32_t target = pendingReplayTarget_;
+                pendingReplayTarget_ = 0;
+                ReplayHostWeaponsToPartner(localPed, net, target);
+            }
+            // Self-heal: lost WPN messages or a wiped Partner never recover otherwise.
+            if (static_cast<int32_t>(nowMs - lastAnnounceMs_) >=
+                static_cast<int32_t>(policy::WeaponLoadoutPolicy::kHostAnnounceMs)) {
+                lastAnnounceMs_ = nowMs;
+                AnnounceLoadout(net, 0, cur);
+            }
+        }
 
         for (size_t i = 0; i < count; ++i) {
+            GCIV_LOG("WeaponSync: Host sends weapon=%u ammo=%u notify=%d", events[i].weaponId, events[i].ammo, events[i].notify ? 1 : 0);
             SendWeaponMsg(net, 0, events[i].weaponId, events[i].ammo, events[i].notify);
         }
     }
@@ -92,7 +114,11 @@ public:
     // Host replays its current weapons silently (notify=0) to a newly joined Partner.
     void ReplayHostWeaponsToPartner(iv::Ped localPed, NetClient& net, uint32_t targetPlayerId) {
         if (!net.IsConnected() || targetPlayerId == 0) return;
-        if (!iv::DoesCharExist(localPed) || iv::IsCharDead(localPed)) return;
+        if (!iv::DoesCharExist(localPed) || iv::IsCharDead(localPed)) {
+            GCIV_LOG("WeaponSync: Host loadout replay to player %u deferred (ped not ready)", targetPlayerId);
+            pendingReplayTarget_ = targetPlayerId;
+            return;
+        }
 
         policy::WeaponSyncPolicy::SlotSnapshot cur[policy::WeaponSyncPolicy::kSlotCount]{};
         ReadSlots(localPed, cur);
@@ -103,19 +129,25 @@ public:
             diff_.UpdateAndDiff(cur, true, dummy);
         }
 
-        for (uint32_t i = 0; i < policy::WeaponSyncPolicy::kSlotCount; ++i) {
-            if (cur[i].weaponId != 0 && cur[i].ammo > 0) {
-                SendWeaponMsg(net, targetPlayerId, cur[i].weaponId, cur[i].ammo, false);
-            }
-        }
+        AnnounceLoadout(net, targetPlayerId, cur);
     }
 
     // Partner receives @SYS:WPN:... (sysPayload is text after "@SYS:").
     // Queues into pendingGrants_ so cutscene/model-swap never wipes freshly synced weapons.
     bool OnPartnerSysCmd(const char* sysPayload) {
+        if (sysPayload && std::strncmp(sysPayload, "WPL:", 4) == 0) {
+            policy::WeaponSyncPolicy::WeaponGrantMsg l{};
+            if (policy::WeaponLoadoutPolicy::Parse(sysPayload, l)) {
+                // Authoritative loadout entry: remember it; TickPartner gives it if missing.
+                ledger_.Record(l.weaponId, l.ammo);
+            }
+            return true;
+        }
         if (!sysPayload || std::strncmp(sysPayload, "WPN:", 4) != 0) return false;
         policy::WeaponSyncPolicy::WeaponGrantMsg msg{};
         if (!policy::WeaponSyncPolicy::ParseSysBody(sysPayload, msg)) return true;
+        GCIV_LOG("WeaponSync: Partner received weapon=%u ammo=%u", msg.weaponId, msg.ammo);
+        ledger_.Record(msg.weaponId, msg.ammo);
 
         auto it = pendingGrants_.find(msg.weaponId);
         if (it == pendingGrants_.end()) {
@@ -128,10 +160,12 @@ public:
     }
 
     // Partner flushes queued weapon grants once safe (not in cutscene, not mid-model-swap, alive, faded in).
-    void TickPartner(iv::Ped localPed, bool cutsceneActive, bool pendingModelChange, const ToastFn& notifyFn) {
-        if (pendingGrants_.empty()) return;
+    void TickPartner(uint32_t nowMs, iv::Ped localPed, bool cutsceneActive, bool pendingModelChange,
+                     const ToastFn& notifyFn) {
         if (cutsceneActive || pendingModelChange) return;
         if (!iv::DoesCharExist(localPed) || iv::IsCharDead(localPed) || !iv::IsScreenFadedIn()) return;
+        QueueMissingFromLedger(nowMs, localPed);
+        if (pendingGrants_.empty()) return;
 
         int notifiedNewCount = 0;
         uint32_t lastNotifiedWep = 0;
@@ -153,6 +187,7 @@ public:
             auto action = policy::WeaponSyncPolicy::DecidePartnerApply(
                 msg.weaponId, msg.ammo, hasWeapon, slotWep, curAmmo, msg.notify, targetAmmo);
 
+            GCIV_LOG("WeaponSync: Partner applies weapon=%u ammo=%u action=%d has=%d slotWep=%u", msg.weaponId, msg.ammo, static_cast<int>(action), hasWeapon ? 1 : 0, slotWep);
             if (action == policy::WeaponSyncPolicy::PartnerWeaponAction::GiveNewWeapon) {
                 iv::GiveDelayedWeaponToChar(localPed, msg.weaponId, targetAmmo, false);
                 if (msg.notify) {
@@ -178,6 +213,46 @@ public:
     }
 
 private:
+    // Re-queue Host weapons the Partner no longer holds (wiped by a cutscene, model swap or
+    // mission script). Ammo is the Host's last announced amount.
+    void QueueMissingFromLedger(uint32_t nowMs, iv::Ped localPed) {
+        if (static_cast<int32_t>(nowMs - lastPartnerCheckMs_) <
+            static_cast<int32_t>(policy::WeaponLoadoutPolicy::kPartnerCheckMs)) return;
+        lastPartnerCheckMs_ = nowMs;
+        policy::WeaponSyncPolicy::WeaponGrantMsg missing[policy::WeaponSyncPolicy::kSlotCount]{};
+        size_t n = ledger_.Missing(
+            [localPed](uint32_t w) {
+                if (iv::HasCharGotWeapon(localPed, w)) return true;
+                // Another weapon already fills that slot: leave it (WPN rules never replace it).
+                uint32_t sw = 0, sa = 0, sm = 0;
+                iv::GetCharWeaponInSlot(localPed, policy::WeaponSyncPolicy::SlotForWeapon(w), &sw, &sa, &sm);
+                return policy::IsValidGiveableWeapon(sw);
+            }, missing);
+        for (size_t i = 0; i < n; ++i) {
+            GCIV_LOG("WeaponSync: Partner is missing Host weapon=%u, re-giving ammo=%u",
+                     missing[i].weaponId, missing[i].ammo);
+            auto it = pendingGrants_.find(missing[i].weaponId);
+            if (it == pendingGrants_.end()) pendingGrants_[missing[i].weaponId] = missing[i];
+        }
+    }
+
+    // Sends every held weapon as @SYS:WPL (target 0 = everyone else).
+    static void AnnounceLoadout(NetClient& net, uint32_t targetPlayerId,
+                                const policy::WeaponSyncPolicy::SlotSnapshot cur[policy::WeaponSyncPolicy::kSlotCount]) {
+        for (uint32_t i = 0; i < policy::WeaponSyncPolicy::kSlotCount; ++i) {
+            if (cur[i].weaponId == 0 || cur[i].ammo == 0) continue;
+            char body[48]{};
+            if (!policy::WeaponLoadoutPolicy::Format(cur[i].weaponId, cur[i].ammo, body, sizeof(body))) continue;
+            GCIV_LOG("WeaponSync: Host sends loadout weapon=%u ammo=%u to player %u",
+                     cur[i].weaponId, cur[i].ammo, targetPlayerId);
+            CoopCmdPayload cmd{};
+            cmd.kind           = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
+            cmd.targetPlayerId = targetPlayerId;
+            std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:%s", body);
+            net.SendReliable(MsgType::CoopCmd, cmd);
+        }
+    }
+
     static void ReadSlots(iv::Ped ped, policy::WeaponSyncPolicy::SlotSnapshot out[policy::WeaponSyncPolicy::kSlotCount]) {
         for (uint32_t i = 0; i < policy::WeaponSyncPolicy::kSlotCount; ++i) {
             uint32_t slot = policy::WeaponSyncPolicy::kMinSlot + i;
@@ -206,7 +281,11 @@ private:
 
     policy::WeaponInventoryDiff diff_;
     std::unordered_map<uint32_t, policy::WeaponSyncPolicy::WeaponGrantMsg> pendingGrants_;
+    policy::PartnerLoadoutLedger ledger_;
     uint32_t lastPollMs_ = 0;
+    uint32_t lastAnnounceMs_ = 0;
+    uint32_t lastPartnerCheckMs_ = 0;
+    uint32_t pendingReplayTarget_ = 0;
 };
 
 } // namespace gciv

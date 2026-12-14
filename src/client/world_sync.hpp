@@ -1373,7 +1373,7 @@ private:
 
         // 4b. Flush any queued Host -> Partner weapon grants once out of cutscene/model-swap
         IVHooks::Instance().SetTickPhase("world.P_Wpn");
-        weaponSync_.TickPartner(localPed, cutscene_.AnyActive(), studio.HasPendingModelLoad(),
+        weaponSync_.TickPartner(nowMs, localPed, cutscene_.AnyActive(), studio.HasPendingModelLoad(),
                                 [this](const std::string& m) { Notify(m); });
 
         // 5. Prevent Partner from dying & breaking mission flow (GTA V-style instant co-op revive)
