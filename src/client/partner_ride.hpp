@@ -4,6 +4,7 @@
 #include "net_client.hpp"
 #include "world_sync.hpp"
 #include "../shared/cutscene_policy.hpp"
+#include "../shared/ride_along_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/seat_swap_policy.hpp"
 
@@ -31,6 +32,7 @@ public:
         }
         pendingWingmanSpawns_.clear();
         pendingSeat_.active = false;
+        pendingRide_ = {};
         pendingSwap_ = {};
         deferredPassEntry_  = {};
         lastFullVehHintMs_  = 0;
@@ -75,30 +77,28 @@ public:
             return;
         }
 
-        // 1. If Host is in a synced vehicle with an open passenger seat -> seat directly!
-        if ((host->state.flags & PF_IN_VEHICLE) != 0 && host->state.vehNetId != 0) {
-            iv::Vehicle hostVeh = world.GetLocalVehicleByNetId(host->state.vehNetId, false);
-            if (iv::DoesVehicleExist(hostVeh)) {
-                if (iv::IsCharInCar(me, hostVeh)) {
-                    Notify("Already riding with Mission Host!");
+        // 1. Host is in a synced vehicle: seat (or re-seat) directly, or wait for its replica.
+        const bool hostInVeh = (host->state.flags & PF_IN_VEHICLE) != 0;
+        const iv::Vehicle hostVeh = hostInVeh ? world.GetLocalVehicleByNetId(host->state.vehNetId, false) : 0;
+        const bool replica = hostVeh != 0 && iv::DoesVehicleExist(hostVeh);
+        using Ride = policy::RideAlongPolicy;
+        switch (Ride::OnF8(hostInVeh, host->state.vehNetId, replica,
+                           replica ? SeatingOf(me, hostVeh) : Ride::Seating{})) {
+            case Ride::Press::AlreadyRiding:
+                Notify("Already riding with Mission Host!");
+                return;
+            case Ride::Press::SeatNow:
+                if (SeatInHostCar(me, hostVeh, host->state.vehNetId, world)) {
+                    Notify("Seated with Mission Host!");
                     return;
                 }
-                int freeSeat = world.FindSafePassengerSeat(hostVeh, host->state.vehNetId);
-                if (freeSeat >= 0) {
-                    iv::LockCarDoors(hostVeh, 1);
-                    if (iv::IsCharInAnyCar(me)) {
-                        float hx = 0, hy = 0, hz = 0;
-                        iv::GetCarCoordinates(hostVeh, &hx, &hy, &hz);
-                        iv::WarpCharFromCarToCoord(me, hx + 2.0f, hy,
-                            policy::PedVerticalSyncPolicy::CenterZToFeetZ(hz + 0.3f));
-                    }
-                    iv::WarpCharIntoCarAsPassenger(me, hostVeh, static_cast<uint32_t>(freeSeat));
-                    if (iv::IsCharInCar(me, hostVeh)) {
-                        Notify("Seated with Mission Host!");
-                        return;
-                    }
-                }
-            }
+                break; // no free seat: fall through to the Wingman request
+            case Ride::Press::WaitForCar:
+                pendingRide_ = {true, host->state.vehNetId, nowMs, 0u};
+                Notify("Mission Host's car is still syncing - joining as soon as it appears...");
+                return;
+            case Ride::Press::RequestWingman:
+                break;
         }
 
         // 2. Host's vehicle is full (or Host is on foot) -> request synced Wingman car from Host.
@@ -569,6 +569,7 @@ public:
         if (net.IsHost()) {
             TickHostWingmanSpawns(nowMs, net, world);
         } else {
+            TickPendingRide(nowMs, world);
             TickPartnerWingmanSeat(nowMs, world);
             TickFullVehicleHelpToast(world);
         }
@@ -588,6 +589,14 @@ private:
         uint32_t startMs         = 0;
         uint32_t lastColReqMs    = 0;
         bool     warpedNear      = false;
+    };
+
+    // F8 pressed while the Host's new car has no replica here yet: retry until it shows up.
+    struct PendingRide {
+        bool     active    = false;
+        uint32_t netId     = 0;
+        uint32_t startMs   = 0;
+        uint32_t lastTryMs = 0;
     };
 
     struct PendingSeatSwap {
@@ -900,6 +909,66 @@ private:
         }
     }
 
+    static policy::RideAlongPolicy::Seating SeatingOf(iv::Ped me, iv::Vehicle veh) {
+        policy::RideAlongPolicy::Seating s;
+        s.inCar     = iv::IsCharInCar(me, veh);
+        s.sitting   = iv::IsCharSittingInCar(me, veh);
+        s.holdsSeat = LocalSeat(veh, me) != -2;
+        float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0;
+        iv::GetCharCoordinates(me, &x, &y, &z);
+        iv::GetCarCoordinates(veh, &vx, &vy, &vz);
+        s.distToCarM = Math::Dist3D(x, y, z, vx, vy, vz);
+        return s;
+    }
+
+    // Moves a ped that only half-belongs to a car (stale in-car state, mid-entry task, seat
+    // listed but ped drawn outside) out first, then warps it into a free passenger seat.
+    bool SeatInHostCar(iv::Ped me, iv::Vehicle hostVeh, uint32_t hostNetId, WorldSync& world) {
+        float hx = 0, hy = 0, hz = 0;
+        iv::GetCarCoordinates(hostVeh, &hx, &hy, &hz);
+        iv::LockCarDoors(hostVeh, 1);
+        deferredPassEntry_ = {};
+        if (policy::RideAlongPolicy::NeedsEjectBeforeSeating(SeatingOf(me, hostVeh), iv::IsCharInAnyCar(me))) {
+            iv::ClearCharTasksImmediately(me);
+            iv::WarpCharFromCarToCoord(me, hx + 2.0f, hy,
+                policy::PedVerticalSyncPolicy::CenterZToFeetZ(hz + 0.3f));
+        }
+        const int freeSeat = world.FindSafePassengerSeat(hostVeh, hostNetId);
+        if (freeSeat < 0) return false;
+        iv::WarpCharIntoCarAsPassenger(me, hostVeh, static_cast<uint32_t>(freeSeat));
+        return policy::RideAlongPolicy::IsTrulySeated(SeatingOf(me, hostVeh));
+    }
+
+    void TickPendingRide(uint32_t nowMs, WorldSync& world) {
+        if (!pendingRide_.active) return;
+        using Ride = policy::RideAlongPolicy;
+        const RemotePlayer* host = world.GetHostRemotePlayer();
+        iv::Ped me = iv::GetLocalPlayerPed();
+        const bool same = host && host->hasState && (host->state.flags & PF_IN_VEHICLE) != 0 &&
+                          host->state.vehNetId == pendingRide_.netId && iv::DoesCharExist(me);
+        const iv::Vehicle veh = same ? world.GetLocalVehicleByNetId(pendingRide_.netId, false) : 0;
+        const bool replica = veh != 0 && iv::DoesVehicleExist(veh);
+        switch (Ride::OnTick(same, replica, pendingRide_.startMs, nowMs)) {
+            case Ride::Wait::Keep:
+                return;
+            case Ride::Wait::Cancel:
+                pendingRide_ = {};
+                return;
+            case Ride::Wait::GiveUp:
+                pendingRide_ = {};
+                Notify("Mission Host's car did not sync. Press F8 to try again.");
+                return;
+            case Ride::Wait::TrySeat:
+                if (!Ride::RetryDue(pendingRide_.lastTryMs, nowMs)) return;
+                pendingRide_.lastTryMs = (nowMs != 0u) ? nowMs : 1u;
+                if (SeatInHostCar(me, veh, pendingRide_.netId, world)) {
+                    pendingRide_ = {};
+                    Notify("Seated with Mission Host!");
+                }
+                return;
+        }
+    }
+
     void TickPartnerWingmanSeat(uint32_t nowMs, WorldSync& world) {
         if (!pendingSeat_.active) {
             if (policy::WingmanRequestPolicy::RequestUnanswered(wingmanReqMs_, nowMs)) {
@@ -1044,6 +1113,7 @@ private:
     ToastFn toastFn_;
     std::vector<PendingWingmanSpawn> pendingWingmanSpawns_;
     PendingWingmanSeat               pendingSeat_{};
+    PendingRide                      pendingRide_{};
     PendingSeatSwap                  pendingSwap_{};
     DeferredPassengerEntry           deferredPassEntry_{};
     uint32_t                         lastFullVehHintMs_ = 0;

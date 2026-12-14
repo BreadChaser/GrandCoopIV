@@ -1,0 +1,43 @@
+#include "../src/shared/ride_along_policy.hpp"
+
+#include <cstdio>
+
+int main() {
+    using R = gciv::policy::RideAlongPolicy;
+    int failures = 0;
+    auto check = [&](bool ok, const char* name) {
+        if (!ok) { std::printf("FAIL %s\n", name); ++failures; }
+    };
+
+    R::Seating seated{true, true, true, 1.0f};
+    R::Seating standingOutside{true, false, false, 2.5f};   // stale in-car flag, drawn outside
+    R::Seating seatListedOutside{true, true, true, 9.0f};   // seat arrays say yes, ped is far away
+    R::Seating enteringTask{true, false, true, 1.2f};
+
+    check(R::IsTrulySeated(seated), "seated");
+    check(!R::IsTrulySeated(standingOutside), "stale in-car flag is not riding");
+    check(!R::IsTrulySeated(seatListedOutside), "seat listed but far away is not riding");
+    check(!R::IsTrulySeated(enteringTask), "mid-entry is not riding");
+
+    check(R::OnF8(true, 7, true, seated) == R::Press::AlreadyRiding, "seated: already riding");
+    check(R::OnF8(true, 7, true, standingOutside) == R::Press::SeatNow, "outside: re-seat, no toast lie");
+    check(R::OnF8(true, 7, true, R::Seating{}) == R::Press::SeatNow, "on foot: seat");
+    check(R::OnF8(true, 7, false, R::Seating{}) == R::Press::WaitForCar, "no replica: wait, never silent");
+    check(R::OnF8(true, 0, false, R::Seating{}) == R::Press::RequestWingman, "no net id: wingman");
+    check(R::OnF8(false, 7, true, R::Seating{}) == R::Press::RequestWingman, "host on foot: wingman");
+
+    check(R::NeedsEjectBeforeSeating(standingOutside, false), "eject stale ped");
+    check(R::NeedsEjectBeforeSeating(R::Seating{false, false, false, 3.0f}, true), "eject from other car");
+    check(!R::NeedsEjectBeforeSeating(R::Seating{}, false), "free ped needs no eject");
+    check(!R::NeedsEjectBeforeSeating(seated, true), "seated ped is left alone");
+
+    check(R::OnTick(true, false, 1000, 1500) == R::Wait::Keep, "keep waiting");
+    check(R::OnTick(true, true, 1000, 1500) == R::Wait::TrySeat, "replica arrived");
+    check(R::OnTick(true, false, 1000, 1000 + R::kPendingWindowMs) == R::Wait::GiveUp, "timeout");
+    check(R::OnTick(false, true, 1000, 1500) == R::Wait::Cancel, "host left the car");
+    check(R::OnTick(true, false, UINT32_MAX - 100, 100) == R::Wait::Keep, "clock wrap");
+    check(R::RetryDue(0, 5) && !R::RetryDue(1000, 1100) && R::RetryDue(1000, 1250), "retry cadence");
+
+    if (failures == 0) std::printf("test_ride_along: ALL PASS\n");
+    return failures == 0 ? 0 : 1;
+}

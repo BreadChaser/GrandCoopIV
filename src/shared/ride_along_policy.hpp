@@ -1,0 +1,62 @@
+#pragma once
+
+#include <cstdint>
+
+namespace gciv::policy {
+
+// F8 ride-along rules, kept free of game headers so they can be tested on Linux.
+struct RideAlongPolicy {
+    static constexpr float    kSeatedMaxDistM  = 5.0f;   // a seated ped is inside the car shell
+    static constexpr uint32_t kPendingWindowMs = 6000u;  // wait this long for the Host car replica
+    static constexpr uint32_t kRetryEveryMs    = 250u;
+
+    // What the game reports about the local ped relative to the Host's car.
+    struct Seating {
+        bool  inCar          = false;  // IS_CHAR_IN_CAR (also true while entering or exiting)
+        bool  sitting        = false;  // IS_CHAR_SITTING_IN_CAR
+        bool  holdsSeat      = false;  // the car's driver or passenger seat lists this ped
+        float distToCarM     = 1e9f;   // ped to car centre
+    };
+
+    // "Already riding" only when every signal agrees. IS_CHAR_IN_CAR alone is true for a ped
+    // that is standing beside the car (stale vehicle pointer), so it must not decide.
+    static bool IsTrulySeated(const Seating& s) {
+        return s.inCar && s.sitting && s.holdsSeat && s.distToCarM <= kSeatedMaxDistM;
+    }
+
+    // The ped has some link to the car or another car but is not properly seated: it has to
+    // be moved out before it is warped in again.
+    static bool NeedsEjectBeforeSeating(const Seating& s, bool inAnyCar) {
+        return !IsTrulySeated(s) && (inAnyCar || s.inCar || s.holdsSeat);
+    }
+
+    enum class Press {
+        AlreadyRiding,   // truly seated: say so
+        SeatNow,         // car replica exists: (re)seat the ped
+        WaitForCar,      // Host is driving a car the Partner has no replica of yet
+        RequestWingman,  // Host on foot (or car unusable): ask for a Wingman car
+    };
+
+    static Press OnF8(bool hostInVehicle, uint32_t hostVehNetId, bool replicaExists,
+                      const Seating& seating) {
+        if (!hostInVehicle || hostVehNetId == 0u) return Press::RequestWingman;
+        if (!replicaExists) return Press::WaitForCar;
+        return IsTrulySeated(seating) ? Press::AlreadyRiding : Press::SeatNow;
+    }
+
+    enum class Wait { Keep, TrySeat, GiveUp, Cancel };
+
+    // Per-tick decision while a ride is pending on the replica of the Host's car.
+    static Wait OnTick(bool hostStillInSameCar, bool replicaExists, uint32_t startMs,
+                       uint32_t nowMs) {
+        if (!hostStillInSameCar) return Wait::Cancel;
+        if (nowMs - startMs >= kPendingWindowMs) return Wait::GiveUp;
+        return replicaExists ? Wait::TrySeat : Wait::Keep;
+    }
+
+    static bool RetryDue(uint32_t lastTryMs, uint32_t nowMs) {
+        return lastTryMs == 0u || nowMs - lastTryMs >= kRetryEveryMs;
+    }
+};
+
+} // namespace gciv::policy

@@ -13,6 +13,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `deferred_gameplay_packets.hpp` — reliable gameplay events held while the game is loading or recovering.
   - `scripted_camera_policy.hpp` — scripted-camera pose bounds and partner viewing limits.
   - `mission_ped_outfit.hpp` — accumulates mission NPC clothing samples from PedBatch and reapplies them on respawn.
+  - `ride_along_policy.hpp` — F8 ride-along: "truly seated" check, press outcome, pending-ride wait for the Host car replica (`test_ride_along.cpp`).
   - `cutscene_policy.hpp` — cutscene transitions, names, room selection, Partner ped prepare/restore rules and Wingman F8 feedback rules (`test_partner_freeze.cpp`).
   - `sync_policies.hpp` / `conversation_policy.hpp` / `remote_roster_policy.hpp` — pure,
     portable sync rules (snapshot interpolation, dedupe, wanted/radio/crash/conversation/
