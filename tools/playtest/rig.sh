@@ -141,7 +141,8 @@ cmd_stop() {
 
 cmd_clean() {
   [[ -e "$root/run-active" ]] && cmd_stop
-  rm -rf "$root/MissionHost" "$root/MissionPartner" "$root/runtime" "$root/stop"
+  # overlay work dirs are left mode 000 by the namespace root; delete them as that root
+  unshare --user --map-root-user rm -rf "$root/MissionHost" "$root/MissionPartner" "$root/runtime" "$root/stop"
   echo "profiles removed; logs in $root/raw, screenshots in $root/captures"
 }
 
