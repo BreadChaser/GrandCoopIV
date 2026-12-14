@@ -3,12 +3,13 @@
 
 int main() {
     using P = gciv::policy::PlaytestJumpPolicy;
-    assert(P::IsTarget(28));   // Faustin contact
-    assert(P::IsTarget(26));   // contact
-    assert(P::IsTarget(0));    // objective
-    assert(P::IsTarget(8));    // objective
-    assert(!P::IsTarget(91));  // car wash
-    assert(!P::IsTarget(56));  // not a contact, not an objective outside missions
+    assert(P::IsTarget(28, false));   // Faustin contact
+    assert(P::IsTarget(26, false));   // contact
+    assert(P::IsTarget(0, false));    // objective
+    assert(P::IsTarget(8, false));    // objective
+    assert(!P::IsTarget(91, false));  // car wash
+    assert(!P::IsTarget(56, false));  // not an objective outside missions
+    assert(P::IsTarget(56, true));    // any non-contact mission blip is an objective in a mission
 
     std::vector<P::Target> t = {{28, 5, 0, 0}, {0, 9, 0, 0}, {26, 1, 0, 0}, {28, 2, 0, 0}};
     P::Sort(t);

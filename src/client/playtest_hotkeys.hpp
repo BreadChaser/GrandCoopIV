@@ -35,8 +35,9 @@ public:
     void JumpToNextMissionBlip(uint32_t nowMs, const ToastFn& toast) {
         using P = policy::PlaytestJumpPolicy;
         std::vector<P::Target> targets;
+        const bool inMission = iv::GetMissionFlag();
         for (uint32_t sprite : policy::MissionBlipPolicy::kSprites) {
-            if (!P::IsTarget(sprite)) continue;
+            if (!P::IsTarget(sprite, inMission)) continue;
             int guard = 0;
             for (iv::Blip b = iv::GetFirstBlipInfoId(sprite); iv::DoesBlipExist(b) && guard++ < 64;
                  b = iv::GetNextBlipInfoId(sprite)) {

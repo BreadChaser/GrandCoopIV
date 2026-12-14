@@ -16,8 +16,8 @@ struct PlaytestJumpPolicy {
         float x, y, z;
     };
 
-    static constexpr bool IsTarget(uint32_t sprite) {
-        return MissionBlipPolicy::IsContact(sprite) || MissionBlipPolicy::IsMissionObjective(sprite, false);
+    static constexpr bool IsTarget(uint32_t sprite, bool inMission) {
+        return MissionBlipPolicy::IsContact(sprite) || MissionBlipPolicy::IsMissionObjective(sprite, inMission);
     }
 
     // Objectives first, then contacts; ties by position so the order is stable between presses.
