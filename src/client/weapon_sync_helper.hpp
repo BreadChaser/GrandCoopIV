@@ -243,8 +243,11 @@ private:
             if (cur[i].weaponId == 0 || cur[i].ammo == 0) continue;
             char body[48]{};
             if (!policy::WeaponLoadoutPolicy::Format(cur[i].weaponId, cur[i].ammo, body, sizeof(body))) continue;
-            GCIV_LOG("WeaponSync: Host sends loadout weapon=%u ammo=%u to player %u",
-                     cur[i].weaponId, cur[i].ammo, targetPlayerId);
+            // The 15 s re-announce (target 0) stays quiet; only the join replay is logged.
+            if (targetPlayerId != 0) {
+                GCIV_LOG("WeaponSync: Host sends loadout weapon=%u ammo=%u to player %u",
+                         cur[i].weaponId, cur[i].ammo, targetPlayerId);
+            }
             CoopCmdPayload cmd{};
             cmd.kind           = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
             cmd.targetPlayerId = targetPlayerId;
