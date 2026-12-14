@@ -54,7 +54,10 @@ public:
         P::Sort(targets);
         const size_t i = P::NextIndex(jumpPresses_++, targets.size());
         const P::Target& t = targets[i];
-        jump_ = {t.x + 3.0f, t.y, t.z, nowMs ? nowMs : 1u};
+        // Land beside a contact marker (walking in starts the mission), but dead centre on an
+        // objective so the mission script's locate check sees the arrival.
+        const float side = policy::MissionBlipPolicy::IsContact(t.sprite) ? 3.0f : 0.0f;
+        jump_ = {t.x + side, t.y, t.z, nowMs ? nowMs : 1u};
         WarpLocal(jump_.x, jump_.y, jump_.z + 1.0f);
         char msg[96];
         std::snprintf(msg, sizeof(msg), "Playtest: jump %u/%u to sprite %u (%.0f, %.0f)",

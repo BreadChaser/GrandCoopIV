@@ -25,8 +25,8 @@ $R stop; $R clean
 
 ## Keys
 
-The game polls keys with GetAsyncKeyState, so hotkeys must be held (`hold ROLE 0.6 KEY`),
-not tapped. Movement is WASD; Space sprint/handbrake, F enter car, right mouse aim.
+The game polls keys with GetAsyncKeyState, so instant taps get missed: `key ROLE key K...`
+holds each key 0.15 s for you, and hotkeys are safest as `hold ROLE 0.6 KEY`. Movement is WASD; Space sprint/handbrake, F enter car, right mouse aim.
 
 | Key | Effect |
 |---|---|
@@ -37,4 +37,4 @@ not tapped. Movement is WASD; Space sprint/handbrake, F enter car, right mouse a
 | F11 | Partner: teleport to Host |
 | F12 | Unfreeze |
 | Ctrl+F11 | Host, rig build only: spawn a car and drive it |
-| Ctrl+F12 | Host, rig build only: jump to the next mission contact or objective blip (repeat to cycle) |
+| Ctrl+F12 | Host, rig build only: jump beside the next contact marker, or onto an objective blip (repeat to cycle). Jumping skips the drive, so the mission may not count it; prefer driving the last stretch |

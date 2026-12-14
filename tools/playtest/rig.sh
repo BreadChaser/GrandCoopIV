@@ -105,6 +105,12 @@ cmd_start() {
 
 cmd_key() {
   role_ok "${1:-}"; local role=$1; shift
+  # The game polls key state, so an instant xdotool tap is often missed: turn taps into short holds.
+  if [[ "${1:-}" == key ]]; then
+    shift
+    for k in "$@"; do cmd_key "$role" keydown "$k"; sleep 0.15; cmd_key "$role" keyup "$k"; sleep 0.1; done
+    return
+  fi
   local display; display=$(cat "$root/$role/display")
   in_ns env DISPLAY=":$display" XAUTHORITY=/dev/null bash -c '
     w=$(xdotool search --onlyvisible --name "Grand Theft Auto IV" 2>/dev/null | tail -n1 || true)
