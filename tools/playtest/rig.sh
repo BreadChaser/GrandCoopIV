@@ -10,6 +10,7 @@
 #   rig.sh key ROLE ARGS...   xdotool into a client (key/keydown/keyup/type...)
 #   rig.sh hold ROLE SECS KEY...  hold keys down for SECS (needed for hotkeys)
 #   rig.sh fire ROLE [N]      aim (auto-lock) and fire N shots
+#   rig.sh answer ROLE        click Answer on an incoming phone call
 #   rig.sh shot ROLE LABEL    screenshot -> $GCIV_RIG/captures/ROLE-LABEL.png
 #   rig.sh status             running state and last log lines
 #   rig.sh stop               stop clients and server
@@ -137,6 +138,13 @@ cmd_fire() {
   cmd_key "$role" mouseup 3
 }
 
+# Click the phone's Answer soft key (bottom right). Keyboard keys do not answer calls.
+cmd_answer() {
+  role_ok "${1:-}"; local role=$1
+  cmd_key "$role" mousemove 775 588; sleep 0.2
+  cmd_key "$role" mousedown 1; sleep 0.2; cmd_key "$role" mouseup 1
+}
+
 cmd_shot() {
   role_ok "${1:-}"; local role=$1 label=${2:?label}
   local rt; rt=$(cat "$root/$role/runtime-dir")
@@ -168,6 +176,6 @@ cmd_clean() {
 
 c=${1:-}; shift || true
 case "$c" in
-  build|prepare|start|key|hold|fire|shot|status|stop|clean) "cmd_$c" "$@" ;;
-  *) sed -n '2,18p' "$0"; exit 1 ;;
+  build|prepare|start|key|hold|fire|answer|shot|status|stop|clean) "cmd_$c" "$@" ;;
+  *) sed -n '2,19p' "$0"; exit 1 ;;
 esac
