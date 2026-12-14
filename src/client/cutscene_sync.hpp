@@ -95,7 +95,10 @@ public:
                 }
             }
             ReleaseStoryModel();
-            if (partnerCutsceneOwnsPlayer_) iv::SetPlayerInvincible(iv::GetPlayerId(), false);
+            if (policy::CutscenePlayerPolicy::NeedsPlayerRestore(partnerCutsceneOwnsPlayer_,
+                                                                 partnerControlSuppressed_)) {
+                RestoreLocalPlayer(iv::GetPlayerId(), partnerCutsceneOwnsPlayer_);
+            }
             partnerInCutscene_ = false;
             partnerCutsceneStage_ = 0;
             partnerCutsceneOwnsPlayer_ = false;
@@ -414,10 +417,13 @@ private:
 
         if (iv::IsCharInAnyCar(localPed)) {
             // Let the ped leave its vehicle before streaming or swapping models.
-            if (iv::IsScreenFadedIn() && iv::IsPlayerControlOn(pid)) {
+            if (policy::CutscenePlayerPolicy::CanPreparePed(
+                    iv::IsScreenFadedIn(), iv::IsPlayerControlOn(pid), nowMs - partnerCutsceneStartMs_)) {
+                // Beside the car, not on top of it: the ped would stand on the roof afterwards.
                 float x = 0, y = 0, z = 0;
-                iv::GetCharCoordinates(localPed, &x, &y, &z);
-                iv::WarpCharFromCarToCoord(localPed, x, y, z + 0.3f);
+                iv::GetOffsetFromCharInWorldCoords(localPed, policy::CutscenePlayerPolicy::kCarExitOffsetM,
+                                                   0.0f, 0.0f, &x, &y, &z);
+                iv::WarpCharFromCarToCoord(localPed, x, y, policy::PedVerticalSyncPolicy::CenterZToFeetZ(z));
             }
             return;
         }
@@ -430,7 +436,8 @@ private:
         uint32_t curModel = 0;
         iv::GetCharModel(localPed, &curModel);
         if (curModel != storyModel) {
-            if (!iv::IsScreenFadedIn() || !iv::IsPlayerControlOn(pid)) return;
+            if (!policy::CutscenePlayerPolicy::CanPreparePed(
+                    iv::IsScreenFadedIn(), iv::IsPlayerControlOn(pid), nowMs - partnerCutsceneStartMs_)) return;
             if (partnerCutsceneStreamingStoryModel_ != storyModel) {
                 ReleaseStoryModel();
                 partnerCutsceneStreamingStoryModel_ = storyModel;
@@ -493,6 +500,7 @@ private:
         // before InitCutscene so GTA IV's cutscene actor clones Host's exact clothing.
         studio.ApplyHostWardrobeToLocalPed();
         iv::MakePlayerSafeForCutscene(pid);
+        partnerControlSuppressed_ = true;
         TraceStartup("init-begin");
         iv::InitCutscene(partnerCutsceneName_.c_str());
         TraceStartup("init-end");
@@ -582,6 +590,7 @@ private:
     void TickHostStandby(uint32_t nowMs, iv::Player pid) {
         if (partnerCutsceneOwnsPlayer_ && !partnerObservedLocalPlayback_) {
             iv::SetPlayerControl(pid, false);
+            partnerControlSuppressed_ = true;
         }
         if (partnerCutsceneHostEnded_ || HasQueuedCutscene()) {
             partnerCutsceneReadyMs_ = nowMs + 250;
@@ -607,6 +616,7 @@ private:
         if (waitHost) {
             iv::DoScreenFadeOut(250);
             iv::SetPlayerControl(pid, false);
+            partnerControlSuppressed_ = true;
             GCIV_LOG("WorldSync: Partner skipped early -> holding in standby until Host finishes cutscene");
             return;
         }
@@ -615,12 +625,13 @@ private:
 
     void RestorePlayerControl(uint32_t nowMs, iv::Player pid, CharStudio& studio) {
         if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0 ||
-            IsNativeCutsceneBusy()) return;
+            NativeSceneBlocksTeardown(nowMs)) return;
         ReleaseStoryModel();
         if (StartQueuedCutscene(nowMs, studio)) return;
-        if (partnerCutsceneOwnsPlayer_) {
-            iv::SetPlayerInvincible(pid, false);
-            iv::SetPlayerControl(pid, true);
+        // Hand everything back whenever the mod took it, owner of the ped or not.
+        if (policy::CutscenePlayerPolicy::NeedsPlayerRestore(partnerCutsceneOwnsPlayer_,
+                                                             partnerControlSuppressed_)) {
+            RestoreLocalPlayer(pid, partnerCutsceneOwnsPlayer_);
             iv::DoScreenFadeIn(350);
         }
         partnerCutsceneReadyMs_ = nowMs + 450;
@@ -629,7 +640,8 @@ private:
 
     void FinishPartnerCutscene(uint32_t nowMs, NetClient& net, CharStudio& studio) {
         if (static_cast<int32_t>(nowMs - partnerCutsceneReadyMs_) < 0 ||
-            IsNativeCutsceneBusy()) return;
+            NativeSceneBlocksTeardown(nowMs)) return;
+        partnerBusySinceMs_ = 0;
         partnerInCutscene_ = false;
         partnerCutsceneStage_ = 0;
         partnerCutsceneName_.clear();
@@ -686,6 +698,36 @@ private:
     static bool IsNativeCutsceneBusy() {
         if (iv::HasCutsceneLoaded() && !iv::HasCutsceneFinished()) return true;
         return !IVHooks::Instance().GetCurrentCutsceneName().empty();
+    }
+
+    // Teardown waits for the native scene to clear, but never forever: a scene still
+    // reported busy long after our own clear would keep the Partner frozen.
+    bool NativeSceneBlocksTeardown(uint32_t nowMs) {
+        if (!IsNativeCutsceneBusy()) {
+            partnerBusySinceMs_ = 0;
+            return false;
+        }
+        if (partnerBusySinceMs_ == 0) partnerBusySinceMs_ = (nowMs != 0u) ? nowMs : 1u;
+        if (!policy::CutscenePlayerPolicy::ShouldStopWaitingForNative(
+                partnerObservedLocalPlayback_, nowMs - partnerBusySinceMs_)) return true;
+        GCIV_LOG("WorldSync: Native cutscene state still busy after %ums -> releasing Partner anyway",
+                 static_cast<unsigned>(nowMs - partnerBusySinceMs_));
+        if (iv::HasCutsceneFinished()) iv::ClearCutscene();
+        return false;
+    }
+
+    // Undo everything the cutscene setup may have changed on the local player.
+    void RestoreLocalPlayer(iv::Player pid, bool ownsPlayer) {
+        if (ownsPlayer) iv::SetPlayerInvincible(pid, false);
+        iv::SetPlayerControl(pid, true);
+        iv::SetCameraControlsDisabledWithPlayerControls(false);
+        const iv::Ped ped = iv::GetLocalPlayerPed();
+        if (iv::DoesCharExist(ped)) {
+            iv::FreezeCharPosition(ped, false);
+            iv::SetCharCollision(ped, true);
+            iv::SetCharVisible(ped, true);
+        }
+        partnerControlSuppressed_ = false;
     }
 
     bool WaitForLocalPlayback() {
@@ -777,6 +819,7 @@ private:
         partnerStartConfirmed_ = confirmed;
         partnerCutsceneReadyMs_ = nowMs;
         partnerObservedLocalPlayback_ = false;
+        partnerBusySinceMs_ = 0;
         partnerHostNotInCutSinceMs_ = 0;
         partnerCutsceneFinishPendingMs_ = 0;
         partnerCutsceneStage_   = 1;
@@ -828,6 +871,8 @@ private:
     bool        partnerStartConfirmed_ = false;
     bool        partnerObservedLocalPlayback_ = false;
     bool        partnerCutsceneOwnsPlayer_ = false;
+    bool        partnerControlSuppressed_ = false;
+    uint32_t    partnerBusySinceMs_ = 0;
     bool        partnerCutscenePlaybackStarted_ = false;
     bool        partnerCutsceneSwappedModel_ = false;
     bool        partnerCutsceneHostEnded_ = false;

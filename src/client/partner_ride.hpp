@@ -3,6 +3,7 @@
 #include "iv_natives.hpp"
 #include "net_client.hpp"
 #include "world_sync.hpp"
+#include "../shared/cutscene_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/seat_swap_policy.hpp"
 
@@ -33,6 +34,8 @@ public:
         pendingSwap_ = {};
         deferredPassEntry_  = {};
         lastFullVehHintMs_  = 0;
+        lastFullHintNetId_  = 0;
+        wingmanReqMs_       = 0;
     }
 
     // F8 Smart Ride-Along
@@ -53,7 +56,10 @@ public:
         }
 
         iv::Ped me = iv::GetLocalPlayerPed();
-        if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) return;
+        if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) {
+            Notify("Can't request a ride right now.");
+            return;
+        }
 
         float lx = 0, ly = 0, lz = 0;
         iv::GetCharCoordinates(me, &lx, &ly, &lz);
@@ -95,13 +101,20 @@ public:
             }
         }
 
-        // 2. Host's vehicle is full (or Host is on foot) -> request synced Wingman car from Host
+        // 2. Host's vehicle is full (or Host is on foot) -> request synced Wingman car from Host.
+        //    The Host drops a second request while one is pending, so say so here instead of
+        //    sending it and staying silent.
+        if (policy::WingmanRequestPolicy::OnF8(pendingSeat_.active, wingmanReqMs_, nowMs) ==
+            policy::WingmanRequestPolicy::Press::AlreadyOnTheWay) {
+            Notify("Wingman ride already on the way...");
+            return;
+        }
+        wingmanReqMs_ = (nowMs != 0u) ? nowMs : 1u;
         CoopCmdPayload cmd{};
         cmd.kind           = static_cast<uint8_t>(CoopCmdKind::SpawnWingmanReq);
         cmd.targetPlayerId = net.GetHostPlayerId();
         net.SendReliable(MsgType::CoopCmd, cmd);
         Notify("Requesting synced Wingman ride from Host...");
-        (void)nowMs;
     }
 
     // G Key: RageCoopV-style Enter Nearest Passenger Seat (never steals driver seat!)
@@ -478,6 +491,7 @@ public:
             case CoopCmdKind::WingmanReady: {
                 if (net.IsHost()) return;
                 if (cmd.targetPlayerId != 0 && cmd.targetPlayerId != net.GetLocalPlayerId()) return;
+                wingmanReqMs_             = 0;
                 pendingSeat_.active       = true;
                 pendingSeat_.netId        = cmd.netId;
                 pendingSeat_.x            = cmd.x;
@@ -556,7 +570,7 @@ public:
             TickHostWingmanSpawns(nowMs, net, world);
         } else {
             TickPartnerWingmanSeat(nowMs, world);
-            TickFullVehicleHelpToast(nowMs, world);
+            TickFullVehicleHelpToast(world);
         }
     }
 
@@ -789,7 +803,11 @@ private:
     void QueueHostWingmanSpawn(uint32_t requesterId, uint32_t nowMs) {
         // Dedupe pending requests from same player
         for (const auto& req : pendingWingmanSpawns_) {
-            if (req.requesterId == requesterId) return;
+            if (req.requesterId == requesterId) {
+                GCIV_LOG("PartnerRide: Wingman request from player %u ignored (one already pending)",
+                         requesterId);
+                return;
+            }
         }
 
         uint32_t model = iv::Models::DefaultFallbackCar();
@@ -817,6 +835,8 @@ private:
 
         for (auto it = pendingWingmanSpawns_.begin(); it != pendingWingmanSpawns_.end();) {
             if (nowMs - it->startMs > 5000) {
+                GCIV_LOG("PartnerRide: Wingman spawn for player %u timed out (model 0x%08X not loaded in 5s)",
+                         it->requesterId, it->modelHash);
                 iv::MarkModelAsNoLongerNeeded(it->modelHash);
                 it = pendingWingmanSpawns_.erase(it);
                 continue;
@@ -881,7 +901,13 @@ private:
     }
 
     void TickPartnerWingmanSeat(uint32_t nowMs, WorldSync& world) {
-        if (!pendingSeat_.active) return;
+        if (!pendingSeat_.active) {
+            if (policy::WingmanRequestPolicy::RequestUnanswered(wingmanReqMs_, nowMs)) {
+                wingmanReqMs_ = 0;
+                Notify("Host did not spawn a Wingman ride. Press F8 to try again.");
+            }
+            return;
+        }
         if (nowMs - pendingSeat_.startMs > 5500) {
             pendingSeat_.active = false;
             Notify("Wingman ride timed out. Press F8 to try again.");
@@ -930,8 +956,7 @@ private:
         }
     }
 
-    void TickFullVehicleHelpToast(uint32_t nowMs, WorldSync& world) {
-        if (nowMs - lastFullVehHintMs_ < 20000) return;
+    void TickFullVehicleHelpToast(WorldSync& world) {
         const RemotePlayer* host = world.GetHostRemotePlayer();
         if (!host || !host->hasState) return;
         if ((host->state.flags & PF_IN_VEHICLE) == 0 || host->state.vehNetId == 0) return;
@@ -947,8 +972,10 @@ private:
         if (!iv::DoesVehicleExist(hostVeh)) return;
         if (iv::IsCharInCar(me, hostVeh)) return;
 
+        // Once per Host vehicle: standing next to a full car is not a reason to nag.
+        if (!policy::WingmanRequestPolicy::ShouldShowFullHint(lastFullHintNetId_, host->state.vehNetId)) return;
         if (FindFreePassengerSeat(hostVeh) < 0) {
-            lastFullVehHintMs_ = nowMs;
+            lastFullHintNetId_ = host->state.vehNetId;
             Notify("Host's vehicle is full - press F8 for a synced Wingman ride");
         }
     }
@@ -1020,6 +1047,8 @@ private:
     PendingSeatSwap                  pendingSwap_{};
     DeferredPassengerEntry           deferredPassEntry_{};
     uint32_t                         lastFullVehHintMs_ = 0;
+    uint32_t                         lastFullHintNetId_ = 0;
+    uint32_t                         wingmanReqMs_      = 0;
     iv::Vehicle                      lastPassEnterVeh_  = 0;
     uint32_t                         lastPassEnterMs_   = 0;
 };

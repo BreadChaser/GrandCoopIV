@@ -92,6 +92,66 @@ struct CutsceneStagePolicy {
     }
 };
 
+// ---------------------------------------------------------------------------
+// CutscenePlayerPolicy: how the Partner's own ped is prepared for and handed
+// back after a synced cutscene. These rules keep a seated or distant Partner
+// from stalling before the scene or staying frozen after it.
+// ---------------------------------------------------------------------------
+struct CutscenePlayerPolicy {
+    static constexpr uint32_t kControlWaitMs = 1500u;      // stop waiting for player control
+    static constexpr uint32_t kFadeWaitMs = 4000u;         // stop waiting for a faded-in screen
+    static constexpr uint32_t kNativeBusyReleaseMs = 5000u; // stop waiting for a stuck native scene
+    static constexpr float kCarExitOffsetM = 2.5f;         // leave the car beside it, never on the roof
+
+    // The ped may be moved out of its car or re-modelled. Normally this waits for the
+    // screen and player control, but a control flag left off (seat/regroup/menu code)
+    // must never hold the scene on a car roof forever.
+    static bool CanPreparePed(bool fadedIn, bool controlOn, uint32_t waitedMs) {
+        if (fadedIn && controlOn) return true;
+        return waitedMs >= kControlWaitMs && (fadedIn || waitedMs >= kFadeWaitMs);
+    }
+
+    // Control, camera, physics and visibility are handed back whenever the mod took
+    // anything, not only when it also swapped the model.
+    static bool NeedsPlayerRestore(bool ownsPlayer, bool controlSuppressed) {
+        return ownsPlayer || controlSuppressed;
+    }
+
+    // Script-owned scenes are waited for; a native scene that never reports finished
+    // after the mod's own teardown must not hold the Partner frozen.
+    static bool ShouldStopWaitingForNative(bool localScriptOwnsScene, uint32_t busyMs) {
+        return !localScriptOwnsScene && busyMs >= kNativeBusyReleaseMs;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// WingmanRequestPolicy: feedback rules for F8 Wingman requests and the
+// full-vehicle hint toast.
+// ---------------------------------------------------------------------------
+struct WingmanRequestPolicy {
+    static constexpr uint32_t kRequestWindowMs = 6500u; // Host spawn (5s) + seat setup
+
+    enum class Press { Send, AlreadyOnTheWay };
+
+    static bool RequestInFlight(uint32_t sentMs, uint32_t nowMs) {
+        return sentMs != 0u && nowMs - sentMs < kRequestWindowMs;
+    }
+
+    static Press OnF8(bool seatPending, uint32_t sentMs, uint32_t nowMs) {
+        return (seatPending || RequestInFlight(sentMs, nowMs)) ? Press::AlreadyOnTheWay : Press::Send;
+    }
+
+    // The Host never answered within the window.
+    static bool RequestUnanswered(uint32_t sentMs, uint32_t nowMs) {
+        return sentMs != 0u && nowMs - sentMs >= kRequestWindowMs;
+    }
+
+    // "Host's vehicle is full" is shown once per Host vehicle.
+    static bool ShouldShowFullHint(uint32_t lastHintNetId, uint32_t hostVehNetId) {
+        return hostVehNetId != 0u && hostVehNetId != lastHintNetId;
+    }
+};
+
 struct CutsceneRoomPolicy {
     enum class LoadProgress { Wait, Ready, LoadSynchronously };
 
