@@ -1,0 +1,39 @@
+# Private two-client playtest rig
+
+Runs a Mission Host and a Mission Partner (two headless GTA IV clients under Proton)
+against a private server on loopback UDP/4500, inside a private namespace. The real
+game install and the live server (UDP/4499) are never touched. Linux only.
+
+```bash
+R=tools/playtest/rig.sh
+$R build                         # dev build of the current checkout (test hotkeys on)
+$R prepare ~/.local/share/grand-coop-iv/playtests/checkpoints/voice-work/uncle-vlad-complete.save
+$R start &                       # runs until `rig.sh stop` or GCIV_RIG_MAX_MIN (90)
+$R status                        # both clients log "Welcome" once connected (~1-2 min)
+$R shot MissionHost look         # -> $GCIV_RIG/captures/MissionHost-look.png
+$R hold MissionHost 2 w          # hold W for 2 s
+$R key MissionPartner key Return
+$R stop; $R clean
+```
+
+- `GCIV_RIG` (default `/tmp/gciv-rig`) holds profiles (~1 GB), `raw/` logs and
+  `captures/`. Run `clean` and delete it when finished: the disk is nearly full.
+- Logs: `raw/host-plugin.log`, `raw/partner-plugin.log`, `raw/server.log`.
+- Checkpoint saves: `~/.local/share/grand-coop-iv/playtests/checkpoints/`.
+- The window is 960x600. Load a save from the pause menu (Esc) if the game does not
+  resume it on its own.
+
+## Keys
+
+The game polls keys with GetAsyncKeyState, so hotkeys must be held (`hold ROLE 0.6 KEY`),
+not tapped. Movement is WASD; Space sprint/handbrake, F enter car, right mouse aim.
+
+| Key | Effect |
+|---|---|
+| F7 | Co-op menu (arrows + Enter). "Swap Driver / Passenger Seats" is 5 Downs from the top |
+| F8 | Partner: ride along in the Host's car |
+| G | Partner: enter nearest car as passenger |
+| F10 | Write a compact bug report to the plugin log |
+| F11 | Partner: teleport to Host |
+| F12 | Unfreeze |
+| Ctrl+F11 | Host, dev build only: spawn an Admiral and drive it |

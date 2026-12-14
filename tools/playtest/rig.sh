@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Private two-client GTA IV playtest rig (Linux + Proton + headless gamescope).
+# Runs a Mission Host and a Mission Partner in a private user/mount/net namespace
+# against a private server on loopback UDP/4500. The installed game stays a
+# read-only overlay lower layer; saves are copied, never written back.
+#
+#   rig.sh build              build dev payload/loader/server from GCIV_SRC
+#   rig.sh prepare SAVE       make fresh profiles that start from SAVE
+#   rig.sh start              launch server + both clients (background it)
+#   rig.sh key ROLE ARGS...   xdotool into a client (key/keydown/keyup/type...)
+#   rig.sh hold ROLE SECS KEY...  hold keys down for SECS (needed for hotkeys)
+#   rig.sh shot ROLE LABEL    screenshot -> $GCIV_RIG/captures/ROLE-LABEL.png
+#   rig.sh status             running state and last log lines
+#   rig.sh stop               stop clients and server
+#   rig.sh clean              stop and delete profiles/runtime (keeps raw/ captures/)
+#
+# ROLE is MissionHost or MissionPartner. See tools/playtest/README.md.
+set -Eeuo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+export GCIV_RIG=${GCIV_RIG:-/tmp/gciv-rig}
+export GCIV_SRC=${GCIV_SRC:-$(cd "$here/../.." && pwd)}
+export GCIV_GAME=${GCIV_GAME:-/home/tony/Games/gtaiv-de/game}
+GCIV_PREFIX=${GCIV_PREFIX:-/home/tony/Games/gtaiv-de/pfx}
+GCIV_RIG_MAX_MIN=${GCIV_RIG_MAX_MIN:-90}
+root=$GCIV_RIG
+
+die() { echo "rig: $*" >&2; exit 1; }
+role_ok() { [[ "${1:-}" == MissionHost || "${1:-}" == MissionPartner ]] || die "ROLE must be MissionHost or MissionPartner"; }
+outer() { [[ -s "$root/outer-pid" ]] || die "rig is not running"; cat "$root/outer-pid"; }
+in_ns() { local pid; pid=$(outer); nsenter -t "$pid" --user --mount --net --preserve-credentials "$@"; }
+
+cmd_build() {
+  local out="$root/build"; mkdir -p "$out/server/client"
+  local cxx=(nice -n 10 i686-w64-mingw32-g++ -O2 -s -ffunction-sections -fdata-sections -Wl,--gc-sections
+             -std=c++17 -Wall -Wextra -static -static-libgcc -static-libstdc++ -I"$GCIV_SRC/src")
+  "${cxx[@]}" -shared -DGCIV_PAYLOAD_DLL -DGCIV_DEV_TELEMETRY -DGCIV_VEHICLE_PHYSICS_TEST -DGCIV_PRIVATE_DRIVE_SETUP \
+    "$GCIV_SRC/src/client/payload_main.cpp" -o "$out/server/client/GrandCoopIV.Client.dll" -lws2_32 -luser32
+  "${cxx[@]}" -shared "$GCIV_SRC/src/client/loader_main.cpp" -o "$out/GrandCoopIV.asi" -lws2_32 -lwinhttp -luser32
+  nice -n 10 g++ -O2 -std=c++17 -Wall -Wextra -I"$GCIV_SRC/src" "$GCIV_SRC/src/server/main.cpp" -o "$out/server/GrandCoopIV.Server"
+  git -C "$GCIV_SRC" rev-parse HEAD > "$out/source-rev.txt" 2>/dev/null || true
+  echo "built from $GCIV_SRC into $out"
+}
+
+cmd_prepare() {
+  local save=${1:?usage: rig.sh prepare SAVE}
+  [[ -f "$save" ]] || die "no save at $save"
+  [[ ! -e "$root/run-active" ]] || die "rig is running; stop it first"
+  [[ -f "$root/build/GrandCoopIV.asi" ]] || die "run rig.sh build first"
+  [[ ! -e "$root/MissionHost" && ! -e "$root/runtime" ]] || die "old profiles exist; run rig.sh clean first"
+  mkdir -p "$root/raw" "$root/captures"
+  for role in MissionHost MissionPartner; do
+    mkdir -p "$root/$role/game" "$root/$role/pfx" "$root/runtime/upper/$role/plugins" "$root/runtime/work/$role"
+    cp -a "$GCIV_PREFIX/." "$root/$role/pfx/"
+    local save_dir="$root/$role/pfx/pfx/drive_c/users/steamuser/AppData/Roaming/Goldberg SocialClub Emu Saves/GTA IV/0F74F4C4"
+    mkdir -p "$save_dir"; cp "$save" "$save_dir/SGTA412"
+    cp "$root/build/GrandCoopIV.asi" "$root/runtime/upper/$role/plugins/GrandCoopIV.asi"
+    local user=RigHost; [[ $role == MissionPartner ]] && user=RigPartner
+    cat > "$root/runtime/upper/$role/plugins/GrandCoopIV.ini" <<INI
+[GrandCoopIV]
+ServerIP=127.0.0.1
+ServerPort=4500
+Username=$user
+AutoConnect=true
+CleanWorld=false
+CutsceneSync=true
+PartnerHud=true
+AutoFollowHost=false
+DebugTelemetry=true
+INI
+  done
+  mkdir -p "$root/runtime/server/client"
+  cp "$root/build/server/GrandCoopIV.Server" "$root/runtime/server/"
+  cp "$root/build/server/client/GrandCoopIV.Client.dll" "$root/runtime/server/client/"
+  cat > "$root/runtime/server/GrandCoopIV.Server.ini" <<'INI'
+[Server]
+Port=4500
+MaxPlayers=2
+ServerName=rig-private
+HostUsername=RigHost
+PreferLocalhostHost=true
+AutoAssignFirstHost=true
+AllowLiveHostSwap=false
+DebugTelemetry=true
+ClientPayloadPath=client/GrandCoopIV.Client.dll
+INI
+  printf '%s\n' "$save" > "$root/raw/save-source.txt"
+  echo "prepared profiles from $save"
+}
+
+cmd_start() {
+  [[ -d "$root/runtime" ]] || die "run rig.sh prepare first"
+  [[ ! -e "$root/run-active" ]] || die "already running"
+  rm -f "$root/stop" "$root/outer-pid" "$root"/Mission*/display
+  touch "$root/run-active"
+  local session_pid watchdog_pid
+  unshare --user --map-root-user --mount --net --fork "$here/session.sh" > "$root/raw/session.out" 2>&1 & session_pid=$!
+  (sleep $((GCIV_RIG_MAX_MIN * 60)); touch "$root/stop") & watchdog_pid=$!
+  trap 'touch "$root/stop"' INT TERM HUP
+  while [[ ! -e "$root/stop" ]] && kill -0 "$session_pid" 2>/dev/null; do sleep 1; done
+  touch "$root/stop"; wait "$session_pid" 2>/dev/null || true
+  kill "$watchdog_pid" 2>/dev/null || true
+  rm -f "$root/run-active" "$root/outer-pid"
+  echo "rig stopped"
+}
+
+cmd_key() {
+  role_ok "${1:-}"; local role=$1; shift
+  local display; display=$(cat "$root/$role/display")
+  in_ns env DISPLAY=":$display" XAUTHORITY=/dev/null bash -c '
+    w=$(xdotool search --onlyvisible --name "Grand Theft Auto IV" 2>/dev/null | tail -n1 || true)
+    [[ -n "$w" ]] && xdotool windowfocus --sync "$w" 2>/dev/null || true
+    exec xdotool "$@"' bash "$@"
+}
+
+cmd_hold() {
+  role_ok "${1:-}"; local role=$1 secs=${2:?seconds}; shift 2
+  cmd_key "$role" keydown "$@"; sleep "$secs"; cmd_key "$role" keyup "$@"
+}
+
+cmd_shot() {
+  role_ok "${1:-}"; local role=$1 label=${2:?label}
+  local rt; rt=$(cat "$root/$role/runtime-dir")
+  mkdir -p "$root/captures"
+  in_ns env XDG_RUNTIME_DIR="$rt" GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 \
+    timeout 10 /usr/games/gamescopectl screenshot "$root/captures/$role-$label.png"
+  echo "$root/captures/$role-$label.png"
+}
+
+cmd_status() {
+  if [[ -e "$root/run-active" ]]; then echo "running (outer pid $(cat "$root/outer-pid" 2>/dev/null || echo ?))"; else echo "not running"; fi
+  for f in host-plugin partner-plugin server; do
+    [[ -f "$root/raw/$f.log" ]] && { echo "--- $f"; tail -n 5 "$root/raw/$f.log"; }
+  done
+}
+
+cmd_stop() {
+  touch "$root/stop"
+  for _ in $(seq 1 30); do [[ -e "$root/run-active" ]] || break; sleep 1; done
+  [[ -e "$root/run-active" ]] && die "still running after 30 s" || echo "stopped"
+}
+
+cmd_clean() {
+  [[ -e "$root/run-active" ]] && cmd_stop
+  rm -rf "$root/MissionHost" "$root/MissionPartner" "$root/runtime" "$root/stop"
+  echo "profiles removed; logs in $root/raw, screenshots in $root/captures"
+}
+
+c=${1:-}; shift || true
+case "$c" in
+  build|prepare|start|key|hold|shot|status|stop|clean) "cmd_$c" "$@" ;;
+  *) sed -n '2,17p' "$0"; exit 1 ;;
+esac
