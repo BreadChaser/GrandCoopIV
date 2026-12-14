@@ -126,6 +126,10 @@ All screenshots were taken in-game.
   you temporarily claim Host via `F7` (which automatically switches you back to
   the Story Protagonist and restores your custom character when you return to
   Partner mode)
+- **The server remembers each Partner's outfit and weapons**: clothes changed
+  outside the studio and the weapons a Partner picks up or buys are saved by
+  username and come back automatically on the next connect or server restart
+  (the Host always keeps its own save-game weapons)
 
 **Native menus, riding along, and recovery**
 - **Native in-game UI**: `F9` Connect Menu, `F7` Co-op Menu, and `F6` Partner
@@ -251,8 +255,8 @@ Created automatically next to the server binary on first run (template in
 | `DebugTelemetry` | `false` | Print verbose `[TELEM:*]` sync diagnostics to the server console (or pass `--debug-telemetry`). |
 | `ClientPayloadPath` | `client/GrandCoopIV.Client.dll` | Path to the hot-reloadable client payload DLL streamed to connecting players and watched for live updates (~2 s polling). |
 
-Saved partner character profiles are stored on the server in
-`profiles/<username>.ini`.
+Saved partner character profiles (outfit under `[CharProfile]`, weapons under
+`[Weapons]`) are stored on the server in `profiles/<username>.ini`.
 
 ### Client config (`GTAIV/plugins/GrandCoopIV.ini`)
 
@@ -362,8 +366,9 @@ their own save as usual; Partners stay in Clean World so their local story
 progress isn't disrupted.
 
 **Where are Partner character outfits saved?**
-On the server under `profiles/<username>.ini`. Whenever you reconnect with the
-same username, your character loads automatically and syncs to everyone else.
+On the server under `profiles/<username>.ini`, together with the weapons you
+carry as a Partner. Whenever you reconnect with the same username, your
+character and weapons load automatically and the outfit syncs to everyone else.
 
 ## Building from source
 

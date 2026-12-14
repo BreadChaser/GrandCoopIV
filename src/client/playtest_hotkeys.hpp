@@ -62,6 +62,15 @@ public:
         toast("Playtest: weapons removed.");
     }
 
+    // Ctrl+F5: give the local player an SMG (weapon 13), a weapon the story saves do not carry
+    // (tests that a Partner's own weapons are saved on the server and restored after a restart).
+    void GiveTestWeapon(const ToastFn& toast) {
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me)) return;
+        iv::GiveWeaponToChar(me, 13u, 240u, false);
+        toast("Playtest: SMG given.");
+    }
+
     // Ctrl+F6: the game's own AI drives the Host's car to the first objective blip on real
     // roads, so drive legs count for the mission script and vehicle sync gets a real drive.
     // Press again to take the wheel back.

@@ -7,6 +7,7 @@
 #include "net_client.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
+#include "../shared/loadout_codec.hpp"
 #include "../shared/weapon_loadout_policy.hpp"
 
 #include <algorithm>
@@ -70,6 +71,31 @@ public:
         lastAnnounceMs_ = 0;
         lastPartnerCheckMs_ = 0;
         pendingReplayTarget_ = 0;
+        savedRestore_ = policy::Loadout{};
+        savedPending_ = false;
+        savedTries_ = 0;
+        lastSavedCheckMs_ = 0;
+    }
+
+    // Partner: the loadout the server saved for this player. Each weapon is given once if the
+    // Partner lacks it and its slot is free (never replacing another weapon); the entry is
+    // finished once the weapon is held. Until then SavedRestoreSettled() is false, which keeps
+    // the Partner from reporting a loadout that would overwrite the save.
+    void SetSavedLoadout(const policy::Loadout& saved) {
+        savedRestore_ = saved;
+        savedPending_ = !saved.Empty();
+        savedTries_ = 0;
+        lastSavedCheckMs_ = 0;
+    }
+    bool SavedRestoreSettled() const { return !savedPending_; }
+
+    // The Partner's own 8 slots as a loadout (what gets reported to the server).
+    static policy::Loadout ReadLoadout(iv::Ped ped) {
+        policy::WeaponSyncPolicy::SlotSnapshot cur[policy::WeaponSyncPolicy::kSlotCount]{};
+        ReadSlots(ped, cur);
+        policy::Loadout l;
+        for (const auto& s : cur) if (s.weaponId != 0u) l.Set(s.weaponId, s.ammo);
+        return l;
     }
 
     // Host polls its own slots 1..8 every 500ms; broadcasts @SYS:WPN:<id>:<ammo>:<notify>
@@ -165,6 +191,7 @@ public:
         if (cutsceneActive || pendingModelChange) return;
         if (!iv::DoesCharExist(localPed) || iv::IsCharDead(localPed) || !iv::IsScreenFadedIn()) return;
         QueueMissingFromLedger(nowMs, localPed);
+        QueueSavedRestore(nowMs, localPed);
         if (pendingGrants_.empty()) return;
 
         int notifiedNewCount = 0;
@@ -236,6 +263,37 @@ private:
         }
     }
 
+    // Saved-loadout restore: queue what is still missing, retire what is held or cannot fit.
+    void QueueSavedRestore(uint32_t nowMs, iv::Ped localPed) {
+        if (!savedPending_) return;
+        if (lastSavedCheckMs_ != 0 && static_cast<int32_t>(nowMs - lastSavedCheckMs_) <
+            static_cast<int32_t>(policy::WeaponLoadoutPolicy::kPartnerCheckMs)) return;
+        lastSavedCheckMs_ = nowMs ? nowMs : 1u;
+        bool anyLeft = false;
+        for (auto& s : savedRestore_.slots) {
+            if (s.weaponId == 0u) continue;
+            if (iv::HasCharGotWeapon(localPed, s.weaponId)) {
+                GCIV_LOG("WeaponSync: saved weapon=%u is held", s.weaponId);
+                s = {};
+                continue;
+            }
+            uint32_t sw = 0, sa = 0, sm = 0;
+            iv::GetCharWeaponInSlot(localPed, policy::WeaponSyncPolicy::SlotForWeapon(s.weaponId), &sw, &sa, &sm);
+            if (policy::IsValidGiveableWeapon(sw)) {
+                GCIV_LOG("WeaponSync: saved weapon=%u skipped, slot holds weapon=%u", s.weaponId, sw);
+                s = {};
+                continue;
+            }
+            if (savedTries_ < kSavedMaxTries) {
+                GCIV_LOG("WeaponSync: Partner restores saved weapon=%u ammo=%u", s.weaponId, s.ammo);
+                pendingGrants_[s.weaponId] = {s.weaponId, s.ammo, false};
+            }
+            anyLeft = true;
+        }
+        if (anyLeft) ++savedTries_;
+        savedPending_ = anyLeft;
+    }
+
     // Sends every held weapon as @SYS:WPL (target 0 = everyone else).
     static void AnnounceLoadout(NetClient& net, uint32_t targetPlayerId,
                                 const policy::WeaponSyncPolicy::SlotSnapshot cur[policy::WeaponSyncPolicy::kSlotCount]) {
@@ -289,6 +347,11 @@ private:
     uint32_t lastAnnounceMs_ = 0;
     uint32_t lastPartnerCheckMs_ = 0;
     uint32_t pendingReplayTarget_ = 0;
+    static constexpr uint32_t kSavedMaxTries = 15u;
+    policy::Loadout savedRestore_{};
+    bool     savedPending_ = false;
+    uint32_t savedTries_ = 0;
+    uint32_t lastSavedCheckMs_ = 0;
 };
 
 } // namespace gciv

@@ -10,6 +10,7 @@
 #include "scripted_camera_sync.hpp"
 #include "story_mission_guard.hpp"
 #include "char_studio.hpp"
+#include "loadout_persist.hpp"
 #include "world_sync.hpp"
 #include "world_sync_ext.hpp"
 #include "partner_ride.hpp"
@@ -170,6 +171,8 @@ public:
         IVHooks::Instance().SetTickPhase("world.Tick");
         world_.Tick(nowMs, dt, net_, studio_, cfg_);
         const bool cutsceneActive = world_.IsCutsceneActive();
+        loadout_.Tick(nowMs, isConn, net_.IsHost(), cutsceneActive, studio_.HasPendingModelLoad(),
+                      studio_.MsSinceDisturbance(nowMs), net_, world_.Weapons());
         IVHooks::Instance().SetTickPhase("mission.Camera");
         scriptedCamera_.Tick(nowMs, net_, cfg_.cutsceneSync,
                              cutsceneActive, world_.IsRegrouping(), pauseMenuOpen,
@@ -431,6 +434,12 @@ private:
                     studio_.ApplyHostWardrobeHex(cmd.text + 10);
                     break;
                 }
+                if (hdr.senderId == 0 && cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
+                    std::strncmp(cmd.text, "@SYS:LDS:", 9) == 0) {
+                    cmd.text[sizeof(cmd.text) - 1] = '\0';
+                    loadout_.OnServerSys(cmd.text + 5, isHost, world_.Weapons());
+                    break;
+                }
                 const bool fromCurrentHost = !isHost && hdr.senderId == net_.GetHostPlayerId() &&
                     policy::TimeDiffMs(hdr.seq, net_.GetHostSinceSequence()) > 0;
                 if (MissionVehicleSeats::Instance().Receive(cmd, fromCurrentHost, hdr.seq, nowMs)) break;
@@ -504,6 +513,7 @@ private:
     ClientConfig      cfg_;
     NetClient         net_;
     CharStudio        studio_;
+    LoadoutPersist    loadout_;
     WorldSync         world_;
     ScriptedCameraSync scriptedCamera_;
     PartnerRide       ride_;

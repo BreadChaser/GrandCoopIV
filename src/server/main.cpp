@@ -1,6 +1,7 @@
 #include "shared/protocol.hpp"
 #include "shared/player_damage_policy.hpp"
 #include "shared/cutscene_policy.hpp"
+#include "shared/loadout_codec.hpp"
 #include "shared/scripted_camera_policy.hpp"
 #include "shared/sync_policies.hpp"
 
@@ -399,7 +400,10 @@ gciv::CharProfilePayload makeDefaultProfile() {
     return p;
 }
 
-bool saveProfileToDisk(const std::string& username, const gciv::CharProfilePayload& p) {
+// Writes profiles/<user>.ini: [CharProfile] when the player has an outfit, [Weapons] when the
+// server holds a saved loadout. Each part is kept when only the other one changes.
+bool saveProfileToDisk(const std::string& username, const gciv::CharProfilePayload* profile,
+                       const gciv::policy::Loadout* loadout) {
     makeDir("profiles");
     std::string safe = sanitizeUsernameForFile(username);
     std::string path = "profiles/" + safe + ".ini";
@@ -409,6 +413,9 @@ bool saveProfileToDisk(const std::string& username, const gciv::CharProfilePaylo
         return false;
     }
 
+    if (loadout) out << gciv::policy::LoadoutIni::Serialize(*loadout);
+    if (!profile) return true;
+    const gciv::CharProfilePayload& p = *profile;
     out << "[CharProfile]\n";
     out << "enabled=" << static_cast<int>(p.enabled ? 1 : 0) << "\n";
     out << "gender=" << static_cast<int>(p.gender ? 1 : 0) << "\n";
@@ -465,9 +472,11 @@ bool loadProfileFromDisk(const std::string& username, gciv::CharProfilePayload& 
     }
 
     out = makeDefaultProfile();
+    bool sawProfile = false;
     std::string line;
     while (std::getline(in, line)) {
         std::string t = trim(line);
+        if (!t.empty() && t[0] == '[') sawProfile = sawProfile || toLower(t) == "[charprofile]";
         if (t.empty() || t[0] == ';' || t[0] == '#' || t[0] == '[') continue;
         size_t eq = t.find('=');
         if (eq == std::string::npos) continue;
@@ -489,7 +498,15 @@ bool loadProfileFromDisk(const std::string& username, gciv::CharProfilePayload& 
             parseIntList(val, out.propTex, 0, 255);
         }
     }
-    return true;
+    return sawProfile; // a file with only [Weapons] holds no outfit
+}
+
+bool loadLoadoutFromDisk(const std::string& username, gciv::policy::Loadout& out) {
+    std::ifstream in("profiles/" + sanitizeUsernameForFile(username) + ".ini");
+    if (!in.is_open()) return false;
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return gciv::policy::LoadoutIni::Parse(ss.str(), out);
 }
 
 struct PendingReliable {
@@ -519,6 +536,10 @@ struct ClientSession {
 
     bool hasActiveProfile = false;
     gciv::CharProfilePayload activeProfile = makeDefaultProfile();
+    gciv::policy::Loadout loadout;          // saved Partner weapons (see shared/loadout_codec.hpp)
+    gciv::policy::LoadoutAssembler loadoutAsm;
+    bool hasLoadout = false;
+    uint32_t loadoutSet = 0;
 
     struct TelemetrySnap {
         bool valid = false;
@@ -1235,6 +1256,7 @@ private:
             session.activeProfile = diskProfile;
             session.hasActiveProfile = true;
         }
+        session.hasLoadout = loadLoadoutFromDisk(session.username, session.loadout);
 
         clients_[newId] = std::move(session);
         endpointToId_[ep] = newId;
@@ -1629,6 +1651,7 @@ private:
                 break;
             }
             case gciv::CoopCmdKind::NotifyToast: {
+                if (handleLoadoutMsg(client, cmd.text)) break; // addressed to the server: never relayed
                 if (cmd.targetPlayerId != 0) {
                     auto targetIt = clients_.find(cmd.targetPlayerId);
                     if (targetIt != clients_.end()) {
@@ -1694,6 +1717,33 @@ private:
         }
     }
 
+    // "@SYS:LDO:" = the client reports its weapons; saved next to its outfit in profiles/<user>.ini.
+    bool handleLoadoutMsg(ClientSession& client, const char* text) {
+        gciv::policy::Loadout done;
+        bool complete = false;
+        if (!gciv::policy::ConsumeClientLoadoutMsg(text, client.loadoutAsm, done, complete)) return false;
+        if (complete) {
+            client.loadout = done;
+            client.hasLoadout = true;
+            saveProfileToDisk(client.username, client.hasActiveProfile ? &client.activeProfile : nullptr, &client.loadout);
+            std::printf("[GrandCoopIV] Saved %u weapons for %s\n", static_cast<unsigned>(done.Count()),
+                        client.username.c_str());
+        }
+        return true;
+    }
+
+    // "@SYS:LDS:" = tell the client what is saved for it (an empty set when nothing is).
+    void sendSavedLoadout(ClientSession& client) {
+        char body[gciv::policy::LoadoutCodec::kMaxMsgs][gciv::policy::LoadoutCodec::kBodyMax]{};
+        const size_t n = gciv::policy::LoadoutCodec::Encode("LDS", ++client.loadoutSet, client.loadout, body);
+        for (size_t i = 0; i < n; ++i) {
+            gciv::CoopCmdPayload cmd{};
+            cmd.kind = static_cast<uint8_t>(gciv::CoopCmdKind::NotifyToast);
+            std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:%.56s", body[i]);
+            sendReliable(client, gciv::MsgType::CoopCmd, 0, &cmd, sizeof(cmd));
+        }
+    }
+
     void handleCharProfileSave(ClientSession& client, const uint8_t* payload, size_t payloadLen) {
         if (payloadLen < sizeof(gciv::CharProfilePayload)) return;
 
@@ -1706,7 +1756,7 @@ private:
         client.activeProfile = prof;
         client.hasActiveProfile = true;
 
-        saveProfileToDisk(client.username, prof);
+        saveProfileToDisk(client.username, &prof, client.hasLoadout ? &client.loadout : nullptr);
 
         for (auto& kv : clients_) {
             if (kv.first == client.id) continue;
@@ -1715,6 +1765,7 @@ private:
     }
 
     void handleCharProfileReq(ClientSession& client) {
+        sendSavedLoadout(client);
         if (!client.hasActiveProfile) {
             gciv::CharProfilePayload loaded{};
             if (loadProfileFromDisk(client.username, loaded)) {

@@ -19,6 +19,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     portable sync rules (snapshot interpolation, dedupe, wanted/radio/crash/conversation/
     seat/aim/roster policies). Must stay compilable by plain Linux g++.
   - `weapon_loadout_policy.hpp` — `@SYS:WPL:` Host loadout re-announce format and the Partner ledger of missing weapons (`test_weapon_loadout.cpp`).
+  - `loadout_codec.hpp` — Partner weapon loadout model, `@SYS:LDO:`/`@SYS:LDS:` text codec, assembler, server-side `ConsumeClientLoadoutMsg`, and the `[Weapons]` ini section.
+  - `persist_policy.hpp` — debounce and "safe to report" rules for saving a Partner's loadout and worn outfit on the server (`test_loadout_persist.cpp`).
   - `mission_blip_policy.hpp` — contact sprites, waypoint deduplication and mission objective fallback.
   - `mission_fade_policy.hpp` — measures continuous gameplay fades outside native scenes.
   - `remote_anim_policy.hpp` — player pose, vehicle entry, climb, cover, and ragdoll rules.
@@ -98,8 +100,9 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `deep_telemetry.hpp` — compact F10 bug report & optional dev telemetry (`GCIV_DEV_TELEMETRY=1`).
   - `partner_ride.hpp` — Ride Along / Wingman, `G` passenger entry, teleport, summon, seat swap.
   - `mission_vehicle_seats.hpp` / `src/shared/mission_seat_policy.hpp` — story seat claims and partner seat changes.
-  - `char_studio.hpp` — partner character profile editor & sync.
-  - `playtest_hotkeys.hpp` / `src/shared/playtest_jump_policy.hpp` — rig-only Host hotkeys (`GCIV_PLAYTEST`): Ctrl+F6 autodrive to objective, Ctrl+F11 car, Ctrl+F12 jump to next mission blip.
+  - `char_studio.hpp` — partner character profile editor & sync, plus the worn-outfit watcher that saves clothes changed outside the studio.
+  - `loadout_persist.hpp` — Partner weapons saved per username on the server: reports the loadout (`@SYS:LDO:`), receives the saved one (`@SYS:LDS:`) and restores it through `WeaponSyncHelper::SetSavedLoadout`.
+  - `playtest_hotkeys.hpp` / `src/shared/playtest_jump_policy.hpp` — rig-only Host hotkeys (`GCIV_PLAYTEST`): Ctrl+F5 give an SMG, Ctrl+F6 autodrive to objective, Ctrl+F11 car, Ctrl+F12 jump to next mission blip.
   - `hud_menu.hpp` — F7 co-op menu, F6 studio menu, top status pill, toasts.
   - `net_client.hpp` — UDP client (connect, reliable sends, ping).
   - `config.hpp` — `GrandCoopIV.ini` load/save.

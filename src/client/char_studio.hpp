@@ -1,8 +1,10 @@
 #pragma once
 
 #include "iv_natives.hpp"
+#include "loadout_persist.hpp"
 #include "net_client.hpp"
 #include "weapon_sync_helper.hpp"
+#include "../shared/persist_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/ped_regroup_policy.hpp"
 #include "../shared/remote_roster_policy.hpp"
@@ -162,6 +164,9 @@ public:
         needsHostWardrobeBroadcast_ = false;
         hasHostWardrobe_ = false;
         lastHostWardrobePollMs_ = 0;
+        outfitDebounce_.Reset();
+        watchedPed_ = 0;
+        reapply_ = false;
     }
 
     void OnPeerJoined(bool isHost) {
@@ -418,6 +423,11 @@ public:
             }
         }
 
+        if (cutsceneActive || cutsceneLocked_ || pendingModelHash_ != 0) lastDisturbanceMs_ = nowMs ? nowMs : 1u;
+        if (isConnected && !isHost && net && localProfile_.enabled) {
+            WatchWornOutfit(nowMs, cutsceneActive, *net);
+        }
+
         if (roomSwap_.ped) CheckReplacementRoom(nowMs, isConnected && !isHost && !cutsceneActive && !cutsceneLocked_);
         if (cutsceneLocked_) return;
         if (isConnected) {
@@ -469,6 +479,10 @@ public:
     }
 
     bool HasPendingModelLoad() const { return pendingModelHash_ != 0; }
+    // Time since the last model swap, cutscene or pending swap (a huge value when none yet).
+    uint32_t MsSinceDisturbance(uint32_t nowMs) const {
+        return lastDisturbanceMs_ == 0 ? 0x7FFFFFFFu : nowMs - lastDisturbanceMs_;
+    }
     const CharProfilePayload& GetLocalProfile() const { return localProfile_; }
 
 private:
@@ -531,6 +545,7 @@ private:
                 }
             }
             iv::ChangePlayerModel(iv::GetPlayerId(), pendingModelHash_);
+            lastDisturbanceMs_ = nowMs ? nowMs : 1u;
             me = iv::GetLocalPlayerPed();
             if (iv::DoesCharExist(me)) {
                 if (room.key) roomSwap_ = {me, nowMs, room, 0};
@@ -598,6 +613,56 @@ private:
         iv::RequestModel(modelHash);
     }
 
+    // Partner: picks up outfit changes made outside the F6 studio (clothing stores, scripts) by
+    // comparing the worn components with the profile. A change that stays put is stored in the
+    // profile and sent like a studio save, so the server keeps it and the Host sees it.
+    // Props have no readable native, so they stay as the profile has them.
+    void WatchWornOutfit(uint32_t nowMs, bool cutsceneActive, NetClient& net) {
+        if (lastOutfitPollMs_ != 0 && static_cast<int32_t>(nowMs - lastOutfitPollMs_) < 500) return;
+        lastOutfitPollMs_ = nowMs ? nowMs : 1u;
+        iv::Ped me = iv::GetLocalPlayerPed();
+        const auto in = ReadPersistInputs(me, net.IsConnected(), net.IsHost(), cutsceneActive,
+                                          pendingModelHash_ != 0, MsSinceDisturbance(nowMs));
+        uint32_t curModel = 0;
+        if (in.pedExists) iv::GetCharModel(me, &curModel);
+        const int32_t ep = IVHooks::Instance().GetCurrentEpisodeMemory();
+        // A new ped (respawn, model swap) or a death resets the worn components to the model's
+        // defaults. That is the game, not the Partner: put the profile back instead of saving it.
+        if (in.pedExists && (me != watchedPed_ || in.dead)) {
+            watchedPed_ = me;
+            reapply_ = true;
+        }
+        const bool safe = policy::PersistSafety::SafeToReport(in) && !cutsceneLocked_ &&
+                          curModel == ModelHashForProfile(localProfile_, ep);
+        if (!safe) { outfitDebounce_.Update(nowMs, false, 0, 0); return; }
+        if (reapply_) {
+            reapply_ = false;
+            ApplyProfileToPed(me, localProfile_);
+            outfitDebounce_.Update(nowMs, false, 0, 0);
+            return;
+        }
+
+        constexpr size_t N = policy::OutfitPolicy::kComps;
+        uint8_t liveD[N], liveT[N], wantD[N], wantT[N];
+        for (uint32_t c = 0; c < N; ++c) {
+            liveD[c] = static_cast<uint8_t>(iv::GetCharDrawableVariation(me, c) & 0xFFu);
+            liveT[c] = static_cast<uint8_t>(iv::GetCharTextureVariation(me, c) & 0xFFu);
+            const uint32_t maxD = iv::GetNumberOfCharDrawableVariations(me, c);
+            if (maxD == 0) { wantD[c] = liveD[c]; wantT[c] = liveT[c]; continue; } // not applicable
+            wantD[c] = policy::OutfitPolicy::Wrap(localProfile_.compDraw[c], maxD);
+            wantT[c] = policy::OutfitPolicy::Wrap(localProfile_.compTex[c],
+                                                  iv::GetNumberOfCharTextureVariations(me, c, wantD[c]));
+        }
+        if (!outfitDebounce_.Update(nowMs, true, policy::OutfitPolicy::Hash(liveD, liveT),
+                                    policy::OutfitPolicy::Hash(wantD, wantT))) return;
+        std::memcpy(localProfile_.compDraw, liveD, N);
+        std::memcpy(localProfile_.compTex, liveT, N);
+        CharProfilePayload out = localProfile_;
+        out.playerId = 0;
+        net.SendReliable(MsgType::CharProfileSave, out);
+        GCIV_LOG("CharStudio: worn outfit changed outside the studio, saved to the server");
+    }
+
     void ApplyLiveToLocal() {
         int32_t ep = IVHooks::Instance().GetCurrentEpisodeMemory();
         uint32_t targetModel = ModelHashForProfile(localProfile_, ep);
@@ -632,6 +697,11 @@ private:
     uint32_t modelRetryAfterMs_          = 0;
     uint32_t lastHostAuditMs_            = 0;
     uint32_t lastPartnerAuditMs_         = 0;
+    uint32_t lastDisturbanceMs_          = 0;
+    uint32_t lastOutfitPollMs_           = 0;
+    iv::Ped  watchedPed_                 = 0;
+    bool     reapply_                    = false;
+    policy::ChangeDebouncer outfitDebounce_;
 
     std::unordered_map<uint32_t, CharProfilePayload> remoteProfiles_;
     std::unordered_map<uint32_t, uint32_t>           remoteProfileVersions_;
