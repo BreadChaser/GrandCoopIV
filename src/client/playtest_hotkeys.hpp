@@ -87,6 +87,7 @@ public:
         const auto& t = targets[0];
         iv::TaskCarDriveToCoord(me, v, t.x, t.y, t.z, 16.0f, 4u, 6.0f);
         autoDriving_ = true;
+        drive_ = {t.x, t.y, t.z, 0u};
         char msg[96];
         std::snprintf(msg, sizeof(msg), "Playtest: autodrive to sprite %u (%.0f, %.0f)", t.sprite, t.x, t.y);
         toast(msg);
@@ -95,10 +96,41 @@ public:
     void Tick(uint32_t nowMs, const ToastFn& toast) {
         TickCar(nowMs, toast);
         TickJumpGround(nowMs);
+        TickAutoDrive(nowMs, toast);
     }
 
 private:
     struct PendingJump { float x = 0, y = 0, z = 0; uint32_t startMs = 0; };
+    struct AutoDrive { float x = 0, y = 0, z = 0; uint32_t slowSinceMs = 0; };
+
+    // The AI task holds the wheel: hand it back on arrival, when the Host leaves the car,
+    // or when the car has been stuck (kerb, wall) for 6 s, so manual driving always works.
+    void TickAutoDrive(uint32_t nowMs, const ToastFn& toast) {
+        if (!autoDriving_) return;
+        iv::Ped me = iv::GetLocalPlayerPed();
+        const char* why = nullptr;
+        if (!iv::DoesCharExist(me) || !iv::IsCharInAnyCar(me)) {
+            why = "Playtest: autodrive ended (left the car).";
+        } else {
+            float x = 0, y = 0, z = 0, speed = 0;
+            iv::GetCharCoordinates(me, &x, &y, &z);
+            iv::Vehicle v = 0;
+            iv::StoreCarCharIsInNoSave(me, &v);
+            if (iv::DoesVehicleExist(v)) iv::GetCarSpeed(v, &speed);
+            if (Math::Dist3D(x, y, z, drive_.x, drive_.y, drive_.z) < 15.0f) {
+                why = "Playtest: autodrive arrived.";
+            } else if (speed < 0.5f) {
+                if (drive_.slowSinceMs == 0) drive_.slowSinceMs = nowMs ? nowMs : 1u;
+                else if (nowMs - drive_.slowSinceMs > 6000u) why = "Playtest: autodrive stuck - you have the wheel.";
+            } else {
+                drive_.slowSinceMs = 0;
+            }
+        }
+        if (!why) return;
+        if (iv::DoesCharExist(me)) iv::ClearCharTasks(me);
+        autoDriving_ = false;
+        toast(why);
+    }
 
     // playerBlips: the co-op players' own blips, which are never mission targets.
     static std::vector<policy::PlaytestJumpPolicy::Target> CollectTargets(const std::vector<iv::Blip>& playerBlips) {
@@ -196,6 +228,7 @@ private:
     uint32_t    carRequestedMs_ = 0;
     size_t      jumpPresses_    = 0;
     bool        autoDriving_    = false;
+    AutoDrive   drive_{};
     PendingJump jump_{};
 };
 

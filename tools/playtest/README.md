@@ -39,5 +39,6 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 | F11 | Partner: teleport to Host |
 | F12 | Unfreeze |
 | Ctrl+F11 | Host, rig build only: spawn a car and drive it |
-| Ctrl+F6 | Host in a car, rig build only: the game's AI drives to the current objective blip on real roads (press again to stop). Use this for drive legs instead of jumping |
+| Ctrl+F6 | Host in a car, rig build only: the game's AI drives to the current objective blip on real roads (press again to stop; it lets go by itself on arrival or after 6 s stuck). Use this for drive legs instead of jumping |
+| Phone | An incoming mission call (Answer/Ignore) must be answered on the Host or the mission waits forever: try `key MissionHost key Up`, then `key Return`, and screenshot |
 | Ctrl+F12 | Host, rig build only: jump beside the next contact marker, or onto an objective blip (repeat to cycle). Jumping skips the drive, so the mission may not count it; prefer driving the last stretch |
