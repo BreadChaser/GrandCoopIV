@@ -65,7 +65,7 @@ AutoConnect=true
 CleanWorld=false
 CutsceneSync=true
 PartnerHud=true
-AutoFollowHost=false
+AutoFollowHost=true
 DebugTelemetry=true
 INI
   done

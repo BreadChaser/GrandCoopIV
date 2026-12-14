@@ -7,6 +7,7 @@
 #include "world_env_helpers.hpp"
 #include "../shared/playtest_jump_policy.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -32,27 +33,13 @@ public:
     }
 
     // Ctrl+F12: jump to the next story contact or objective blip.
-    void JumpToNextMissionBlip(uint32_t nowMs, const ToastFn& toast) {
+    void JumpToNextMissionBlip(uint32_t nowMs, const ToastFn& toast, const std::vector<iv::Blip>& playerBlips) {
         using P = policy::PlaytestJumpPolicy;
-        std::vector<P::Target> targets;
-        const bool inMission = iv::GetMissionFlag();
-        for (uint32_t sprite : policy::MissionBlipPolicy::kSprites) {
-            if (!P::IsTarget(sprite, inMission)) continue;
-            int guard = 0;
-            for (iv::Blip b = iv::GetFirstBlipInfoId(sprite); iv::DoesBlipExist(b) && guard++ < 64;
-                 b = iv::GetNextBlipInfoId(sprite)) {
-                if (iv::GetBlipInfoIdDisplay(b) == 0) continue;
-                Vec3Native pos{};
-                iv::GetBlipCoords(b, &pos);
-                if (pos.x == 0.0f && pos.y == 0.0f) continue;
-                targets.push_back({sprite, pos.x, pos.y, pos.z});
-            }
-        }
+        std::vector<P::Target> targets = CollectTargets(playerBlips);
         if (targets.empty()) {
             toast("Playtest: no contact or objective blips.");
             return;
         }
-        P::Sort(targets);
         const size_t i = P::NextIndex(jumpPresses_++, targets.size());
         const P::Target& t = targets[i];
         // Land beside a contact marker (walking in starts the mission), but dead centre on an
@@ -67,12 +54,42 @@ public:
         toast(msg);
     }
 
-    // Ctrl+F10 (any role): remove every weapon, to test that the Partner gets them back.
+    // Ctrl+F10: drop the local player's weapons (tests weapon re-sync).
     void StripWeapons(const ToastFn& toast) {
         iv::Ped me = iv::GetLocalPlayerPed();
         if (!iv::DoesCharExist(me)) return;
         iv::RemoveAllCharWeapons(me);
         toast("Playtest: weapons removed.");
+    }
+
+    // Ctrl+F6: the game's own AI drives the Host's car to the first objective blip on real
+    // roads, so drive legs count for the mission script and vehicle sync gets a real drive.
+    // Press again to take the wheel back.
+    void ToggleAutoDrive(const ToastFn& toast, const std::vector<iv::Blip>& playerBlips) {
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me) || !iv::IsCharInAnyCar(me)) {
+            toast("Playtest: autodrive needs the Host in a car.");
+            return;
+        }
+        if (autoDriving_) {
+            iv::ClearCharTasks(me);
+            autoDriving_ = false;
+            toast("Playtest: autodrive off.");
+            return;
+        }
+        std::vector<policy::PlaytestJumpPolicy::Target> targets = CollectTargets(playerBlips);
+        if (targets.empty() || policy::MissionBlipPolicy::IsContact(targets[0].sprite)) {
+            toast("Playtest: no objective blip to drive to.");
+            return;
+        }
+        iv::Vehicle v = 0;
+        iv::StoreCarCharIsInNoSave(me, &v);
+        const auto& t = targets[0];
+        iv::TaskCarDriveToCoord(me, v, t.x, t.y, t.z, 16.0f, 4u, 6.0f);
+        autoDriving_ = true;
+        char msg[96];
+        std::snprintf(msg, sizeof(msg), "Playtest: autodrive to sprite %u (%.0f, %.0f)", t.sprite, t.x, t.y);
+        toast(msg);
     }
 
     void Tick(uint32_t nowMs, const ToastFn& toast) {
@@ -82,6 +99,28 @@ public:
 
 private:
     struct PendingJump { float x = 0, y = 0, z = 0; uint32_t startMs = 0; };
+
+    // playerBlips: the co-op players' own blips, which are never mission targets.
+    static std::vector<policy::PlaytestJumpPolicy::Target> CollectTargets(const std::vector<iv::Blip>& playerBlips) {
+        using P = policy::PlaytestJumpPolicy;
+        std::vector<P::Target> targets;
+        const bool inMission = iv::GetMissionFlag();
+        for (uint32_t sprite : policy::MissionBlipPolicy::kSprites) {
+            if (!P::IsTarget(sprite, inMission)) continue;
+            int guard = 0;
+            for (iv::Blip b = iv::GetFirstBlipInfoId(sprite); iv::DoesBlipExist(b) && guard++ < 64;
+                 b = iv::GetNextBlipInfoId(sprite)) {
+                if (iv::GetBlipInfoIdDisplay(b) == 0) continue;
+                if (std::find(playerBlips.begin(), playerBlips.end(), b) != playerBlips.end()) continue;
+                Vec3Native pos{};
+                iv::GetBlipCoords(b, &pos);
+                if (pos.x == 0.0f && pos.y == 0.0f) continue;
+                targets.push_back({sprite, pos.x, pos.y, pos.z});
+            }
+        }
+        P::Sort(targets);
+        return targets;
+    }
 
     static void WarpLocal(float x, float y, float z) {
         iv::Ped me = iv::GetLocalPlayerPed();
@@ -156,6 +195,7 @@ private:
     uint32_t    carModel_       = 0;
     uint32_t    carRequestedMs_ = 0;
     size_t      jumpPresses_    = 0;
+    bool        autoDriving_    = false;
     PendingJump jump_{};
 };
 

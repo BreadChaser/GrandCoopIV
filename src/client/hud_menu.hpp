@@ -119,12 +119,19 @@ public:
             const bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
             const auto playtestToast = [this](const std::string& m) { PushToast(m); };
             PlaytestHotkeys::Instance().Tick(nowMs, playtestToast);
-            if (ctrlDown && WasKeyJustPressed(VK_F10)) {
+            std::vector<iv::Blip> playerBlips;
+            for (const auto& kv : world.GetRemotePlayers()) {
+                if (kv.second.blip != 0) playerBlips.push_back(kv.second.blip);
+                if (kv.second.coordBlip != 0) playerBlips.push_back(kv.second.coordBlip);
+            }
+            if (ctrlDown && WasKeyJustPressed(VK_F6)) {
+                if (net.IsHost()) PlaytestHotkeys::Instance().ToggleAutoDrive(playtestToast, playerBlips);
+            } else if (ctrlDown && WasKeyJustPressed(VK_F10)) {
                 PlaytestHotkeys::Instance().StripWeapons(playtestToast);
             } else if (ctrlDown && WasKeyJustPressed(VK_F11)) {
                 if (net.IsHost()) PlaytestHotkeys::Instance().RequestCar(nowMs, playtestToast);
             } else if (ctrlDown && WasKeyJustPressed(VK_F12)) {
-                if (net.IsHost()) PlaytestHotkeys::Instance().JumpToNextMissionBlip(nowMs, playtestToast);
+                if (net.IsHost()) PlaytestHotkeys::Instance().JumpToNextMissionBlip(nowMs, playtestToast, playerBlips);
             } else
 #endif
             if (WasKeyJustPressed(VK_F9)) {

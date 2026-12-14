@@ -373,6 +373,11 @@ inline void TaskLeaveCar(Ped ped, Vehicle veh) {
 inline void TaskLeaveAnyCar(Ped ped) {
     Call<void>(0x1114089Du, ped);
 }
+// TASK_CAR_DRIVE_TO_COORD: style 0 avoid peds, 1 stop at lights, 2 fast, 3 ram, 4 ignore lights.
+inline void TaskCarDriveToCoord(Ped ped, Vehicle veh, float x, float y, float z, float speed,
+                                uint32_t style, float stopDist) {
+    Call<void>(0x69715285u, ped, veh, x, y, z, speed, 0u, 0u, style, stopDist, 0xFFFFFFFFu);
+}
 inline void TaskGoStraightToCoord(Ped ped, float x, float y, float z, uint32_t moveSpeed, uint32_t timeoutMs) {
     Call<void>(0x19591255u, ped, x, y, z, moveSpeed, timeoutMs);
 }
