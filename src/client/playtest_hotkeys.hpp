@@ -54,6 +54,13 @@ public:
         toast(msg);
     }
 
+    // Ctrl+F3: open the game's save menu (pick a slot with Return), so a passed mission
+    // becomes a new checkpoint.
+    void OpenSaveMenu(const ToastFn& toast) {
+        iv::ActivateSaveMenu();
+        toast("Playtest: save menu opened.");
+    }
+
     // Ctrl+F10: drop the local player's weapons (tests weapon re-sync).
     void StripWeapons(const ToastFn& toast) {
         iv::Ped me = iv::GetLocalPlayerPed();

@@ -158,6 +158,9 @@ inline void GetCharHeading(Ped ped, float* heading) {
     }
     Call<void>(0x057A3AC7u, ped, heading);
 }
+inline void ActivateSaveMenu() {
+    Call<void>(0x78AC735Fu);
+}
 inline void SetCharHeading(Ped ped, float heading) {
     Call<void>(0x46B5523Bu, ped, heading);
 }

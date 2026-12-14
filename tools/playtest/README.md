@@ -40,6 +40,7 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 | F12 | Unfreeze |
 | Ctrl+F5 | Either client, rig build only: give the local player an SMG (weapon 13, 240 ammo). On the Partner this tests that the server saves its own weapons (`@SYS:LDO:` in the plugin log, `[Weapons]` in `$GCIV_RIG/runtime/server/profiles/`) and gives them back after `stop` + `start` (no `prepare`) |
 | Ctrl+F11 | Host, rig build only: spawn a car and drive it |
+| Ctrl+F3 | Host, rig build only: open GTA's save menu. `rig.sh save NAME` does the whole save and keeps it as `checkpoints/rig/NAME.save` for `prepare`. Save in free roam right after a mission passes |
 | Ctrl+F6 | Host in a car, rig build only: the game's AI drives to the current objective blip on real roads (press again to stop; it lets go by itself on arrival or after 6 s stuck). Use this for drive legs instead of jumping |
 | Phone | An incoming mission call (Answer/Ignore) must be answered on the Host or the mission waits: `rig.sh answer MissionHost` clicks Answer (keys do not work). A "Try again?" text means the mission already failed |
 | Ctrl+F12 | Host, rig build only: jump beside the next contact marker, or onto an objective blip (repeat to cycle). Jumping skips the drive, so the mission may not count it; prefer driving the last stretch |

@@ -11,6 +11,7 @@
 #   rig.sh hold ROLE SECS KEY...  hold keys down for SECS (needed for hotkeys)
 #   rig.sh fire ROLE [N]      aim (auto-lock) and fire N shots
 #   rig.sh answer ROLE        click Answer on an incoming phone call
+#   rig.sh save NAME          save the Host's game and keep it as checkpoints/rig/NAME.save
 #   rig.sh shot ROLE LABEL    screenshot -> $GCIV_RIG/captures/ROLE-LABEL.png
 #   rig.sh status             running state and last log lines
 #   rig.sh stop               stop clients and server
@@ -145,6 +146,23 @@ cmd_answer() {
   cmd_key "$role" mousedown 1; sleep 0.2; cmd_key "$role" mouseup 1
 }
 
+# Save the Host's game to slot 1 through GTA's own save menu (Ctrl+F3 opens it) and copy
+# the written file to checkpoints/rig/NAME.save, ready for `prepare`.
+cmd_save() {
+  local name=${1:?usage: rig.sh save NAME}
+  local dir="$root/MissionHost/pfx/pfx/drive_c/users/steamuser/AppData/Roaming/Goldberg SocialClub Emu Saves/GTA IV/0F74F4C4"
+  local stamp; stamp=$(mktemp); sleep 1
+  cmd_hold MissionHost 0.6 ctrl+F3; sleep 3
+  cmd_key MissionHost key Return; sleep 2
+  cmd_key MissionHost key Return; sleep 8
+  local newest; newest=$(find "$dir" -name 'SGTA4*' -newer "$stamp" -printf '%T@ %p\n' | sort -n | tail -n1 | cut -d' ' -f2-)
+  rm -f "$stamp"
+  [[ -n "$newest" ]] || die "no new save was written (is a mission or cutscene running?)"
+  local out=/home/tony/.local/share/grand-coop-iv/playtests/checkpoints/rig
+  mkdir -p "$out"; cp "$newest" "$out/$name.save"
+  echo "saved -> $out/$name.save"
+}
+
 cmd_shot() {
   role_ok "${1:-}"; local role=$1 label=${2:?label}
   local rt; rt=$(cat "$root/$role/runtime-dir")
@@ -176,6 +194,6 @@ cmd_clean() {
 
 c=${1:-}; shift || true
 case "$c" in
-  build|prepare|start|key|hold|fire|answer|shot|status|stop|clean) "cmd_$c" "$@" ;;
-  *) sed -n '2,19p' "$0"; exit 1 ;;
+  build|prepare|start|key|hold|fire|answer|save|shot|status|stop|clean) "cmd_$c" "$@" ;;
+  *) sed -n '2,20p' "$0"; exit 1 ;;
 esac

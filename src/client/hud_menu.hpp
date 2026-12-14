@@ -133,7 +133,9 @@ public:
                 if (kv.second.blip != 0) playerBlips.push_back(kv.second.blip);
                 if (kv.second.coordBlip != 0) playerBlips.push_back(kv.second.coordBlip);
             }
-            if (ctrlDown && WasKeyJustPressed(VK_F5)) {
+            if (ctrlDown && WasKeyJustPressed(VK_F3)) {
+                if (net.IsHost()) PlaytestHotkeys::Instance().OpenSaveMenu(playtestToast);
+            } else if (ctrlDown && WasKeyJustPressed(VK_F5)) {
                 PlaytestHotkeys::Instance().GiveTestWeapon(playtestToast);
             } else if (ctrlDown && WasKeyJustPressed(VK_F6)) {
                 if (net.IsHost()) PlaytestHotkeys::Instance().ToggleAutoDrive(playtestToast, playerBlips);
