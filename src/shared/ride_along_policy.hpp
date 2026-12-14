@@ -6,7 +6,7 @@ namespace gciv::policy {
 
 // F8 ride-along rules, kept free of game headers so they can be tested on Linux.
 struct RideAlongPolicy {
-    static constexpr float    kSeatedMaxDistM  = 5.0f;   // a seated ped is inside the car shell
+    static constexpr float    kSeatedMaxDistM  = 8.0f;   // inside the car shell, incl. bus and truck rear seats
     static constexpr uint32_t kPendingWindowMs = 6000u;  // wait this long for the Host car replica
     static constexpr uint32_t kRetryEveryMs    = 250u;
 
