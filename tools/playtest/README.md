@@ -36,4 +36,5 @@ not tapped. Movement is WASD; Space sprint/handbrake, F enter car, right mouse a
 | F10 | Write a compact bug report to the plugin log |
 | F11 | Partner: teleport to Host |
 | F12 | Unfreeze |
-| Ctrl+F11 | Host, dev build only: spawn an Admiral and drive it |
+| Ctrl+F11 | Host, rig build only: spawn a car and drive it |
+| Ctrl+F12 | Host, rig build only: jump to the next mission contact or objective blip (repeat to cycle) |

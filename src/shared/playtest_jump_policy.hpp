@@ -1,0 +1,40 @@
+#pragma once
+
+#include "mission_blip_policy.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace gciv::policy {
+
+// Playtest-only: which blips Ctrl+F12 jumps between, and in what order.
+struct PlaytestJumpPolicy {
+    struct Target {
+        uint32_t sprite;
+        float x, y, z;
+    };
+
+    static constexpr bool IsTarget(uint32_t sprite) {
+        return MissionBlipPolicy::IsContact(sprite) || MissionBlipPolicy::IsMissionObjective(sprite, false);
+    }
+
+    // Objectives first, then contacts; ties by position so the order is stable between presses.
+    static void Sort(std::vector<Target>& targets) {
+        std::sort(targets.begin(), targets.end(), [](const Target& a, const Target& b) {
+            const bool ca = MissionBlipPolicy::IsContact(a.sprite);
+            const bool cb = MissionBlipPolicy::IsContact(b.sprite);
+            if (ca != cb) return !ca;
+            if (a.sprite != b.sprite) return a.sprite < b.sprite;
+            if (a.x != b.x) return a.x < b.x;
+            return a.y < b.y;
+        });
+    }
+
+    static size_t NextIndex(size_t pressCount, size_t targetCount) {
+        return targetCount == 0 ? 0 : pressCount % targetCount;
+    }
+};
+
+} // namespace gciv::policy

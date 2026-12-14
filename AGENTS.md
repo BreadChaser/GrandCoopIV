@@ -97,6 +97,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `partner_ride.hpp` — Ride Along / Wingman, `G` passenger entry, teleport, summon, seat swap.
   - `mission_vehicle_seats.hpp` / `src/shared/mission_seat_policy.hpp` — story seat claims and partner seat changes.
   - `char_studio.hpp` — partner character profile editor & sync.
+  - `playtest_hotkeys.hpp` / `src/shared/playtest_jump_policy.hpp` — rig-only Host hotkeys (`GCIV_PLAYTEST`): Ctrl+F11 car, Ctrl+F12 jump to next mission blip.
   - `hud_menu.hpp` — F7 co-op menu, F6 studio menu, top status pill, toasts.
   - `net_client.hpp` — UDP client (connect, reliable sends, ping).
   - `config.hpp` — `GrandCoopIV.ini` load/save.

@@ -1,0 +1,23 @@
+#include "../src/shared/playtest_jump_policy.hpp"
+#include <cassert>
+
+int main() {
+    using P = gciv::policy::PlaytestJumpPolicy;
+    assert(P::IsTarget(28));   // Faustin contact
+    assert(P::IsTarget(26));   // contact
+    assert(P::IsTarget(0));    // objective
+    assert(P::IsTarget(8));    // objective
+    assert(!P::IsTarget(91));  // car wash
+    assert(!P::IsTarget(56));  // not a contact, not an objective outside missions
+
+    std::vector<P::Target> t = {{28, 5, 0, 0}, {0, 9, 0, 0}, {26, 1, 0, 0}, {28, 2, 0, 0}};
+    P::Sort(t);
+    assert(t[0].sprite == 0);
+    assert(t[1].sprite == 26);
+    assert(t[2].sprite == 28 && t[2].x == 2);
+    assert(t[3].sprite == 28 && t[3].x == 5);
+
+    assert(P::NextIndex(0, 0) == 0);
+    assert(P::NextIndex(0, 3) == 0);
+    assert(P::NextIndex(4, 3) == 1);
+}

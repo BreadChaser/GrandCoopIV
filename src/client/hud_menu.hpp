@@ -5,6 +5,7 @@
 #include "iv_natives.hpp"
 #include "net_client.hpp"
 #include "partner_ride.hpp"
+#include "playtest_hotkeys.hpp"
 #include "ui_theme.hpp"
 #include "world_sync.hpp"
 
@@ -114,6 +115,16 @@ public:
         // 1. Global hotkeys (only when game window is focused and not typing in a text field)
         if (focused && editingField_ < 0 && activeMenu_ != ActiveMenu::BugReport) {
             bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+#ifdef GCIV_PLAYTEST
+            const bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+            const auto playtestToast = [this](const std::string& m) { PushToast(m); };
+            PlaytestHotkeys::Instance().Tick(nowMs, playtestToast);
+            if (ctrlDown && WasKeyJustPressed(VK_F11)) {
+                if (net.IsHost()) PlaytestHotkeys::Instance().RequestCar(nowMs, playtestToast);
+            } else if (ctrlDown && WasKeyJustPressed(VK_F12)) {
+                if (net.IsHost()) PlaytestHotkeys::Instance().JumpToNextMissionBlip(nowMs, playtestToast);
+            } else
+#endif
             if (WasKeyJustPressed(VK_F9)) {
 #ifdef GCIV_PAYLOAD_DLL
                 // Loader owns the F9 Connect / Auto-Updater UI; close any payload menu cleanly

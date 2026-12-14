@@ -1,0 +1,152 @@
+#pragma once
+// Playtest-only Host hotkeys for the private rig (tools/playtest). Compiled only with
+// -DGCIV_PLAYTEST; release builds never contain this code.
+#ifdef GCIV_PLAYTEST
+
+#include "iv_natives.hpp"
+#include "world_env_helpers.hpp"
+#include "../shared/playtest_jump_policy.hpp"
+
+#include <cstdio>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace gciv {
+
+class PlaytestHotkeys {
+public:
+    using ToastFn = std::function<void(const std::string&)>;
+
+    static PlaytestHotkeys& Instance() {
+        static PlaytestHotkeys inst;
+        return inst;
+    }
+
+    // Ctrl+F11: spawn a sedan beside the Host and seat the Host as driver.
+    void RequestCar(uint32_t nowMs, const ToastFn& toast) {
+        carModel_ = iv::Models::DefaultFallbackCar();
+        iv::RequestModel(carModel_);
+        carRequestedMs_ = nowMs ? nowMs : 1u;
+        toast("Playtest: spawning car...");
+    }
+
+    // Ctrl+F12: jump to the next story contact or objective blip.
+    void JumpToNextMissionBlip(uint32_t nowMs, const ToastFn& toast) {
+        using P = policy::PlaytestJumpPolicy;
+        std::vector<P::Target> targets;
+        for (uint32_t sprite : policy::MissionBlipPolicy::kSprites) {
+            if (!P::IsTarget(sprite)) continue;
+            int guard = 0;
+            for (iv::Blip b = iv::GetFirstBlipInfoId(sprite); iv::DoesBlipExist(b) && guard++ < 64;
+                 b = iv::GetNextBlipInfoId(sprite)) {
+                if (iv::GetBlipInfoIdDisplay(b) == 0) continue;
+                Vec3Native pos{};
+                iv::GetBlipCoords(b, &pos);
+                if (pos.x == 0.0f && pos.y == 0.0f) continue;
+                targets.push_back({sprite, pos.x, pos.y, pos.z});
+            }
+        }
+        if (targets.empty()) {
+            toast("Playtest: no contact or objective blips.");
+            return;
+        }
+        P::Sort(targets);
+        const size_t i = P::NextIndex(jumpPresses_++, targets.size());
+        const P::Target& t = targets[i];
+        jump_ = {t.x + 3.0f, t.y, t.z, nowMs ? nowMs : 1u};
+        WarpLocal(jump_.x, jump_.y, jump_.z + 1.0f);
+        char msg[96];
+        std::snprintf(msg, sizeof(msg), "Playtest: jump %u/%u to sprite %u (%.0f, %.0f)",
+                      static_cast<unsigned>(i + 1), static_cast<unsigned>(targets.size()),
+                      t.sprite, t.x, t.y);
+        toast(msg);
+    }
+
+    void Tick(uint32_t nowMs, const ToastFn& toast) {
+        TickCar(nowMs, toast);
+        TickJumpGround(nowMs);
+    }
+
+private:
+    struct PendingJump { float x = 0, y = 0, z = 0; uint32_t startMs = 0; };
+
+    static void WarpLocal(float x, float y, float z) {
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me)) return;
+        iv::RequestCollisionAtPosn(x, y, z);
+        if (iv::IsCharInAnyCar(me)) {
+            iv::Vehicle v = 0;
+            iv::StoreCarCharIsInNoSave(me, &v);
+            if (iv::DoesVehicleExist(v)) {
+                iv::SetCarCoordinates(v, x, y, z);
+                return;
+            }
+        }
+        iv::SetCharCoordinates(me, x, y, z);
+    }
+
+    // Collision streams in after the warp; settle on the real ground once it is there.
+    void TickJumpGround(uint32_t nowMs) {
+        if (jump_.startMs == 0) return;
+        if (nowMs - jump_.startMs > 4000u) { jump_.startMs = 0; return; }
+        iv::RequestCollisionAtPosn(jump_.x, jump_.y, jump_.z);
+        float gz = 0.0f;
+        if (nowMs - jump_.startMs > 500u && iv::GetGroundZFor3dCoord(jump_.x, jump_.y, jump_.z + 50.0f, &gz)) {
+            WarpLocal(jump_.x, jump_.y, gz + 1.0f);
+            jump_.startMs = 0;
+        }
+    }
+
+    void TickCar(uint32_t nowMs, const ToastFn& toast) {
+        if (carRequestedMs_ == 0) return;
+        if (nowMs - carRequestedMs_ > 5000u) {
+            iv::MarkModelAsNoLongerNeeded(carModel_);
+            carRequestedMs_ = 0;
+            toast("Playtest: car model did not load.");
+            return;
+        }
+        if (!iv::HasModelLoaded(carModel_)) return;
+        carRequestedMs_ = 0;
+
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me) || iv::IsCharInAnyCar(me)) {
+            iv::MarkModelAsNoLongerNeeded(carModel_);
+            return;
+        }
+        float hx = 0, hy = 0, hz = 0, hh = 0;
+        iv::GetCharCoordinates(me, &hx, &hy, &hz);
+        iv::GetCharHeading(me, &hh);
+        float sx = 0, sy = 0, sz = 0, sh = hh;
+        float rx = 0, ry = 0, rz = 0, rh = 0;
+        if (iv::GetClosestCarNodeWithHeading(hx, hy, hz, &rx, &ry, &rz, &rh) &&
+            Math::Dist3D(hx, hy, hz, rx, ry, rz) <= 40.0f) {
+            sx = rx; sy = ry; sz = rz + 0.35f; sh = rh;
+        } else {
+            iv::GetOffsetFromCharInWorldCoords(me, 0.0f, 5.0f, 0.4f, &sx, &sy, &sz);
+            float gz = sz;
+            if (iv::GetGroundZFor3dCoord(sx, sy, sz + 3.0f, &gz)) sz = gz + 0.35f;
+        }
+
+        iv::Vehicle v = 0;
+        iv::CreateCar(carModel_, sx, sy, sz, &v, true);
+        iv::MarkModelAsNoLongerNeeded(carModel_);
+        if (!iv::DoesVehicleExist(v)) {
+            toast("Playtest: car spawn failed.");
+            return;
+        }
+        iv::SetCarHeading(v, sh);
+        iv::SetCarOnGroundProperly(v);
+        iv::WarpCharIntoCar(me, v);
+        toast("Playtest: car ready, you are driving.");
+    }
+
+    uint32_t    carModel_       = 0;
+    uint32_t    carRequestedMs_ = 0;
+    size_t      jumpPresses_    = 0;
+    PendingJump jump_{};
+};
+
+} // namespace gciv
+
+#endif // GCIV_PLAYTEST
