@@ -15,6 +15,7 @@
 #include "mission_vehicle_seats.hpp"
 #include "net_client.hpp"
 #include "player_damage_sync.hpp"
+#include "remote_protagonist.hpp"
 #include "weapon_anim_sync.hpp"
 #include "world_env_helpers.hpp"
 #include "world_sync_ext.hpp"
@@ -26,6 +27,7 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace gciv {
@@ -113,6 +115,13 @@ public:
     const std::unordered_map<uint32_t, RemotePlayer>& Players() const { return players_; }
     PlayerDamageSync& Damage() { return playerDamage_; }
 
+    void CollectReservedPeds(std::unordered_set<iv::Ped>& keep) const {
+        for (const auto& kv : players_) {
+            if (kv.second.ped) keep.insert(kv.second.ped);
+        }
+        if (protagonist_.ReservedPed()) keep.insert(protagonist_.ReservedPed());
+    }
+
     void SetHostPlayerId(uint32_t hostId) {
         hostPlayerId_ = hostId;
         for (auto& kv : players_) {
@@ -162,7 +171,10 @@ public:
             iv::RemoveBlip(rp.coordBlip);
             rp.coordBlip = 0;
         }
-        if (rp.ped != 0) {
+        if (rp.ped && rp.spawnedModel == iv::Models::PLAYER_NIKO) {
+            protagonist_.Park(rp.ped);
+            rp.ped = 0;
+        } else if (rp.ped != 0) {
             if (iv::DoesCharExist(rp.ped)) {
                 if (rp.loadCollisionActive) {
                     iv::SetLoadCollisionForCharFlag(rp.ped, false);
@@ -197,7 +209,7 @@ public:
 
     // --- Remote Player Spawning, Smooth Interpolation & Nametags ---
     void Update(uint32_t nowMs, float dt, iv::Ped localPed, CharStudio& studio,
-                NetClient& net, bool isHost) {
+                NetClient& net, bool isHost, bool remoteProtagonist) {
         const bool cutsceneActive = hooks_.cutsceneActive ? hooks_.cutsceneActive() : false;
         const bool canPlay = !cutsceneActive && iv::IsScreenFadedIn();
         float lx = 0, ly = 0, lz = 0;
@@ -206,6 +218,16 @@ public:
         const uint32_t netHostId = net.GetHostPlayerId();
         if (netHostId != 0u && netHostId != hostPlayerId_) {
             SetHostPlayerId(netHostId);
+        }
+
+        const int episode = IVHooks::Instance().GetCurrentEpisodeMemory(-1);
+        // Release the outgoing Host before another peer can claim the slot.
+        for (auto& entry : players_) {
+            auto& rp = entry.second;
+            if (rp.spawnedModel == iv::Models::PLAYER_NIKO &&
+                (!policy::RemoteProtagonistPolicy::Eligible(remoteProtagonist, isHost, netHostId,
+                    rp.playerId, rp.state.modelHash, episode, rp.episode) ||
+                 !protagonist_.Active(rp.ped, localPed, episode))) DestroyVisuals(rp);
         }
 
         // Handle stale peers safely: despawn visuals after 25s silence, ONLY evict
@@ -249,11 +271,19 @@ public:
             uint32_t profVer = 0;
             const CharProfilePayload* prof = studio.GetRemoteProfile(rp.playerId, &profVer);
             uint32_t desiredModel = rp.state.modelHash;
-            bool useProfile = (prof != nullptr && !rp.isHost && prof->enabled != 0);
+            bool useProfile = (prof != nullptr && !rpIsHost && prof->enabled != 0);
             if (useProfile) {
                 desiredModel = CharStudio::ModelHashForProfile(*prof, rp.episode);
             }
-            if (desiredModel == iv::Models::PLAYER_NIKO || desiredModel == iv::Joaat("player")) {
+            const bool exactHost = policy::RemoteProtagonistPolicy::Eligible(
+                remoteProtagonist && !protagonist_.Blocked(), isHost, netHostId,
+                rp.playerId, desiredModel, episode, rp.episode) &&
+                (rp.spawnedModel == iv::Models::PLAYER_NIKO ||
+                 (canPlay && !studio.HasPendingModelLoad() && studio.MsSinceDisturbance(nowMs) >= 300u &&
+                  !iv::IsCharDead(localPed) && !iv::IsCharInAnyCar(localPed) && iv::GetPlayerId() == 0 &&
+                  iv::IsPlayerControlOn(0)));
+            if (desiredModel == iv::Models::PLAYER_NIKO && (!exactHost || !iv::IsModelInCdimage(desiredModel))) {
+                if (exactHost) protagonist_.Fail("player model unavailable");
                 uint32_t safeRep = 0;
                 if (rp.episode == 1 && iv::IsModelInCdimage(iv::Joaat("ig_johnnybiker"))) {
                     safeRep = iv::Joaat("ig_johnnybiker");
@@ -266,7 +296,8 @@ public:
                 }
                 desiredModel = safeRep;
             }
-            if (desiredModel == 0 || !iv::IsModelInCdimage(desiredModel) || !iv::IsThisModelAPed(desiredModel)) {
+            if (desiredModel != iv::Models::PLAYER_NIKO &&
+                (!desiredModel || !iv::IsModelInCdimage(desiredModel) || !iv::IsThisModelAPed(desiredModel))) {
                 desiredModel = iv::Models::MultiplayerMale();
             }
             const uint32_t realDesiredModel = desiredModel;
@@ -420,8 +451,13 @@ public:
                         telem::EmitEvent(net, lx, ly, lz, "REM_MODEL_TO id=%u m=%08X", rp.playerId, desiredModel);
                         iv::MarkModelAsNoLongerNeeded(desiredModel);
                         rp.streamingModel  = 0;
-                        rp.fallbackToMp    = true;
-                        rp.fallbackUntilMs = nowMs + 60000u;
+                        if (desiredModel == iv::Models::PLAYER_NIKO) {
+                            protagonist_.Fail("player model stream timeout");
+                            rp.fallbackToMp = false;
+                        } else {
+                            rp.fallbackToMp    = true;
+                            rp.fallbackUntilMs = nowMs + 60000u;
+                        }
                         rp.nextSpawnTryMs  = nowMs + 500;
                     }
                     continue;
@@ -431,20 +467,15 @@ public:
                 if (distToState < 60.0f) {
                     iv::RequestCollisionAtPosn(rp.state.posX, rp.state.posY, rp.state.posZ);
                 }
-                iv::CreateChar(4, rp.streamingModel, rp.state.posX, rp.state.posY, spawnFeetZ, &ped, true);
-                if (!iv::DoesCharExist(ped) && !isHost && hooks_.freePedPoolSlot && hooks_.freePedPoolSlot()) {
-                    iv::CreateChar(4, rp.streamingModel, rp.state.posX, rp.state.posY, spawnFeetZ, &ped, true);
-                }
-                if (!iv::DoesCharExist(ped)) {
-                    // Fallback: spawn in local loaded area then immediately move to target coords
-                    const float localFeetZ = policy::PedVerticalSyncPolicy::CenterZToFeetZ(lz);
-                    iv::CreateChar(4, rp.streamingModel, lx + 1.5f, ly + 1.5f, localFeetZ, &ped, true);
-                    if (iv::DoesCharExist(ped)) {
-                        iv::SetCharCoordinatesNoOffset(ped, rp.state.posX, rp.state.posY, rp.state.posZ);
-                    }
+                const bool player = desiredModel == iv::Models::PLAYER_NIKO;
+                if (player && exactHost) {
+                    ped = protagonist_.Spawn(localPed, episode, rp.state.posX, rp.state.posY, spawnFeetZ);
+                } else {
+                    ped = SpawnNpc(rp, isHost, spawnFeetZ, lx, ly, lz);
                 }
                 iv::MarkModelAsNoLongerNeeded(rp.streamingModel);
                 rp.streamingModel = 0;
+                if (player && !ped) continue; // next tick resolves the episode's safe proxy
                 if (!iv::DoesCharExist(ped)) {
                     Dc().spawnFailures++;
                     rp.nextSpawnTryMs = nowMs + 1500;
@@ -466,7 +497,9 @@ public:
                          ped, rp.playerId, rp.username.c_str(), desiredModel,
                          rp.state.posX, rp.state.posY, rp.state.posZ, distToState);
 
-                iv::SetCharDefaultComponentVariation(ped);
+                rp.ped = ped;
+                rp.spawnedModel = desiredModel;
+                if (!player) iv::SetCharDefaultComponentVariation(ped);
                 // When Mission Host is represented by M_Y_Multiplayer in base GTA IV (where ig_niko
                 // isn't in peds.ide), style him with a Niko-inspired look (stubble face, dark jacket,
                 // dark jeans, boots, fingerless gloves) instead of generic default components.
@@ -485,7 +518,7 @@ public:
                     nikoLook.propDraw[0] = -1; nikoLook.propDraw[1] = -1; nikoLook.propDraw[2] = -1;
                     CharStudio::ApplyProfileToPed(ped, nikoLook);
                 }
-                iv::SetCharAsMissionChar(ped);
+                if (!player) iv::SetCharAsMissionChar(ped);
                 iv::SetCharInvincible(ped, true);
                 iv::SetCharProofs(ped, true, true, true, true, true);
                 iv::SetBlockingOfNonTemporaryEvents(ped, true);
@@ -507,8 +540,7 @@ public:
                 iv::FreezeCharPosition(ped, false);
                 iv::SetCharCoordinatesNoOffset(ped, rp.state.posX, rp.state.posY, rp.state.posZ);
 
-                rp.ped               = ped;
-                rp.spawnedModel      = desiredModel;
+                if (player) iv::SetCharVisible(ped, true);
                 rp.appliedProfileVer = 0;
                 rp.lastWeapon        = 0;
                 rp.lastTaskMs        = 0;
@@ -551,6 +583,10 @@ public:
                 IVHooks::Instance().ClearPedWaitingForCollision(rp.ped);
                 iv::FreezeCharPosition(rp.ped, false);
                 rp.physicsWoken = true;
+            }
+
+            if (rp.spawnedModel == iv::Models::PLAYER_NIKO && policy::TimeDiffMs(nowMs, rp.spawnMs) >= 300) {
+                studio.ApplyRemoteWardrobe(rp.ped, rp.playerId, episode, rp.appliedProfileVer);
             }
 
             // Dirty-checked custom character variations
@@ -668,6 +704,26 @@ public:
 
 private:
     PlayerDamageSync playerDamage_;
+    RemoteProtagonist protagonist_;
+
+    iv::Ped SpawnNpc(const RemotePlayer& rp, bool isHost, float spawnFeetZ, float lx, float ly, float lz) {
+        if (!policy::RemoteProtagonistPolicy::CanCreateNpc(rp.streamingModel)) return 0;
+        iv::Ped ped = 0;
+        iv::CreateChar(4, rp.streamingModel, rp.state.posX, rp.state.posY, spawnFeetZ, &ped, true);
+        if (!iv::DoesCharExist(ped) && !isHost && hooks_.freePedPoolSlot && hooks_.freePedPoolSlot()) {
+            iv::CreateChar(4, rp.streamingModel, rp.state.posX, rp.state.posY, spawnFeetZ, &ped, true);
+        }
+        if (!iv::DoesCharExist(ped)) {
+            // Fallback: spawn in local loaded area then immediately move to target coords
+            const float localFeetZ = policy::PedVerticalSyncPolicy::CenterZToFeetZ(lz);
+            iv::CreateChar(4, rp.streamingModel, lx + 1.5f, ly + 1.5f, localFeetZ, &ped, true);
+            if (iv::DoesCharExist(ped)) {
+                iv::SetCharCoordinatesNoOffset(ped, rp.state.posX, rp.state.posY, rp.state.posZ);
+            }
+        }
+        return ped;
+    }
+
     static void UpdateOnFoot(RemotePlayer& rp, uint32_t nowMs, float dt,
                              uint32_t desiredRemWep, bool wantRemAim, bool wantRemShoot) {
         // Render-delayed interpolated pose from the snapshot ring

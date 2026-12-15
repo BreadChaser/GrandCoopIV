@@ -54,6 +54,7 @@ public:
         }
 
         cfg_.Load();
+        GCIV_LOG("RemoteProtagonist: %s", cfg_.remoteProtagonist ? "experimental slot enabled" : "disabled");
         if (hostApi_.serverIp[0] != '\0') {
             cfg_.serverIp = hostApi_.serverIp;
         }
@@ -331,7 +332,7 @@ private:
                 scriptedCamera_.OnRoleChanged(r.hostPlayerId, hdr.seq);
                 ScriptEnvSync::Instance().OnAuthority(net_, nowMs);
                 world_.OnRoleUpdate(r.hostPlayerId, localId, hdr.seq, nowMs);
-                studio_.OnRoleChanged(r.hostPlayerId == localId);
+                studio_.OnRoleChanged(r.hostPlayerId == localId, r.hostPlayerId);
                 if (r.hostPlayerId == localId) {
                     hud_.PushToast("You are now the Mission Host!");
                 } else {
@@ -431,7 +432,7 @@ private:
                 }
                 if (!isHost && cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
                     std::strncmp(cmd.text, "@SYS:HWRD:", 10) == 0) {
-                    studio_.ApplyHostWardrobeHex(cmd.text + 10);
+                    studio_.ReceiveHostWardrobe(cmd.text + 10, hdr.senderId, hdr.seq, net_);
                     break;
                 }
                 if (hdr.senderId == 0 && cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&

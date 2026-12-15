@@ -145,7 +145,6 @@ private:
 
 #define GCIV_LOG(...) ::gciv::Logger::Instance().Log(__VA_ARGS__)
 
-#ifndef GCIV_PAYLOAD_DLL
 // ---------------------------------------------------------------------------
 // Safe PE pattern scanner across GTAIV.exe sections
 // ---------------------------------------------------------------------------
@@ -221,7 +220,6 @@ inline uintptr_t FindFirst(HMODULE mod, const char* pattern, size_t index = 0) {
 }
 
 } // namespace PatternScan
-#endif // !GCIV_PAYLOAD_DLL
 
 // ---------------------------------------------------------------------------
 // GTA IV 1.2.0.59 Pool layout (verified against GTAIV.exe disassembly)
@@ -637,10 +635,10 @@ public:
         return (*bLoadscreenShown_) != 0;
     }
 
-    int32_t GetCurrentEpisodeMemory() const {
-        if (!pCurrentEpisode_) return 0;
+    int32_t GetCurrentEpisodeMemory(int32_t unknown = 0) const {
+        if (!pCurrentEpisode_) return unknown;
         int32_t ep = *pCurrentEpisode_;
-        return (ep >= 0 && ep <= 2) ? ep : 0;
+        return (ep >= 0 && ep <= 2) ? ep : unknown;
     }
 
     std::string GetCurrentCutsceneName() const {

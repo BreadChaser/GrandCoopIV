@@ -22,6 +22,7 @@ struct ClientConfig {
     bool        partnerHud     = true;
     bool        autoFollowHost = true;
     bool        debugTelemetry = false;
+    bool        remoteProtagonist = false;
 
     std::string GetIniPath() const {
         return Logger::Instance().GetAsiDir() + "GrandCoopIV.ini";
@@ -97,6 +98,8 @@ struct ClientConfig {
                 partnerHud = ParseBool(val, partnerHud);
             } else if (key == "AutoFollowHost") {
                 autoFollowHost = ParseBool(val, autoFollowHost);
+            } else if (key == "RemoteProtagonist") {
+                remoteProtagonist = ParseBool(val, remoteProtagonist);
             } else if (key == "DebugTelemetry") {
                 debugTelemetry = ParseBool(val, debugTelemetry);
             }
@@ -124,6 +127,7 @@ struct ClientConfig {
                      "CutsceneSync=%s\n"
                      "PartnerHud=%s\n"
                      "AutoFollowHost=%s\n"
+                     "RemoteProtagonist=%s\n"
                      "DebugTelemetry=%s\n",
                      serverIp.c_str(),
                      static_cast<unsigned>(serverPort),
@@ -133,6 +137,7 @@ struct ClientConfig {
                      cutsceneSync ? "true" : "false",
                      partnerHud ? "true" : "false",
                      autoFollowHost ? "true" : "false",
+                     remoteProtagonist ? "true" : "false",
                      debugTelemetry ? "true" : "false");
         std::fclose(fp);
     }

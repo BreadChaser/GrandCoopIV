@@ -57,7 +57,7 @@ if [[ -f src/client/payload_main.cpp ]]; then
     i686-w64-mingw32-g++ -shared -O2 -s -ffunction-sections -fdata-sections -Wl,--gc-sections -std=c++17 -Wall -Wextra -DGCIV_PAYLOAD_DLL "${DEV_FLAGS[@]}" -static -static-libgcc -static-libstdc++ -Isrc \
         src/client/payload_main.cpp \
         -o dist/client/GrandCoopIV.Client.dll \
-        -lws2_32 -luser32
+        -lws2_32 -luser32 -lversion
 
     cp dist/client/GrandCoopIV.Client.dll dist/server/linux/client/GrandCoopIV.Client.dll
     cp dist/client/GrandCoopIV.Client.dll dist/server/windows/client/GrandCoopIV.Client.dll

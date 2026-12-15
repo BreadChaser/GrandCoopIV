@@ -1,0 +1,75 @@
+#include "../src/shared/remote_protagonist_policy.hpp"
+
+#include <cstdio>
+
+int main() {
+    using namespace gciv::policy;
+    using P = RemoteProtagonistPolicy;
+    int failures = 0;
+    auto check = [&](bool ok, const char* name) {
+        if (!ok) { std::printf("FAIL %s\n", name); ++failures; }
+    };
+
+    for (int ep = 0; ep < 3; ++ep)
+        check(P::Eligible(true, false, 7, 7, P::kPlayer, ep, ep), "same episode");
+    check(!P::Eligible(false, false, 7, 7, P::kPlayer, 0, 0), "kill switch");
+    check(!P::Eligible(true, true, 7, 7, P::kPlayer, 0, 0), "local Host");
+    check(!P::Eligible(true, false, 0, 0, P::kPlayer, 0, 0), "unknown host");
+    check(!P::Eligible(true, false, 8, 7, P::kPlayer, 0, 0), "former Host");
+    check(!P::Eligible(true, false, 7, 7, 123, 0, 0), "non-player model");
+    check(!P::Eligible(true, false, 7, 7, P::kPlayer, 1, 0), "wrong episode");
+    check(!P::Eligible(true, false, 7, 7, P::kPlayer, 3, 3), "bad episode");
+    check(!P::CanCreateNpc(0x6F0783F5u) && !P::CanCreateNpc(0) && P::CanCreateNpc(123), "NPC guard");
+    using Action = P::SlotAction;
+    P::Slots slots{};
+    check(P::SelectSlot(slots, false, false, 0, -1, 0) == Action::Reject, "missing local player");
+    slots[0] = 100;
+    check(P::SelectSlot(slots, false, false, 0, -1, 0) == Action::Create, "empty second slot");
+    check(P::SelectSlot(slots, true, true, 200, 0, 0) == Action::Reject, "lost parked player");
+    slots[1] = 200;
+    check(P::SelectSlot(slots, false, false, 0, -1, 0) == Action::Reject, "foreign player");
+    check(P::SelectSlot(slots, true, false, 200, 0, 0) == Action::Reject, "still active");
+    check(P::SelectSlot(slots, true, true, 201, 0, 0) == Action::Reject, "replaced player");
+    check(P::SelectSlot(slots, true, true, 200, 0, 2) == Action::Reject, "episode changed");
+    check(P::SelectSlot(slots, true, true, 200, 0, 0) == Action::Reuse, "reuse parked player");
+    slots[31] = 300;
+    check(P::SelectSlot(slots, true, true, 200, 0, 0) == Action::Reject, "other players present");
+    check(P::Independent(0, 1, 10, 10, 11, 100, 200), "independent slot");
+    check(!P::Independent(1, 1, 10, 10, 11, 100, 200), "local slot moved");
+    check(!P::Independent(0, 0, 10, 10, 11, 100, 200), "unexpected slot");
+    check(!P::Independent(0, 1, 10, 12, 11, 100, 200), "local ped replaced");
+    check(!P::Independent(0, 1, 10, 10, 10, 100, 200), "local ped alias");
+    check(!P::Independent(0, 1, 10, 10, 11, 100, 100), "shared info");
+    check(!P::Independent(0, 1, 10, 10, 11, 100, 0), "missing info");
+    check(P::ValidVariation(2, 1, 3, 2) && P::ValidVariation(0, 0, 1, 0), "valid components");
+    check(!P::ValidVariation(0, 0, 0, 1) && !P::ValidVariation(3, 0, 3, 1) &&
+          !P::ValidVariation(0, 1, 1, 1), "out-of-range components");
+
+    HostWardrobe w;
+    uint8_t draw[11]{}, tex[11]{};
+    draw[0] = 7;
+    draw[10] = 19;
+    tex[10] = 3;
+    char hex[WardrobeCodec::kHexLen + 3]{};
+    WardrobeCodec::EncodeHex(draw, tex, hex);
+    static_assert(10 + sizeof(hex) <= sizeof(gciv::CoopCmdPayload::text));
+    check(!w.Receive(hex, 0, 0, 1, 4, 0) && !w.Receive(hex, 5, 7, 1, 4, 0), "authority");
+    check(!w.Receive(hex, 7, 7, 4, 4, 0), "pre-switch message");
+    check(w.Receive(hex, 7, 7, 1, 4, 0), "original HWRD format");
+    check(w.Pending(7, 0, 0) && !w.Pending(7, 0, w.version) &&
+          !w.Pending(8, 0, 0) && !w.Pending(7, 1, 0), "spawn, dedupe, owner and episode");
+    check(!w.Receive(hex, 7, 7, 1, 3, 0) && !w.Receive("00", 7, 7, 1, 5, 0), "late, short");
+    hex[44] = ':';
+    hex[45] = '1';
+    check(!w.Receive(hex, 7, 7, 1, 5, 0), "wrong episode tag");
+    check(w.Receive(hex, 7, 7, 1, 5, 1) && w.Pending(7, 1, 1) && w.draw[0] == 7 &&
+          w.draw[10] == 19 && w.tex[10] == 3, "new outfit, all eleven components");
+    const auto version = w.version;
+    check(w.Receive(hex, 7, 7, 1, 7, 1) && !w.Pending(7, 1, version), "heartbeat is not a change");
+    hex[0] = '1';
+    check(!w.Receive(hex, 7, 7, 1, 6, 1) && w.Receive(hex, 7, 7, 1, 8, 1) &&
+          w.Pending(7, 1, version), "newer clothes win");
+    check(w.Receive(hex, 9, 9, UINT32_MAX - 2, 1, 1) && w.Pending(9, 1, 0), "new Host, wrap");
+    if (!failures) std::puts("test_remote_protagonist: ALL PASS");
+    return failures != 0;
+}

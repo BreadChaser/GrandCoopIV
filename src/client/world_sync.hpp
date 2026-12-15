@@ -87,9 +87,7 @@ public:
             CollectPlayerAnchors(out);
         };
         phooks.collectRemotePeds = [this](std::unordered_set<iv::Ped>& keep) {
-            for (const auto& kv : remoteSync_.Players()) {
-                if (kv.second.ped != 0) keep.insert(kv.second.ped);
-            }
+            remoteSync_.CollectReservedPeds(keep);
         };
         phooks.netIdForHostVehHandle = [this](iv::Vehicle veh) {
             return vehicleSync_.NetIdForHostHandle(veh);
@@ -699,7 +697,7 @@ public:
         if (!pauseWorldSync) {
             IVHooks::Instance().SetTickPhase("world.Rem");
             if (!isHost) YieldLocalMissionSeat(localPed, nowMs);
-            remoteSync_.Update(nowMs, dt, localPed, studio, net, isHost);
+            remoteSync_.Update(nowMs, dt, localPed, studio, net, isHost, cfg.remoteProtagonist);
 
             // 5. Explosion relay + shared vehicle radio sync (Host and Partner)
             IVHooks::Instance().SetTickPhase("world.Ext");
@@ -1340,9 +1338,7 @@ private:
                 lastCleanWorldMs_ = nowMs;
                 AmbientWorldPruner::Hooks pruneHooks;
                 pruneHooks.collectKeepPeds = [this](std::unordered_set<iv::Ped>& keep) {
-                    for (const auto& kv : remoteSync_.Players()) {
-                        if (kv.second.ped != 0) keep.insert(kv.second.ped);
-                    }
+                    remoteSync_.CollectReservedPeds(keep);
                     for (const auto& kv : pedSync_.PartnerPeds()) {
                         if (kv.second.handle != 0) keep.insert(kv.second.handle);
                     }

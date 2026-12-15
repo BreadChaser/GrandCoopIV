@@ -8,6 +8,7 @@
 #include "../shared/protocol.hpp"
 #include "../shared/ped_regroup_policy.hpp"
 #include "../shared/remote_roster_policy.hpp"
+#include "../shared/remote_protagonist_policy.hpp"
 #include "../shared/sync_policies.hpp"
 
 #include <algorithm>
@@ -162,7 +163,7 @@ public:
         cutsceneLocked_ = false;
         needsProfileBroadcast_ = false;
         needsHostWardrobeBroadcast_ = false;
-        hasHostWardrobe_ = false;
+        hostWardrobe_ = {};
         lastHostWardrobePollMs_ = 0;
         outfitDebounce_.Reset();
         watchedPed_ = 0;
@@ -177,35 +178,31 @@ public:
         }
     }
 
-    void ApplyHostWardrobeHex(const char* hex) {
-        uint8_t draw[policy::WardrobeCodec::kCompCount]{};
-        uint8_t tex[policy::WardrobeCodec::kCompCount]{};
-        if (!policy::WardrobeCodec::DecodeHex(hex, draw, tex)) return;
-        std::memcpy(hostWardrobe_.compDraw, draw, sizeof(draw));
-        std::memcpy(hostWardrobe_.compTex,  tex,  sizeof(tex));
-        hostWardrobe_.enabled = 1;
-        for (int p = 0; p < 3; ++p) hostWardrobe_.propDraw[p] = -1;
-        hasHostWardrobe_ = true;
+    void ReceiveHostWardrobe(const char* hex, uint32_t sender, uint32_t seq, const NetClient& net) {
+        hostWardrobe_.Receive(hex, sender, net.GetHostPlayerId(), net.GetHostSinceSequence(),
+                              seq, IVHooks::Instance().GetCurrentEpisodeMemory());
     }
 
     void ApplyHostWardrobeToLocalPed() const {
-        if (!hasHostWardrobe_) return;
-        iv::Ped me = iv::GetLocalPlayerPed();
-        if (!iv::DoesCharExist(me)) return;
-        for (uint32_t comp = 0; comp < 11; ++comp) {
-            uint32_t maxDraw = iv::GetNumberOfCharDrawableVariations(me, comp);
-            if (maxDraw == 0) continue;
-            uint32_t d = static_cast<uint32_t>(hostWardrobe_.compDraw[comp]) % maxDraw;
-            uint32_t maxTex = iv::GetNumberOfCharTextureVariations(me, comp, d);
-            uint32_t t = (maxTex > 0) ? (static_cast<uint32_t>(hostWardrobe_.compTex[comp]) % maxTex) : 0;
-            iv::SetCharComponentVariation(me, comp, d, t);
+        const int ep = IVHooks::Instance().GetCurrentEpisodeMemory();
+        if (hostWardrobe_.Pending(hostWardrobe_.owner, ep, 0)) ApplyWardrobe(iv::GetLocalPlayerPed());
+    }
+
+    void ApplyRemoteWardrobe(iv::Ped ped, uint32_t host, int episode, uint32_t& applied) const {
+        if (hostWardrobe_.Pending(host, episode, applied) && ped != iv::GetLocalPlayerPed() &&
+            ApplyWardrobe(ped)) {
+            applied = hostWardrobe_.version;
+            GCIV_LOG("RemoteProtagonist: wardrobe applied ped=%d version=%u", ped, applied);
         }
     }
 
     // Automatically enforces Story Protagonist on Partner -> Host and restores custom MP on Host -> Partner
-    void OnRoleChanged(bool nowHost) {
+    void OnRoleChanged(bool nowHost, uint32_t hostId) {
+        if (hostWardrobe_.owner && hostWardrobe_.owner != hostId) hostWardrobe_ = {};
         if (nowHost == lastKnownIsHost_) return;
         lastKnownIsHost_ = nowHost;
+        hostWardrobe_ = {};
+        needsHostWardrobeBroadcast_ = nowHost;
         int32_t ep = IVHooks::Instance().GetCurrentEpisodeMemory();
 
         if (nowHost) {
@@ -392,36 +389,7 @@ public:
             net->SendReliable(MsgType::CharProfileSave, out);
         }
 
-        // Host: poll Story Protagonist's actual wardrobe (11 components) and sync to Partners
-        // so Partner sees Niko wearing Host's exact outfit during synced story cutscenes.
-        if (isConnected && isHost && net &&
-            (needsHostWardrobeBroadcast_ || lastHostWardrobePollMs_ == 0 || (nowMs - lastHostWardrobePollMs_) >= 1500u)) {
-            lastHostWardrobePollMs_ = nowMs;
-            iv::Ped me = iv::GetLocalPlayerPed();
-            if (iv::DoesCharExist(me) && !iv::IsCharDead(me)) {
-                uint8_t draw[policy::WardrobeCodec::kCompCount]{};
-                uint8_t tex[policy::WardrobeCodec::kCompCount]{};
-                for (uint32_t c = 0; c < policy::WardrobeCodec::kCompCount; ++c) {
-                    draw[c] = static_cast<uint8_t>(iv::GetCharDrawableVariation(me, c) & 0xFFu);
-                    tex[c]  = static_cast<uint8_t>(iv::GetCharTextureVariation(me, c) & 0xFFu);
-                }
-                bool changed = !hasHostWardrobe_ ||
-                               std::memcmp(hostWardrobe_.compDraw, draw, sizeof(draw)) != 0 ||
-                               std::memcmp(hostWardrobe_.compTex,  tex,  sizeof(tex))  != 0;
-                if (changed || needsHostWardrobeBroadcast_) {
-                    std::memcpy(hostWardrobe_.compDraw, draw, sizeof(draw));
-                    std::memcpy(hostWardrobe_.compTex,  tex,  sizeof(tex));
-                    hasHostWardrobe_ = true;
-                    needsHostWardrobeBroadcast_ = false;
-                    char hex[policy::WardrobeCodec::kHexLen + 1]{};
-                    policy::WardrobeCodec::EncodeHex(draw, tex, hex);
-                    CoopCmdPayload cmd{};
-                    cmd.kind = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
-                    std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:HWRD:%s", hex);
-                    net->SendReliable(MsgType::CoopCmd, cmd);
-                }
-            }
-        }
+        if (isConnected && isHost && net) PollHostWardrobe(nowMs, *net);
 
         if (cutsceneActive || cutsceneLocked_ || pendingModelHash_ != 0) lastDisturbanceMs_ = nowMs ? nowMs : 1u;
         if (isConnected && !isHost && net && localProfile_.enabled) {
@@ -431,7 +399,7 @@ public:
         if (roomSwap_.ped) CheckReplacementRoom(nowMs, isConnected && !isHost && !cutsceneActive && !cutsceneLocked_);
         if (cutsceneLocked_) return;
         if (isConnected) {
-            OnRoleChanged(isHost);
+            OnRoleChanged(isHost, net ? net->GetHostPlayerId() : 0);
         }
 
         // Extra safety: if Host somehow switched off Story Protagonist, restore it
@@ -678,18 +646,67 @@ private:
         QueueLocalModelChange(targetModel, true);
     }
 
+    bool ApplyWardrobe(iv::Ped ped) const {
+        if (!iv::DoesCharExist(ped)) return false;
+        uint32_t model = 0;
+        iv::GetCharModel(ped, &model);
+        if (model != iv::Models::PLAYER_NIKO) return false;
+        bool any = false;
+        for (uint32_t i = 0; i < policy::WardrobeCodec::kCompCount; ++i) {
+            const uint32_t d = hostWardrobe_.draw[i], t = hostWardrobe_.tex[i];
+            const auto draws = iv::GetNumberOfCharDrawableVariations(ped, i);
+            if (d >= draws) continue;
+            const auto textures = iv::GetNumberOfCharTextureVariations(ped, i, d);
+            if (!policy::RemoteProtagonistPolicy::ValidVariation(d, t, draws, textures)) continue;
+            if (iv::GetCharDrawableVariation(ped, i) != d || iv::GetCharTextureVariation(ped, i) != t)
+                iv::SetCharComponentVariation(ped, i, d, t);
+            any = true;
+        }
+        return any;
+    }
+
+    void PollHostWardrobe(uint32_t nowMs, NetClient& net) {
+        if (!needsHostWardrobeBroadcast_ && lastHostWardrobePollMs_ &&
+            nowMs - lastHostWardrobePollMs_ < 1500u) return;
+        lastHostWardrobePollMs_ = nowMs;
+        const bool force = needsHostWardrobeBroadcast_;
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        if (iv::IsCharDead(me)) return;
+        uint32_t model = 0;
+        iv::GetCharModel(me, &model);
+        if (model != iv::Models::PLAYER_NIKO) return;
+        policy::HostWardrobe next;
+        next.episode = IVHooks::Instance().GetCurrentEpisodeMemory();
+        for (uint32_t c = 0; c < policy::WardrobeCodec::kCompCount; ++c) {
+            next.draw[c] = static_cast<uint8_t>(iv::GetCharDrawableVariation(me, c));
+            next.tex[c] = static_cast<uint8_t>(iv::GetCharTextureVariation(me, c));
+        }
+        needsHostWardrobeBroadcast_ = false;
+        if (!force && next.episode == hostWardrobe_.episode && nowMs - lastWardrobeSendMs_ < 15000u &&
+            !std::memcmp(next.draw, hostWardrobe_.draw, sizeof(next.draw)) &&
+            !std::memcmp(next.tex, hostWardrobe_.tex, sizeof(next.tex))) return;
+        hostWardrobe_ = next;
+        lastWardrobeSendMs_ = nowMs;
+        char hex[policy::WardrobeCodec::kHexLen + 1]{};
+        policy::WardrobeCodec::EncodeHex(next.draw, next.tex, hex);
+        CoopCmdPayload cmd{};
+        cmd.kind = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
+        std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:HWRD:%s:%c", hex, '0' + next.episode);
+        net.SendReliable(MsgType::CoopCmd, cmd);
+    }
+
     void Notify(const std::string& msg) {
         if (toastFn_) toastFn_(msg);
     }
 
     ToastFn toastFn_;
     CharProfilePayload localProfile_{};
-    CharProfilePayload hostWardrobe_{};
+    policy::HostWardrobe hostWardrobe_{};
     bool     lastKnownIsHost_            = false;
     bool     cutsceneLocked_             = false;
     bool     needsProfileBroadcast_      = false;
     bool     needsHostWardrobeBroadcast_ = false;
-    bool     hasHostWardrobe_            = false;
+    uint32_t lastWardrobeSendMs_         = 0;
     uint32_t lastHostWardrobePollMs_     = 0;
     uint32_t pendingModelHash_           = 0;
     bool     pendingApplyVariations_     = false;
