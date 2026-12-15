@@ -857,6 +857,7 @@ public:
     }
 
     const std::unordered_map<uint32_t, RemotePlayer>& GetRemotePlayers() const { return remoteSync_.Players(); }
+    bool IsSyncedPedReplica(iv::Ped ped) const { return pedSync_.IsReplica(ped); }
     WeaponSyncHelper& Weapons() { return weaponSync_; }
     const WorldStatePayload& GetLastWorldState() const { return lastWorldState_; }
     bool HasWorldState() const { return hasWorldState_; }

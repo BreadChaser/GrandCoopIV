@@ -83,10 +83,16 @@ public:
 
     // Ctrl+F4: either role. Face the nearest living ped (not a co-op player) and fire one real
     // bullet at its head, so the game's own damage path runs and the Partner-kill sync gets tested.
-    void AimShot(const ToastFn& toast, const std::vector<iv::Ped>& remotePeds) {
+    // isReplica: Partner only, true for a synced copy of a Host ped; those are preferred over
+    // local ambient peds (ambient peds are not shared, so a kill on one proves nothing).
+    void AimShot(uint32_t nowMs, const ToastFn& toast, const std::vector<iv::Ped>& remotePeds,
+                 const std::function<bool(iv::Ped)>& isReplica) {
         using P = policy::PlaytestAimPolicy;
         iv::Ped me = iv::GetLocalPlayerPed();
-        if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) return;
+        if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) {
+            GCIV_LOG("Playtest: aimshot no target");
+            return;
+        }
         float mx = 0, my = 0, mz = 0, mh = 0;
         iv::GetCharCoordinates(me, &mx, &my, &mz);
         iv::GetCharHeading(me, &mh);
@@ -98,10 +104,11 @@ public:
             if (std::find(remotePeds.begin(), remotePeds.end(), p) != remotePeds.end()) continue;
             float x = 0, y = 0, z = 0;
             iv::GetCharCoordinates(p, &x, &y, &z);
-            cands.push_back({p, x, y, z});
+            cands.push_back({p, x, y, z, isReplica && isReplica(p)});
         }
         const int idx = P::Choose(mx, my, mz, mh, cands);
         if (idx < 0) {
+            GCIV_LOG("Playtest: aimshot no target");
             toast("Playtest: aimshot found no ped within 40 m.");
             return;
         }
@@ -116,7 +123,9 @@ public:
         const float flat = std::sqrt(dx * dx + dy * dy);
         const float ux = flat > 0.01f ? dx / flat : 0.0f, uy = flat > 0.01f ? dy / flat : 1.0f;
         iv::FireSingleBullet(mx + ux * 0.6f, my + uy * 0.6f, mz + 0.3f, t.x, t.y, t.z + 0.6f, 200u);
-        GCIV_LOG("Playtest: aimshot ped %d dist %.1f hp %u", static_cast<int>(t.handle), dist, hp);
+        GCIV_LOG("Playtest: aimshot ped %d dist %.1f hp %u%s", static_cast<int>(t.handle), dist, hp,
+                 t.replica ? " replica" : "");
+        shots_.push_back({t.handle, hp, nowMs ? nowMs : 1u});
         char msg[96];
         std::snprintf(msg, sizeof(msg), "Playtest: aimshot ped %d (%.0f m)", static_cast<int>(t.handle), dist);
         toast(msg);
@@ -153,13 +162,137 @@ public:
         toast(msg);
     }
 
+    // Ctrl+F7 (Host): add up to 3 armed hostile MISSION peds 15-20 m away (max 6 alive). Created
+    // through the script CreateChar, so they are not ambient and PedSyncHelper streams them to
+    // the Partner as replicas. Spawning waits for the model without blocking the tick.
+    void SpawnArena(uint32_t nowMs, const ToastFn& toast) {
+        if (arenaWant_ != 0) return;
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) return;
+        PruneArena();
+        arenaWant_ = policy::PlaytestAimPolicy::ArenaToSpawn(arena_.size());
+        if (arenaWant_ == 0) { toast("Playtest: arena is full (6)."); return; }
+        arenaModelIdx_ = 0;
+        iv::RequestModel(iv::Joaat(kArenaModels[0]));
+        arenaReqMs_ = nowMs ? nowMs : 1u;
+    }
+
+    // Ctrl+F8 (Host): delete every arena enemy.
+    void ClearArena(const ToastFn& toast) {
+        if (arenaWant_ != 0) {
+            iv::MarkModelAsNoLongerNeeded(iv::Joaat(kArenaModels[arenaModelIdx_]));
+            arenaWant_ = 0;
+        }
+        for (iv::Ped p : arena_) {
+            if (iv::DoesCharExist(p)) iv::DeleteChar(&p);
+        }
+        arena_.clear();
+        arenaTurn_ = 0;
+        GCIV_LOG("Playtest: arena cleared");
+        toast("Playtest: arena cleared.");
+    }
+
     void Tick(uint32_t nowMs, const ToastFn& toast) {
+        TickAimResults(nowMs);
+        TickArena(nowMs, toast);
         TickCar(nowMs, toast);
         TickJumpGround(nowMs);
         TickAutoDrive(nowMs, toast);
     }
 
 private:
+    struct PendingShot { iv::Ped ped; uint32_t hpBefore; uint32_t shotMs; };
+    static constexpr const char* kArenaModels[] = {"m_y_gmaf_hi_01", "m_y_gru2_lo_01", "m_y_gtri_lo_01", "m_m_business_02"};
+    static constexpr size_t kArenaModelCount = sizeof(kArenaModels) / sizeof(kArenaModels[0]);
+
+    // About 0.6 s after a shot, log what happened to the target (a missing ped counts as dead).
+    void TickAimResults(uint32_t nowMs) {
+        for (size_t i = 0; i < shots_.size();) {
+            const PendingShot s = shots_[i];
+            if (!policy::PlaytestAimPolicy::ResultDue(s.shotMs, nowMs)) { ++i; continue; }
+            uint32_t after = 0;
+            bool dead = true;
+            if (iv::DoesCharExist(s.ped)) {
+                iv::GetCharHealth(s.ped, &after);
+                dead = iv::IsCharDead(s.ped);
+            }
+            GCIV_LOG("Playtest: aimshot result ped %d hp %u->%u dead=%d", static_cast<int>(s.ped),
+                     s.hpBefore, after, dead ? 1 : 0);
+            shots_.erase(shots_.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    }
+
+    void PruneArena() {
+        arena_.erase(std::remove_if(arena_.begin(), arena_.end(), [](iv::Ped p) {
+            if (iv::DoesCharExist(p) && !iv::IsCharDead(p)) return false;
+            if (iv::DoesCharExist(p)) { iv::Ped q = p; iv::MarkCharAsNoLongerNeeded(&q); }
+            return true;
+        }), arena_.end());
+    }
+
+    void TickArena(uint32_t nowMs, const ToastFn& toast) {
+        if (arenaWant_ == 0) return;
+        const uint32_t model = iv::Joaat(kArenaModels[arenaModelIdx_]);
+        if (!iv::HasModelLoaded(model)) {
+            if (nowMs - arenaReqMs_ <= 4000u) return;
+            iv::MarkModelAsNoLongerNeeded(model);
+            if (++arenaModelIdx_ >= kArenaModelCount) {
+                arenaWant_ = 0;
+                GCIV_LOG("Playtest: arena spawn failed (no model loaded)");
+                toast("Playtest: arena model did not load.");
+                return;
+            }
+            iv::RequestModel(iv::Joaat(kArenaModels[arenaModelIdx_]));
+            arenaReqMs_ = nowMs;
+            return;
+        }
+        const size_t want = arenaWant_;
+        arenaWant_ = 0;
+        iv::Ped me = iv::GetLocalPlayerPed();
+        uint32_t room = 0;
+        if (iv::DoesCharExist(me)) iv::GetInteriorFromChar(me, &room);
+        if (!iv::DoesCharExist(me) || room != 0) {
+            iv::MarkModelAsNoLongerNeeded(model);
+            toast("Playtest: arena needs the Host outdoors.");
+            return;
+        }
+        float hx = 0, hy = 0, hz = 0;
+        iv::GetCharCoordinates(me, &hx, &hy, &hz);
+        std::string ids;
+        size_t made = 0;
+        for (size_t i = 0; i < want; ++i) {
+            float dx = 0, dy = 0;
+            policy::PlaytestAimPolicy::ArenaOffset(i, want, arenaTurn_, &dx, &dy);
+            float x = hx + dx, y = hy + dy, gz = hz;
+            if (!iv::GetGroundZFor3dCoord(x, y, hz + 10.0f, &gz)) gz = hz;
+            iv::Ped e = 0;
+            iv::CreateChar(4, model, x, y, gz + 0.3f, &e, true);
+            if (!iv::DoesCharExist(e)) continue;
+            iv::SetCharDefaultComponentVariation(e);
+            iv::SetCharHealth(e, 200);
+            const uint32_t wep = (arena_.size() % 2 == 0) ? 13u : 9u; // SMG / pistol
+            iv::GiveWeaponToChar(e, wep, 250, false);
+            iv::SetCurrentCharWeapon(e, wep, true);
+            iv::SetCharRelationshipGroup(e, 25); // RG_MISSION_ENEMY, as the co-op reinforcements use
+            iv::SetCharRelationship(e, 5, 0);    // hate the player group
+            iv::SetCharRelationship(e, 5, 1);    // and the co-op avatar group
+            iv::TaskCombat(e, me);
+            arena_.push_back(e);
+            ++made;
+            char b[48];
+            std::snprintf(b, sizeof(b), "%s%d%s", ids.empty() ? "" : " ", static_cast<int>(e),
+                          IVHooks::Instance().IsPedAmbient(e) ? "(ambient!)" : "");
+            ids += b;
+        }
+        iv::MarkModelAsNoLongerNeeded(model);
+        ++arenaTurn_;
+        GCIV_LOG("Playtest: arena spawned %u (ids %s)", static_cast<unsigned>(made), ids.c_str());
+        char msg[64];
+        std::snprintf(msg, sizeof(msg), "Playtest: arena +%u enemies (%u alive)",
+                      static_cast<unsigned>(made), static_cast<unsigned>(arena_.size()));
+        toast(msg);
+    }
+
     struct PendingJump { float x = 0, y = 0, z = 0; uint32_t startMs = 0; };
     struct AutoDrive { float x = 0, y = 0, z = 0; uint32_t slowSinceMs = 0; };
 
@@ -290,6 +423,12 @@ private:
     bool        autoDriving_    = false;
     AutoDrive   drive_{};
     PendingJump jump_{};
+    std::vector<PendingShot> shots_;
+    std::vector<iv::Ped>     arena_;
+    size_t                   arenaWant_     = 0;
+    size_t                   arenaModelIdx_ = 0;
+    size_t                   arenaTurn_     = 0;
+    uint32_t                 arenaReqMs_    = 0;
 };
 
 } // namespace gciv

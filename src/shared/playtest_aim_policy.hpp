@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +14,7 @@ struct PlaytestAimPolicy {
     struct Candidate {
         int32_t handle;
         float x, y, z;
+        bool replica = false; // Partner: a synced copy of a Host ped (kills go through the sync path)
     };
 
     static constexpr float kMaxDist = 40.0f;
@@ -26,13 +28,38 @@ struct PlaytestAimPolicy {
         return deg;
     }
 
-    // Index of the chosen candidate, or -1 when nobody is within kMaxDist.
+    // Index of the chosen candidate, or -1 when nobody is within kMaxDist. Synced replicas in
+    // range always beat local ambient peds (those are not shared with the other player).
     static int Choose(float px, float py, float pz, float headingDeg, const std::vector<Candidate>& peds) {
+        const int r = ChooseWhere(px, py, pz, headingDeg, peds, true);
+        return r >= 0 ? r : ChooseWhere(px, py, pz, headingDeg, peds, false);
+    }
+
+    // Delay between the shot and the result log line.
+    static constexpr uint32_t kResultDelayMs = 600;
+    static bool ResultDue(uint32_t shotMs, uint32_t nowMs) { return nowMs - shotMs >= kResultDelayMs; }
+
+    // Arena: how many enemies one press adds, given how many are still alive.
+    static constexpr size_t kArenaBatch = 3, kArenaMax = 6;
+    static size_t ArenaToSpawn(size_t alive) { return alive >= kArenaMax ? 0 : std::min(kArenaBatch, kArenaMax - alive); }
+
+    // Offset of enemy i of n around the Host: spread evenly, 15-20 m out. `turn` rotates the ring
+    // between presses so a second batch does not stack on the first.
+    static void ArenaOffset(size_t i, size_t n, size_t turn, float* dx, float* dy) {
+        const float ang = (6.2831853f * static_cast<float>(i) / static_cast<float>(n ? n : 1)) + 0.9f * static_cast<float>(turn);
+        const float r = 15.0f + 2.5f * static_cast<float>(i % 3);
+        *dx = std::cos(ang) * r;
+        *dy = std::sin(ang) * r;
+    }
+
+private:
+    static int ChooseWhere(float px, float py, float pz, float headingDeg, const std::vector<Candidate>& peds, bool replicaOnly) {
         const float rad = headingDeg * 0.01745329252f;
         const float fwdX = -std::sin(rad), fwdY = std::cos(rad);
         int bestFront = -1, bestAny = -1;
         float dFront = 0.0f, dAny = 0.0f;
         for (size_t i = 0; i < peds.size(); ++i) {
+            if (replicaOnly && !peds[i].replica) continue;
             const float dx = peds[i].x - px, dy = peds[i].y - py, dz = peds[i].z - pz;
             const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
             if (d > kMaxDist) continue;
@@ -42,6 +69,18 @@ struct PlaytestAimPolicy {
             if (front && (bestFront < 0 || d < dFront)) { bestFront = static_cast<int>(i); dFront = d; }
         }
         return bestFront >= 0 ? bestFront : bestAny;
+    }
+};
+
+// Edge detector for held playtest keys: fires exactly once per press, however long the key is
+// held, as long as update() is fed the key state every tick (also while the chord is not down).
+struct PlaytestKeyLatch {
+    bool held[16] = {};
+    bool Press(size_t slot, bool down) {
+        if (slot >= 16) return false;
+        const bool fire = down && !held[slot];
+        held[slot] = down;
+        return fire;
     }
 };
 

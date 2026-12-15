@@ -38,8 +38,10 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 | F10 | Write a compact bug report to the plugin log |
 | F11 | Partner: teleport to Host |
 | F12 | Unfreeze |
-| Ctrl+F4 | Either client, rig build only: face the nearest living ped within 40 m (preferring ones in front; never the other player) and fire one real bullet (damage 200) at its head. On the Partner this tests that kills count on the Host. Logs `Playtest: aimshot ped H dist D hp N` |
+| Ctrl+F4 | Either client, rig build only: face the nearest living ped within 40 m (preferring ones in front; never the other player) and fire one real bullet (damage 200) at its head. On the Partner, synced copies of Host peds (replicas) are preferred over local ambient peds, so kills go through the sync path. Logs `Playtest: aimshot ped H dist D hp N [replica]`, then 0.6 s later `Playtest: aimshot result ped H hp A->B dead=0/1` (a ped that vanished counts as dead), or `Playtest: aimshot no target`. Holding the chord 0.6 s fires exactly once |
 | Ctrl+F5 | Either client, rig build only: give the local player an SMG (weapon 13, 240 ammo). On the Partner this tests that the server saves its own weapons (`@SYS:LDO:` in the plugin log, `[Weapons]` in `$GCIV_RIG/runtime/server/profiles/`) and gives them back after `stop` + `start` (no `prepare`) |
+| Ctrl+F7 | Host, rig build only: testing ground. Spawns 3 armed hostile enemies (SMG/pistol, 200 hp) 15-20 m around the Host as script-created mission peds, so they stream to the Partner as replicas and fight the Host. Press again to add 3 more (max 6 alive). Logs `Playtest: arena spawned N (ids ...)` |
+| Ctrl+F8 | Host, rig build only: delete all arena enemies. Logs `Playtest: arena cleared` |
 | Ctrl+F11 | Host, rig build only: spawn a car and drive it |
 | Ctrl+F3 | Host, rig build only: open GTA's save menu. `rig.sh save NAME` does the whole save and keeps it as `checkpoints/rig/NAME.save` for `prepare`. Save in free roam right after a mission passes |
 | Ctrl+F6 | Host in a car, rig build only: the game's AI drives to the current objective blip on real roads (press again to stop; it lets go by itself on arrival or after 6 s stuck). Use this for drive legs instead of jumping |

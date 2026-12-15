@@ -22,4 +22,27 @@ int main() {
     assert(std::fabs(P::HeadingTo(0, 0, -10, 0) - 90.0f) < 0.01f);
     assert(std::fabs(P::HeadingTo(0, 0, 0, -10) - 180.0f) < 0.01f);
     assert(std::fabs(P::HeadingTo(0, 0, 10, 0) - 270.0f) < 0.01f);
+
+    // Replicas beat nearer / in-front ambient peds; without a replica in range, ambient is used.
+    assert(P::Choose(0, 0, 0, 0, {{1, 0, 5, 0}, {2, 0, -30, 0, true}}) == 1);
+    assert(P::Choose(0, 0, 0, 0, {{1, 0, 5, 0}, {2, 0, 90, 0, true}}) == 0);
+    assert(P::Choose(0, 0, 0, 0, {{1, 0, 5, 0, true}, {2, 0, -3, 0, true}, {3, 0, 20, 0}}) == 0); // front replica
+
+    // Result delay.
+    assert(!P::ResultDue(1000, 1599) && P::ResultDue(1000, 1600));
+
+    // Arena sizing and ring.
+    assert(P::ArenaToSpawn(0) == 3 && P::ArenaToSpawn(4) == 2 && P::ArenaToSpawn(6) == 0 && P::ArenaToSpawn(9) == 0);
+    for (size_t i = 0; i < 3; ++i) {
+        float dx, dy;
+        P::ArenaOffset(i, 3, 1, &dx, &dy);
+        const float d = std::sqrt(dx * dx + dy * dy);
+        assert(d >= 15.0f - 0.01f && d <= 20.0f + 0.01f);
+    }
+
+    // Key latch: one fire per press, re-arms on release.
+    gciv::policy::PlaytestKeyLatch l;
+    assert(!l.Press(0, false) && l.Press(0, true) && !l.Press(0, true) && !l.Press(0, true));
+    assert(!l.Press(0, false) && l.Press(0, true));
+    assert(l.Press(1, true) && !l.Press(99, true));
 }

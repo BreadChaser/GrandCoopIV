@@ -1106,6 +1106,14 @@ public:
     }
 
     const std::unordered_map<uint32_t, SyncedPedEntry>& PartnerPeds() const { return partnerPeds_; }
+    // Partner: true when `ped` is the local copy of a Host ped (a few dozen entries at most).
+    bool IsReplica(iv::Ped ped) const {
+        if (ped == 0) return false;
+        for (const auto& kv : partnerPeds_) {
+            if (kv.second.handle == ped) return true;
+        }
+        return false;
+    }
     const std::unordered_map<iv::Ped, uint32_t>& HostPedHandleToNet() const { return hostPedHandleToNet_; }
     const std::unordered_map<uint32_t, iv::Ped>& HostPedNetToHandle() const { return hostPedNetToHandle_; }
 

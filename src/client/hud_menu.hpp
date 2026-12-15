@@ -133,24 +133,41 @@ public:
                 if (kv.second.blip != 0) playerBlips.push_back(kv.second.blip);
                 if (kv.second.coordBlip != 0) playerBlips.push_back(kv.second.coordBlip);
             }
-            if (ctrlDown && WasKeyJustPressed(VK_F3)) {
+            // Edge-detect every playtest chord each tick (never short-circuited), so a held key
+            // fires exactly once and a release always re-arms it.
+            const auto chord = [&](size_t slot, int vk) {
+                const bool down = ctrlDown && (GetAsyncKeyState(vk) & 0x8000) != 0;
+                return ptKeys_.Press(slot, down);
+            };
+            const bool kF3 = chord(0, VK_F3), kF4 = chord(1, VK_F4), kF5 = chord(2, VK_F5),
+                       kF6 = chord(3, VK_F6), kF7 = chord(4, VK_F7), kF8 = chord(5, VK_F8),
+                       kF10 = chord(6, VK_F10), kF11 = chord(7, VK_F11), kF12 = chord(8, VK_F12);
+            if (kF3) {
                 if (net.IsHost()) PlaytestHotkeys::Instance().OpenSaveMenu(playtestToast);
-            } else if (ctrlDown && WasKeyJustPressed(VK_F4)) {
+            } else if (kF4) {
                 std::vector<iv::Ped> remotePeds;
                 for (const auto& kv : world.GetRemotePlayers()) {
                     if (kv.second.ped != 0) remotePeds.push_back(kv.second.ped);
                 }
-                PlaytestHotkeys::Instance().AimShot(playtestToast, remotePeds);
-            } else if (ctrlDown && WasKeyJustPressed(VK_F5)) {
+                PlaytestHotkeys::Instance().AimShot(nowMs, playtestToast, remotePeds, [&](iv::Ped p) {
+                    return !net.IsHost() && world.IsSyncedPedReplica(p);
+                });
+            } else if (kF5) {
                 PlaytestHotkeys::Instance().GiveTestWeapon(playtestToast);
-            } else if (ctrlDown && WasKeyJustPressed(VK_F6)) {
+            } else if (kF6) {
                 if (net.IsHost()) PlaytestHotkeys::Instance().ToggleAutoDrive(playtestToast, playerBlips);
-            } else if (ctrlDown && WasKeyJustPressed(VK_F10)) {
+            } else if (kF7) {
+                if (net.IsHost()) PlaytestHotkeys::Instance().SpawnArena(nowMs, playtestToast);
+            } else if (kF8) {
+                if (net.IsHost()) PlaytestHotkeys::Instance().ClearArena(playtestToast);
+            } else if (kF10) {
                 PlaytestHotkeys::Instance().StripWeapons(playtestToast);
-            } else if (ctrlDown && WasKeyJustPressed(VK_F11)) {
+            } else if (kF11) {
                 if (net.IsHost()) PlaytestHotkeys::Instance().RequestCar(nowMs, playtestToast);
-            } else if (ctrlDown && WasKeyJustPressed(VK_F12)) {
+            } else if (kF12) {
                 if (net.IsHost()) PlaytestHotkeys::Instance().JumpToNextMissionBlip(nowMs, playtestToast, playerBlips);
+            } else if (ctrlDown) {
+                PollAllKeys(); // a held chord must not fire the plain F7/F8/F11 handlers below
             } else
 #endif
             if (WasKeyJustPressed(VK_F9)) {
@@ -281,6 +298,9 @@ private:
         return fgPid == GetCurrentProcessId();
     }
 
+#ifdef GCIV_PLAYTEST
+    policy::PlaytestKeyLatch ptKeys_;
+#endif
     bool WasKeyJustPressed(int vk) {
         if (vk < 0 || vk >= 256) return false;
         bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
