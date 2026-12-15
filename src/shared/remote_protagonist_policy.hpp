@@ -111,6 +111,22 @@ struct RemoteProtagonistPolicy {
                flags == 0x0101 && localControl && !remoteControl;
     }
 
+    // Publish both halves together. CE can retire the player during a save
+    // load or episode switch while the permanent loader stays mapped.
+    struct PadBinding {
+        int handle;
+        uint32_t owner;
+
+        bool DropStale(bool verified) {
+            if (!handle || verified) return false;
+            *this = {};
+            return true;
+        }
+        bool Accepts(int ped, uintptr_t info) const {
+            return !handle || (handle == ped && owner == info);
+        }
+    };
+
     // The loader keeps the original handle across payload swaps. A recycled
     // pool entry, a new owner or a local player must take CE's normal path.
     static bool RouteNeutralPad(uintptr_t caller, uintptr_t resolved, uintptr_t owner,

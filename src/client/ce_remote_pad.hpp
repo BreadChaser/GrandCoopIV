@@ -18,45 +18,53 @@ class CeRemotePad : private CePlayerMemory {
     using Lookup = uintptr_t (__thiscall*)(uintptr_t);
     using ProcessInput = bool (__thiscall*)(uintptr_t);
     inline static uintptr_t table_, lookup_, getter_, live_, neutral_;
-    inline static uintptr_t owner_, process_, method_;
+    inline static uintptr_t process_, method_;
+    inline static bool attempted_ = false;
     inline static DWORD context_ = TLS_OUT_OF_INDEXES;
-    inline static std::atomic<int> handle_{0};
+    using Binding = Policy::PadBinding;
+    static_assert(std::atomic<Binding>::is_always_lock_free);
+    inline static std::atomic<Binding> binding_{Binding{}};
 
-    static bool IsRemote(uintptr_t ped) {
-        const int handle = handle_.load(std::memory_order_acquire);
-        const auto resolved = reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(handle));
-        if (!ped || resolved != ped) return false;
+    static bool IsRemote(uintptr_t ped, Binding binding) {
+        if (!binding.handle || !ped) return false;
+        const auto resolved = reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(binding.handle));
+        if (resolved != ped) return false;
         const auto* slots = reinterpret_cast<const uintptr_t*>(table_);
         const auto info = *reinterpret_cast<const uintptr_t*>(ped + 0x228);
-        if (!info || info != owner_ || slots[1] != info) return false;
-        return Policy::RouteNeutralPad(ped, resolved, info, owner_, slots[0], slots[1],
+        if (!info || info != binding.owner || slots[1] != info) return false;
+        return Policy::RouteNeutralPad(ped, resolved, info, binding.owner, slots[0], slots[1],
             *reinterpret_cast<const uintptr_t*>(info + 0x598),
             *reinterpret_cast<const uint8_t*>(info + 0x4e6));
     }
 
     // CE's aim and fire helpers first fetch the LOCAL ped, even inside
     // another player's task. Scope only these pad reads to the remote update.
-    static bool __fastcall Process(uintptr_t ped) {
+    __attribute__((force_align_arg_pointer)) static bool __fastcall Process(uintptr_t ped) {
         void* previous = TlsGetValue(context_);
-        TlsSetValue(context_, IsRemote(ped) ? reinterpret_cast<void*>(ped) : nullptr);
+        const auto binding = binding_.load(std::memory_order_acquire);
+        TlsSetValue(context_, IsRemote(ped, binding) ? reinterpret_cast<void*>(ped) : nullptr);
         const bool result = reinterpret_cast<ProcessInput>(process_)(ped);
         TlsSetValue(context_, previous);
         return result;
     }
 
-    static uintptr_t __fastcall Select(uintptr_t ped) {
-        if (IsRemote(ped)) return neutral_;
-        // Mirror the two verified flag tests for all unrelated callers.
-        const auto* flags = reinterpret_cast<const uint8_t*>(ped + 0x218);
-        if (flags[0] || !flags[1]) return 0;
-        const auto context = reinterpret_cast<uintptr_t>(TlsGetValue(context_));
-        if (context && Policy::RemoteTaskReadsLocal(IsRemote(context),
-                *reinterpret_cast<const uintptr_t*>(ped + 0x228),
-                *reinterpret_cast<const uintptr_t*>(table_))) return neutral_;
-        return reinterpret_cast<Getter>(getter_)();
+    // EAX is CE's only modified general register. Keep registers and incoming flags
+    // intact even for callers optimized across the original function boundary.
+    static uintptr_t __fastcall Select(uintptr_t ped) asm("GCIV_SelectPad")
+        __attribute__((used, force_align_arg_pointer));
+
+    __attribute__((naked)) static void Entry() {
+        asm("pushfl\n\t"
+            "pushl %edx\n\t"
+            "pushl %ecx\n\t"
+            "call GCIV_SelectPad\n\t"
+            "popl %ecx\n\t"
+            "popl %edx\n\t"
+            "popfl\n\t"
+            "ret");
     }
 
-    static bool Resolve(uintptr_t table) {
+    static bool Resolve() {
         const auto task = Unique("C7 47 74 00 00 00 00 8B CE E8 ? ? ? ? F3 0F 10 47 78 57 51");
         const auto lookup = Unique("80 B9 18 02 00 00 00 75 0D 80 B9 19 02 00 00 00 0F 85 ? ? ? ? 33 C0 C3");
         const auto getter = Unique("A1 ? ? ? ? 83 F8 FF 74 31 8B 04 85 ? ? ? ? 85 C0 74 26 "
@@ -70,10 +78,11 @@ class CeRemotePad : private CePlayerMemory {
             "0F B6 82 8B 32 00 00 88 81 8B 32 00 00 0F B6 82 8D 32 00 00 88 81 8D 32 00 00 "
             "0F B6 82 8C 32 00 00 88 81 8C 32 00 00 C2 04 00");
         if (!task || !lookup || !getter || !poll || !metadata || Target(task + 9) != lookup ||
-            Word(getter + 13) != table || Target(poll + 0x27) != metadata ||
+            Target(poll + 0x27) != metadata ||
             lookup + 0x16 + Word(lookup + 0x12) != getter) return false;
+        const auto table = Word(getter + 13);
         const auto live = Word(getter + 0x35), neutral = Word(getter + 0x3c);
-        if (!live || neutral != live + 2 * 0x3a84 || Word(poll + 1) != live ||
+        if (!table || !live || neutral != live + 2 * 0x3a84 || Word(poll + 1) != live ||
             Word(poll + 0x17) != neutral || Word(poll + 0x1e) != live ||
             Word(poll + 0x23) != neutral) return false;
         const auto ctor = Unique("56 57 FF 74 24 10 8B F9 FF 74 24 10 E8 ? ? ? ? "
@@ -107,25 +116,28 @@ class CeRemotePad : private CePlayerMemory {
     }
 
     static bool Install() {
-        // Atomically redirect the entry. The original compares the remote
-        // flag and returns null before it reaches the control-off pad.
+        // CE .59 at 0xA2AC00 starts with a seven-byte CMP, then JNE at +7.
+        // Change only bytes 0..4 in the aligned exchange. A thread past the
+        // original CMP must still see its complete branch at +7.
         const uintptr_t branch = lookup_;
         if (branch & 7) return false;
         constexpr LONG64 before = 0x750000000218b980ll;
-        const uintptr_t displacement = reinterpret_cast<uintptr_t>(&Select) - (branch + 5);
-        const auto after = static_cast<LONG64>(0x90909000000000e9ull | (uint64_t(displacement) << 8));
+        const uintptr_t displacement = reinterpret_cast<uintptr_t>(&Entry) - (branch + 5);
+        const auto after = static_cast<LONG64>((before & 0xffffff0000000000ull) |
+                                               (uint64_t(displacement) << 8) | 0xe9);
         auto* code = reinterpret_cast<LONG64*>(branch);
         if (*code == after) return true;
         if (*code != before) return false;
         HMODULE pinned = nullptr;
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                                reinterpret_cast<LPCWSTR>(&Select), &pinned)) return false;
+                                reinterpret_cast<LPCWSTR>(&Entry), &pinned)) return false;
         DWORD old = 0;
         if (!VirtualProtect(code, sizeof(*code), PAGE_EXECUTE_READWRITE, &old)) return false;
         const auto observed = InterlockedCompareExchange64(code, after, before);
         const bool restored = VirtualProtect(code, sizeof(*code), old, &old);
-        return FlushInstructionCache(GetCurrentProcess(), code, sizeof(*code)) &&
-               restored && observed == before && *code == after;
+        const bool flushed = FlushInstructionCache(GetCurrentProcess(), code, sizeof(*code));
+        if (observed == before) GCIV_LOG("RemoteProtagonist: pad lookup patched");
+        return flushed && restored && observed == before && *code == after;
     }
 
 public:
@@ -135,27 +147,44 @@ public:
     }
 
     static bool Bind(uintptr_t table, int local, int remote, uintptr_t info) {
-        if ((!lookup_ && !Resolve(table)) || table != table_) return false;
+        // Bind is the sole writer, called on the game thread. Cache only
+        // executable state and verify each payload's table separately.
+        if (!attempted_) {
+            attempted_ = true;
+            if (!Resolve()) GCIV_LOG("RemoteProtagonist: pad resolution failed");
+        }
+        if (!lookup_ || table != table_) return false;
         const auto me = reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(local));
         const auto lookup = reinterpret_cast<Lookup>(lookup_);
-        const int existing = handle_.load();
         if (!me || Word(me) + 0x74 != method_ || !Install() || !InstallContext() ||
             lookup(me) != live_) return false;
-        // One reservation per process. If CE has recycled it, decline a
-        // second construction before creating a player with a null pad.
-        if (!remote) return !info && (!existing || IsRemote(
-            reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(existing))));
+        auto existing = binding_.load(std::memory_order_acquire);
+        if (existing.handle) {
+            const auto ped = reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(existing.handle));
+            if (existing.DropStale(IsRemote(ped, existing))) binding_.store(existing, std::memory_order_release);
+        }
+        if (!remote) return !info;
         const auto obj = reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(remote));
         if (!obj || obj == me || !info || Word(table + 4) != info || Word(table) == info ||
             Word(obj + 0x228) != info || Word(info + 0x598) != obj ||
-            (existing && (existing != remote || owner_ != info))) return false;
-        if (!existing) {
-            owner_ = info;
-            handle_.store(remote, std::memory_order_release);
-        }
+            !existing.Accepts(remote, info)) return false;
+        if (!existing.handle) binding_.store({remote, info}, std::memory_order_release);
         return lookup(obj) == neutral_;
     }
 };
+
+inline uintptr_t __fastcall CeRemotePad::Select(uintptr_t ped) {
+    const auto binding = binding_.load(std::memory_order_acquire);
+    if (IsRemote(ped, binding)) return neutral_;
+    // Mirror the two verified flag tests for all unrelated callers.
+    const auto* flags = reinterpret_cast<const uint8_t*>(ped + 0x218);
+    if (flags[0] || !flags[1]) return 0;
+    const auto context = reinterpret_cast<uintptr_t>(TlsGetValue(context_));
+    if (context && Policy::RemoteTaskReadsLocal(IsRemote(context, binding),
+            *reinterpret_cast<const uintptr_t*>(ped + 0x228),
+            *reinterpret_cast<const uintptr_t*>(table_))) return neutral_;
+    return reinterpret_cast<Getter>(getter_)();
+}
 
 extern "C" __declspec(dllexport) bool __cdecl GCIV_BindRemotePadV1(
     uintptr_t table, int local, int remote, uintptr_t info) {

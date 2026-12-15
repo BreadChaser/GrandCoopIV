@@ -78,6 +78,17 @@ int main() {
           !P::RouteNeutralPad(2, 2, 20, 20, 10, 21, 2, 1) &&
           !P::RouteNeutralPad(2, 2, 20, 20, 10, 20, 3, 1),
           "recycled handle, slot or broken reciprocal links retain CE routing");
+    P::PadBinding binding{11, 20};
+    check(!binding.DropStale(true) && binding.Accepts(11, 20) &&
+          !binding.Accepts(12, 20) && !binding.Accepts(11, 21),
+          "a live reservation survives a payload reload and rejects a second player");
+    check(binding.DropStale(P::RouteNeutralPad(0, 0, 0, 20, 10, 0, 0, 0)) &&
+          !binding.handle && !binding.owner && binding.Accepts(12, 30),
+          "a save load can free the old handle and bind a new player");
+    binding = {12, 30};
+    check(binding.DropStale(P::RouteNeutralPad(3, 3, 31, 30, 10, 31, 3, 1)) &&
+          !binding.handle && !binding.owner && !binding.DropStale(false),
+          "a recycled handle with another owner clears the reservation once");
     check(P::RemoteTaskReadsLocal(true, 10, 10) && !P::RemoteTaskReadsLocal(false, 10, 10) &&
           !P::RemoteTaskReadsLocal(true, 21, 10) && !P::RemoteTaskReadsLocal(true, 0, 0),
           "only local-pad reads nested inside the remote task are neutral");
