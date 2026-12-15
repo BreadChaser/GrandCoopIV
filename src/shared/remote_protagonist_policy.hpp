@@ -31,9 +31,12 @@ struct RemoteProtagonistPolicy {
         bool Reserved(uint32_t address, int slot) const {
             return address && owner == address && type == 2 && index == slot && (flags & 1);
         }
-        bool Empty() const {
-            return std::all_of(std::begin(members), std::end(members),
+        bool NoFollowers() const {
+            return std::all_of(std::begin(members), members + 7,
                                [](Member m) { return !m.ped && m.networkId < 0; });
+        }
+        bool Empty() const {
+            return NoFollowers() && !members[7].ped && members[7].networkId < 0;
         }
     };
     static_assert(offsetof(Group, type) == 0x4c);
@@ -67,6 +70,7 @@ struct RemoteProtagonistPolicy {
 
     // This identity stays published for the entire reservation. A loading
     // screen can prevent the departing payload from running any game natives.
+    enum class Recovery { Wait, Discard, Verify };
     struct Reservation {
         unsigned long pid = 0;
         unsigned info = 0;
@@ -76,6 +80,11 @@ struct RemoteProtagonistPolicy {
             char extra = 0;
             return text && std::sscanf(text, "%lu %u %d %d %c", &pid, &info, &ped, &episode, &extra) == 4 &&
                    pid == process && info && ped > 0 && episode >= 0 && episode <= 2;
+        }
+        Recovery Inspect(const Slots* slots, int liveEpisode) const {
+            if (!slots || !(*slots)[0] || liveEpisode < 0 || liveEpisode > 2) return Recovery::Wait;
+            // Even across an episode change an owned player needs parking.
+            return (*slots)[kSlot] == info && (*slots)[0] != info ? Recovery::Verify : Recovery::Discard;
         }
         bool Matches(const Slots& slots, int local, int current) const {
             return slots[0] && slots[0] != info && slots[kSlot] == info &&

@@ -44,7 +44,13 @@ int main() {
     group.members[2].networkId = -1;
     group.members[7].ped = 123;
     check(!P::CanSetGroup(-1, 0xff, group, 1234), "never replace an existing leader");
-    check(P::LeadsGroup(1, 1, 1, 123, group, 1234), "linked player can drive");
+    check(P::LeadsGroup(1, 1, 1, 123, group, 1234) && group.NoFollowers(), "solo player can return");
+    group.members[6].ped = 321;
+    check(!group.NoFollowers(), "never reuse a leader with a follower");
+    group.members[6].ped = 0;
+    group.members[0].networkId = 0;
+    check(!group.NoFollowers(), "network-only follower also prevents reuse");
+    group.members[0].networkId = -1;
     check(!P::LeadsGroup(1, 1, 0xff, 123, group, 1234) &&
           !P::LeadsGroup(1, -1, 1, 123, group, 1234) &&
           !P::LeadsGroup(1, 1, 1, 124, group, 1234), "missing group or wrong leader cannot drive");
@@ -80,10 +86,22 @@ int main() {
           !saved.Parse("42 200 11 0 extra", 42), "ignore foreign and corrupt reload records");
     check(saved.Parse("42 200 11 0", 42) && saved.Matches(slots, 10, 11),
           "adopt the published player even if shutdown skipped parking");
+    using Recovery = P::Recovery;
+    check(saved.Inspect(nullptr, 0) == Recovery::Wait && saved.Inspect(&slots, -1) == Recovery::Wait,
+          "defer recovery while table or episode is unavailable");
+    slots[0] = 0;
+    check(saved.Inspect(&slots, 0) == Recovery::Wait, "local slot still loading");
+    slots[0] = 100;
+    check(saved.Inspect(&slots, 0) == Recovery::Verify && saved.Inspect(&slots, 2) == Recovery::Verify,
+          "verify and park even after an episode change");
+    slots[1] = 0;
+    check(saved.Inspect(&slots, 0) == Recovery::Discard, "engine released the slot");
+    slots[1] = 200;
     check(!saved.Matches(slots, 11, 11) && !saved.Matches(slots, 10, 12),
           "never park the local player or a recycled handle");
     slots[1] = 201;
-    check(!saved.Matches(slots, 10, 11), "replacement info belongs to another player");
+    check(saved.Inspect(&slots, 0) == Recovery::Discard && !saved.Matches(slots, 10, 11),
+          "replacement info belongs to another player");
     slots[1] = 200;
     slots[31] = 300;
     check(P::SelectSlot(slots, true, true, 200, 0, 0) == Action::Reject, "other players present");

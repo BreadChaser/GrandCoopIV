@@ -18,7 +18,7 @@ class RemoteProtagonist : private CePlayerFactory {
 
 public:
     bool Parked() const { return parked_; }
-    bool Blocked() const { return blocked_; }
+    bool Blocked() const { return blocked_ || recoveryPending_; }
     iv::Ped ReservedPed() const { return ped_; }
 
     iv::Ped Fail(const char* why) {
@@ -38,24 +38,46 @@ public:
             recoveryPending_ = false;
             return;
         }
+        const auto& hooks = IVHooks::Instance();
+        const int episode = hooks.GetCurrentEpisodeMemory(-1);
+        if (hooks.IsLoadscreenShown() || episode < 0 || !iv::IsScreenFadedIn()) return;
         const auto local = iv::GetLocalPlayerPed();
         if (!iv::DoesCharExist(local) || iv::GetPlayerId() != 0) return;
-        recoveryPending_ = false;
+
+        // Avoid scanning the executable every frame while the local links settle.
+        const auto now = GetTickCount();
+        if (retryAt_ && static_cast<int32_t>(now - retryAt_) < 0) return;
+        retryAt_ = now + 500;
         Slots slots{};
-        if (!SupportedBuild() || !FindTable(local) || !Read(table_, slots) ||
-            !slots[1] || slots[1] != saved.info || !Linked(saved.ped, saved.info, Policy::kSlot)) return;
-        iv::Ped current = 0;
-        iv::GetPlayerChar(Policy::kSlot, &current);
-        if (!saved.Matches(slots, local, current) || iv::IsPlayerControlOn(Policy::kSlot)) return;
+        const bool readable = (table_ || (SupportedBuild() && FindTable(local))) && Read(table_, slots);
+        const auto action = saved.Inspect(readable ? &slots : nullptr, episode);
+        if (action == Policy::Recovery::Wait) return;
+        if (action == Policy::Recovery::Discard) {
+            GCIV_LOG("RemoteProtagonist: stale reservation for ped=%d, leaving slot untouched", saved.ped);
+            SetEnvironmentVariableA(kReservation, nullptr);
+            recoveryPending_ = false;
+            return;
+        }
+
+        // Owns verifies both links and the current handle. Never mutate an
+        // unverified player, even if the saved info pointer still matches.
+        if (!Owns(saved, local)) {
+            if (!warned_) GCIV_LOG("RemoteProtagonist: WARNING unverified ped=%d, retrying recovery", saved.ped);
+            warned_ = true;
+            return;
+        }
         ped_ = saved.ped;
         info_ = saved.info;
         episode_ = saved.episode;
+        if (episode != episode_)
+            GCIV_LOG("RemoteProtagonist: WARNING episode changed %d -> %d, parking only", episode_, episode);
         GCIV_LOG("RemoteProtagonist: recovered slot=1 ped=%d episode=%d", ped_, episode_);
         Park(ped_);
+        recoveryPending_ = !parked_;
     }
 
     iv::Ped Spawn(iv::Ped local, int episode, float x, float y, float z) {
-        if (blocked_) return 0;
+        if (Blocked()) return 0;
         // A tick fault must not retry a partially completed creation.
         blocked_ = true;
         if (!table_ && !SupportedBuild()) return Fail("expected GTAIV.exe 1.2.0.43 or .59");
@@ -121,7 +143,8 @@ public:
     }
 
     bool Active(iv::Ped ped, iv::Ped local, int episode) const {
-        if (episode != episode_ || parked_ || !Owns(ped, local)) return false;
+        if (episode != episode_ || parked_ || !Owns(ped, local) || iv::IsPlayerControlOn(Policy::kSlot))
+            return false;
         uint32_t model = 0;
         iv::GetCharModel(ped, &model);
         const auto obj = reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(ped));
@@ -134,6 +157,13 @@ public:
         if (!Owns(ped, iv::GetLocalPlayerPed())) {
             Fail("lost ownership, leaving player untouched");
             return;
+        }
+        // CE still runs player tasks while parked. Keep its reserved group
+        // and registered leader intact until the engine releases the player.
+        if (iv::IsPlayerControlOn(Policy::kSlot)) {
+            GCIV_LOG("RemoteProtagonist: WARNING slot=1 control restored, disabling and parking ped=%d", ped);
+            iv::SetPlayerControl(Policy::kSlot, false);
+            if (iv::IsPlayerControlOn(Policy::kSlot)) Fail("could not disable slot 1 control");
         }
         iv::SetLoadCollisionForCharFlag(ped, false);
         if (iv::IsCharInAnyCar(ped)) {
@@ -152,14 +182,18 @@ public:
 
 private:
     bool Owns(iv::Ped ped, iv::Ped local) const {
+        return ped && ped == ped_ && Owns({0, static_cast<unsigned>(info_), ped, episode_}, local);
+    }
+
+    bool Owns(const Policy::Reservation& saved, iv::Ped local) const {
         Slots slots{};
-        if (!ped || ped != ped_ || !Read(table_, slots) || slots[1] != info_ ||
+        if (!Read(table_, slots) || slots[Policy::kSlot] != saved.info ||
             !Policy::Independent(iv::GetPlayerId(), Policy::kSlot, local, iv::GetLocalPlayerPed(),
-                                 ped, slots[0], slots[1]) ||
-            !Linked(local, slots[0], 0) || !Linked(ped, info_, Policy::kSlot)) return false;
+                                 saved.ped, slots[0], slots[Policy::kSlot]) ||
+            !Linked(local, slots[0], 0) || !Linked(saved.ped, saved.info, Policy::kSlot)) return false;
         iv::Ped current = 0;
         iv::GetPlayerChar(Policy::kSlot, &current);
-        return current == ped;
+        return saved.Matches(slots, local, current);
     }
 
     static bool SupportedBuild() {
@@ -203,7 +237,8 @@ private:
         return SetEnvironmentVariableA(kReservation, state) != 0;
     }
 
-    bool recoveryPending_ = true;
+    bool recoveryPending_ = true, warned_ = false;
+    DWORD retryAt_ = 0;
     uintptr_t table_ = 0, info_ = 0;
     iv::Ped ped_ = 0;
     int episode_ = -1;

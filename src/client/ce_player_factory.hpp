@@ -48,13 +48,14 @@ public:
         return true;
     }
 
-    bool GroupReady(uintptr_t obj, uintptr_t info, int slot) const {
+    bool GroupReady(uintptr_t obj, uintptr_t info, int slot, bool requireSolo = false) const {
         Policy::Group group{};
         int id = -1;
         uint8_t membership = 0xff;
         const uintptr_t address = groups_ + slot * 0x5c;
         return groups_ && Read(address + 8, group) && Read(info + 0x444, id) &&
-               Read(obj + 0xd32, membership) && Policy::LeadsGroup(slot, id, membership, obj, group, address);
+               Read(obj + 0xd32, membership) && (!requireSolo || group.NoFollowers()) &&
+               Policy::LeadsGroup(slot, id, membership, obj, group, address);
     }
 
     bool EnsureGroup(iv::Ped local, uintptr_t obj, uintptr_t info) const {
@@ -62,7 +63,7 @@ public:
         const auto localInfo = Word(me + 0x228);
         if (!groups_ || !me || !localInfo || !GroupReady(me, localInfo, 0) ||
             iv::IsPlayerControlOn(Policy::kSlot)) return false;
-        if (GroupReady(obj, info, Policy::kSlot)) return true;
+        if (GroupReady(obj, info, Policy::kSlot, true)) return true;
         Policy::Group group{};
         int id = -1;
         uint8_t membership = 0xff, player = 0;
@@ -75,7 +76,7 @@ public:
             return false;
         }
         setupGroup_(obj);
-        return GroupReady(obj, info, Policy::kSlot) && GroupReady(me, localInfo, 0) &&
+        return GroupReady(obj, info, Policy::kSlot, true) && GroupReady(me, localInfo, 0) &&
                iv::IsPlayerControlOn(0) && !iv::IsPlayerControlOn(Policy::kSlot);
     }
 

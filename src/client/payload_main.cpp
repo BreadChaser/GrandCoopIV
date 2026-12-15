@@ -54,7 +54,7 @@ public:
         }
 
         cfg_.Load();
-        GCIV_LOG("RemoteProtagonist: %s", cfg_.remoteProtagonist ? "slot enabled" : "disabled");
+        GCIV_LOG("RemoteProtagonist: %s", cfg_.remoteProtagonist ? "experimental slot enabled" : "disabled");
         if (hostApi_.serverIp[0] != '\0') {
             cfg_.serverIp = hostApi_.serverIp;
         }

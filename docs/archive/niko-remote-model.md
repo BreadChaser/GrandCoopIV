@@ -1,9 +1,10 @@
 # Remote story protagonist on Complete Edition 1.2.0.59
 
-Partners render the Host's story protagonist by default. Set
-`RemoteProtagonist=false` under `[GrandCoopIV]` in the Partner's
-`plugins/GrandCoopIV.ini` and restart to disable it. The Host needs no
-setting. Existing explicit settings are preserved.
+The Partner uses a stand-in by default. The experimental player slot can
+respond to the Partner's movement and firing inputs even with slot 1 control
+disabled. Existing explicit settings are preserved. To turn the experiment
+off, set `RemoteProtagonist=false` under `[GrandCoopIV]` in the Partner's
+`plugins/GrandCoopIV.ini` and restart GTA IV. The Host needs no setting.
 
 ## Evidence
 
@@ -97,8 +98,9 @@ The payload uses unique signatures and checks the call targets at runtime.
 - With +0x218 cleared after construction the pad lookup can see the
   local pad. Slot 1 control stays disabled, and script tasks drive it.
   This is the only direct ped write added by this path. It does not
-  provide a separate input context like IV:MP. Other gameplay states
-  may still use local input. Keep the ini switch available.
+  provide a separate input context like IV:MP. The input check below
+  showed the Partner's input moving both characters, including after a
+  reconnect. Network corrections can hide this in screenshots.
 
 ### CE player groups and cars
 
@@ -120,17 +122,25 @@ the entity reference at 0xB4B696 and skips the task branch with +0x219 set.
 Validate both leaders and controls afterwards. Check the remote membership
 on reuse and each playback tick, including before any seat assignment.
 
+Keep the engine's reserved group attached while parked. The ped retains its
+player flag and CE can still run tasks that require a valid group. There is
+no verified teardown for the registered leader reference. Clear the player's
+tasks and freeze it, leaving group removal to CE. Refuse reuse if the group
+has acquired any local or network followers. Never evict them.
+
 ### Lifetime and clothing
 
 The advisor recommended parking because `DELETE_PLAYER` (0x627A3586) could
 delete the local player. Hide, freeze and disable collision on our verified
 ped, then reuse it. Keep the process-local reservation published both while
 visible and while parked. Shutdown cannot call game natives during a loading
-screen. The next payload checks the process, table, slot, pool generation,
-reciprocal links and disabled control before parking the player on its first
-playable tick, even if disconnected or the option was switched off. Only
-reuse it in the same episode. A restart clears the reservation. A parked player
-still takes a slot and could affect scripts, streaming, saves or input.
+screen. Even offline or with the option disabled, the next payload waits
+for the load screen to clear, the screen to fade in and the episode and
+player table to be readable. It checks the process, slot, pool generation
+and reciprocal links before parking. If control came back, log a warning,
+disable it and park the verified player. Only reuse it in the same episode.
+A restart clears the reservation. A parked player still takes a slot and
+could affect scripts, streaming, saves or input.
 Checks after creation cannot undo an engine crash, local takeover or a
 partially created player. A tick guard cannot catch an asynchronous render
 fault.
@@ -151,8 +161,8 @@ enabled the feature only on MissionPartner. From welcome at 11:24:30
 through regroup at 11:28:56, neither client logged a crash, guard recovery
 or fallback. The Host and Partner views
 showed the same jacket, jeans and shoes. The Partner saw the tagged Host
-walk away and return. The Partner's own player moved with W while the Host
-stood still. Jumping outside and regrouping parked and reused the same ped.
+walk away and return. The Host appeared stationary during the Partner's W test. Later
+position logging showed that the remote player can move between corrections. Jumping outside and regrouping parked and reused the same ped.
 
 ```text
 11:24:31.774 RemoteProtagonist: player table candidates=1 verified=1
@@ -205,11 +215,44 @@ in-game coverage. Host tests exercise episode matching and rejection for
 both expansions. The proxy remains available if the episode, CE signatures,
 player links or group checks fail.
 
+### Input and disconnect check, 2026-12-15
+
+Two private Uncle Vlad runs used temporary playtest logging before remote
+position correction. Samples recorded both local ped positions, seat and
+shooting state, the Host's transmitted position and seat, and slot 1
+control. The Host was idle during the Partner input tests.
+
+- The Partner saw ped 4611 follow the Host driving vehicle 320. F8 seated
+  the Partner as passenger. Exiting left Niko driving, and a second F8
+  followed by a seat swap put the Partner behind the wheel.
+- After Host reconnect, the Partner held W for two seconds. Niko moved
+  from (913.14, -548.96) at 12:47:11.071 to (914.00, -553.15) at
+  12:47:13.739. The Host stayed at (913.14, -548.96) and slot 1 reported
+  control off. After a full stop and restart, six indoor samples between
+  12:48:49.800 and 12:48:51.425 showed both peds firing during Partner
+  aim and fire. The Host supplied no input.
+- In the second run, after swapping seats in vehicle 686 and waiting for
+  the Host to get out, Partner acceleration coincided with about 1 m of
+  movement by on-foot Niko. During the Partner's exit Niko moved over
+  1.5 m from the stationary Host's position. Slot 1 control stayed off.
+- When the Host left, the Partner parked ped 4611 at 12:46:52.166. Rejoining reused it at
+  12:47:01.167. Partner disconnect parked it at 12:47:16.321. Reloading
+  the Partner payload recovered and parked it at 12:47:23.762 and reused
+  it at 12:47:33.295. The Partner disconnected again before the full rig
+  restart, which created ped 6914. No fault or guard recovery was logged.
+- A fresh profile on the final build without the temporary logging used
+  the stand-in (0x879495E2). Opting in created ped 3589. Host reconnect
+  reused it. Switching the Partner setting off during disconnect recovered
+  and parked 3589 at 12:52:40.211 and spawned the stand-in again.
+
+These checks do not cover a pause-menu save load or live episode switch.
+
 ## In-game check
 
 1. Use a disposable save with autosave off, matching episodes, and a Partner
-   wearing an MP model. Meet on foot with the default setting.
-   Look in `plugins/GrandCoopIV.log` for `RemoteProtagonist: slot enabled`,
+   wearing an MP model. For this test only, set `RemoteProtagonist=true`
+   on the Partner and restart. Meet on foot.
+   Look in `plugins/GrandCoopIV.log` for `RemoteProtagonist: experimental slot enabled`,
    `player table candidates=… verified=1`, `requesting slot=1`, then
    `created slot=1 group=1 ped=… local=… episode=… model=0x6F0783F5`. Verify distinct
    handles and unchanged Partner controls, character and camera.
