@@ -22,4 +22,12 @@ int main() {
     assert(P::CaptureHit(hp, 30, false, false, true).damage == 4);
     assert(!P::ReconcileLivingHealth(26, 100, UINT32_MAX - 100, hp));
     assert(P::ReconcileLivingHealth(26, 100, 100, hp));
+
+    // Kill follow-up: the replica reads dead a frame after the hit that killed it.
+    assert(P::ShouldEscalateKill(true, 1000, 0, 1050));          // recent hit, no lethal sent
+    assert(!P::ShouldEscalateKill(false, 1000, 0, 1050));        // still alive
+    assert(!P::ShouldEscalateKill(true, 0, 0, 1050));            // we never hit it
+    assert(!P::ShouldEscalateKill(true, 1000, 1000, 1050));      // lethal already sent
+    assert(!P::ShouldEscalateKill(true, 1000, 0, 1000 + P::kKillFollowMs)); // crossfire later
+    assert(P::ShouldEscalateKill(true, 1000, 10, 1050));        // old lethal stamp, new kill
 }

@@ -94,6 +94,9 @@ cmd_start() {
   [[ -d "$root/runtime" ]] || die "run rig.sh prepare first"
   [[ ! -e "$root/run-active" ]] || die "already running"
   rm -f "$root/stop" "$root/outer-pid" "$root"/Mission*/display
+  # pick up the latest `build` payload (prepare only copied the one it saw)
+  [[ -f "$root/build/server/client/GrandCoopIV.Client.dll" ]] &&
+    cp "$root/build/server/client/GrandCoopIV.Client.dll" "$root/runtime/server/client/"
   touch "$root/run-active"
   local session_pid watchdog_pid
   unshare --user --map-root-user --mount --net --fork "$here/session.sh" > "$root/raw/session.out" 2>&1 & session_pid=$!

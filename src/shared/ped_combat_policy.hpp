@@ -49,6 +49,16 @@ struct PedCombatPolicy {
         return {std::min(loss, kMaxDamage), false};
     }
 
+    // IsCharDead can lag the health drop by a frame, so the hit that killed a replica
+    // is first captured as non-lethal. When the replica then reads dead shortly after
+    // our own hit and no lethal hit was sent, the kill must still reach the Host.
+    static constexpr uint32_t kKillFollowMs = 1000;
+    static bool ShouldEscalateKill(bool dead, uint32_t lastLocalHitMs, uint32_t lethalHitMs,
+                                   uint32_t nowMs) {
+        return dead && IsRecent(lastLocalHitMs, nowMs, kKillFollowMs) &&
+               !IsRecent(lethalHitMs, nowMs, kKillFollowMs);
+    }
+
     static uint32_t DamageOnHost(const EntityDamagePayload& hit, uint32_t hostHealth) {
         if (hit.damage <= 0) return 0;
         // Legacy clients use this bit for inferred headshots. It requests a

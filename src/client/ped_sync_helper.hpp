@@ -1065,23 +1065,27 @@ public:
         e.lastKnownHealth = hp;
         e.lastKnownDead = dead;
         if (localDamage) iv::ClearCharLastDamageEntity(e.handle);
-        if (!hit.damage) return;
+        const bool followKill = !hit.damage &&
+            policy::PedCombatPolicy::ShouldEscalateKill(dead, e.lastLocalHitMs, e.lethalHitMs, nowMs);
+        if (!hit.damage && !followKill) return;
+        const uint32_t sentDamage = followKill ? 1u : hit.damage;
+        const bool sentLethal = followKill || hit.lethal;
 
         EntityDamagePayload dmg{};
         dmg.attackerPlayerId = net.GetLocalPlayerId();
         dmg.targetNetId = e.netId;
         iv::GetCurrentCharWeapon(localPed, &dmg.weaponHash);
-        dmg.damage = static_cast<int16_t>(hit.damage);
-        dmg.isHeadshot = hit.lethal ? 1 : 0;
+        dmg.damage = static_cast<int16_t>(sentDamage);
+        dmg.isHeadshot = sentLethal ? 1 : 0;
         net.SendReliable(MsgType::EntityDamage, dmg);
         const uint32_t stamp = nowMs != 0 ? nowMs : 1u;
         e.lastLocalHitMs = stamp;
-        if (hit.lethal) e.lethalHitMs = stamp;
+        if (sentLethal) e.lethalHitMs = stamp;
         e.hitReactUntilMs = nowMs + policy::PedCombatPolicy::kHitHoldMs;
         e.lastMoveTaskMs = e.hitReactUntilMs;
 #if defined(GCIV_DEV_TELEMETRY)
-        GCIV_LOG("Combat: local hit net=%u hp=%u damage=%u lethal=%d", e.netId, hp,
-                 hit.damage, hit.lethal ? 1 : 0);
+        GCIV_LOG("Combat: local hit net=%u hp=%u damage=%u lethal=%d%s", e.netId, hp,
+                 sentDamage, sentLethal ? 1 : 0, followKill ? " (kill follow-up)" : "");
 #endif
     }
 

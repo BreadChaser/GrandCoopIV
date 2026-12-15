@@ -8,7 +8,7 @@ game install and the live server (UDP/4499) are never touched. Linux only.
 R=tools/playtest/rig.sh
 $R build                         # dev build of the current checkout (test hotkeys on)
 $R prepare ~/.local/share/grand-coop-iv/playtests/checkpoints/voice-work/uncle-vlad-complete.save
-$R start &                       # runs until `rig.sh stop` or GCIV_RIG_MAX_MIN (90)
+$R start &                       # runs until `rig.sh stop` or GCIV_RIG_MAX_MIN (90); start re-copies the latest `build` payload
 $R status                        # both clients log "Welcome" once connected (~1-2 min)
 $R shot MissionHost look         # -> $GCIV_RIG/captures/MissionHost-look.png
 $R hold MissionHost 2 w          # hold W for 2 s
