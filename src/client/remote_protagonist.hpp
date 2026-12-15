@@ -88,8 +88,10 @@ public:
         const auto action = Policy::SelectSlot(slots, ped_ != 0, parked_, info_, episode_, episode);
         if (action == Policy::SlotAction::Reject) return Fail("occupied or changed slot");
         if (!ResolveGroups()) return Fail("CE player group signatures unavailable");
+        if (!PreparePad(table_, local)) return Fail("neutral pad unavailable, check ASI version and CE signatures");
         if (action == Policy::SlotAction::Reuse) {
-            if (!Owns(ped_, local)) return Fail("parked player identity mismatch");
+            if (!Owns(ped_, local) || !BindPad(table_, local, ped_, info_))
+                return Fail("parked player identity or pad mismatch");
         } else {
             if (!Resolve(table_)) return Fail("CE player factory or pools unavailable");
             if (!Read(table_, slots) || !Linked(local, slots[0], 0) || iv::GetPlayerId() != 0 ||
@@ -111,8 +113,11 @@ public:
             ped_ = candidate;
             info_ = slots[1];
             episode_ = episode;
+            // Supply a pad as soon as both links are verified. Even a
+            // parked player needs one if the placement checks below fail.
+            const bool bound = BindPad(table_, local, ped_, info_);
             iv::SetPlayerControl(Policy::kSlot, false);
-            if (!Owns(ped_, local) || !AddToWorld(local, obj, x, y, z) || !Owns(ped_, local)) {
+            if (!bound || !Owns(ped_, local) || !AddToWorld(local, obj, x, y, z) || !Owns(ped_, local)) {
                 // The slot exists now: never leave a half-placed player visible in the world.
                 Park(ped_);
                 return Fail("controller or placement check failed");

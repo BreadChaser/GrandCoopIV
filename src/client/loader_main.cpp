@@ -1,4 +1,5 @@
 #include "iv_hooks.hpp"
+#include "ce_remote_pad.hpp"
 #include "iv_natives.hpp"
 #include "config.hpp"
 #include "ui_theme.hpp"
@@ -190,6 +191,7 @@ private:
     void OnGameTick() {
         if (shuttingDown_.load()) return;
         if (inTick_.exchange(true)) return;
+        CeRemotePad::BeginFrame();
 
         uint32_t nowMs = GetTickCount();
 

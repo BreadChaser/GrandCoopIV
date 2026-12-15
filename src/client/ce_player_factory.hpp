@@ -1,13 +1,15 @@
 #pragma once
 
 #include "iv_natives.hpp"
+#include "ce_player_memory.hpp"
+#include "ce_remote_pad.hpp"
 #include "../shared/remote_protagonist_policy.hpp"
 
 namespace gciv {
 
 // CE's script wrapper can only bootstrap the local player. Resolve the engine
 // calls beneath it once per creation, keeping every allocation inside GTA IV.
-class CePlayerFactory {
+class CePlayerFactory : protected CePlayerMemory {
     using Policy = policy::RemoteProtagonistPolicy;
     using ModelIndex = int (__cdecl*)(uint32_t);
     using Create = uintptr_t (__cdecl*)(const uint8_t*, int, int, int);
@@ -15,13 +17,6 @@ class CePlayerFactory {
     using Place = bool (__cdecl*)(uintptr_t, const float*);
 
 public:
-    template<typename T>
-    static bool Read(uintptr_t address, T& value) {
-        return address >= 0x10000u &&
-               ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
-                                 &value, sizeof(value), nullptr) != 0;
-    }
-
     static bool Linked(iv::Ped ped, uintptr_t info, int index) {
         const auto obj = reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(ped));
         uintptr_t owner = 0, back = 0;
@@ -91,11 +86,7 @@ public:
                                   "83 C4 0C 84 C0 75 32");
         const auto model = Unique("8B 44 24 04 89 44 24 04 66 A1 ? ? ? ? 66 85 C0 74 2A 68 ? ? ? ? "
                                   "0F B7 C0 6A 08 50");
-        // The player movement task queries a pad even when control is off.
-        const auto inputTask = Unique("C7 47 74 00 00 00 00 8B CE E8 ? ? ? ? F3 0F 10 47 78 57 51");
-        const auto getPad = Unique("80 B9 18 02 00 00 00 75 0D 80 B9 19 02 00 00 00 0F 85 ? ? ? ? 33 C0 C3");
-        if (!inputTask || !getPad || Target(inputTask + 9) != getPad ||
-            !Unique("0F B6 01 88 87 18 02 00 00 0F B6 41 01 88 87 19 02 00 00")) return false;
+        if (!Unique("0F B6 01 88 87 18 02 00 00 0F B6 41 01 88 87 19 02 00 00")) return false;
         if (!site || !factory || !createdBy || !place || !model ||
             Target(site + 0x14) != factory || Target(site + 0x22) != createdBy ||
             Target(site + 0x7a) != place || Target(Target(place + 7) + 0x10, 0xe9) != model ||
@@ -106,6 +97,18 @@ public:
         place_ = reinterpret_cast<Place>(place);
         modelIndex_ = reinterpret_cast<ModelIndex>(model);
         return true;
+    }
+
+    bool PreparePad(uintptr_t table, iv::Ped local) {
+        const auto loader = GetModuleHandleW(L"GrandCoopIV.asi");
+        if (!loader) return false;
+        bindPad_ = reinterpret_cast<BindRemotePad>(
+            reinterpret_cast<void*>(GetProcAddress(loader, "GCIV_BindRemotePadV1")));
+        return bindPad_ && bindPad_(table, local, 0, 0);
+    }
+
+    bool BindPad(uintptr_t table, iv::Ped local, iv::Ped ped, uintptr_t info) const {
+        return bindPad_ && bindPad_(table, local, ped, info);
     }
 
     uintptr_t Construct() const {
@@ -124,36 +127,12 @@ public:
         if (!Read(obj + 0x218, flags) ||
             !Policy::CanBindPad(me, obj, Word(me), Word(obj), flags,
                                 iv::IsPlayerControlOn(0), iv::IsPlayerControlOn(Policy::kSlot))) return false;
-        // Only after construction, allow the pad lookup to return a valid
-        // controller. Keep +0x219 set for the player wardrobe/render path.
-        *reinterpret_cast<uint8_t*>(obj + 0x218) = 0;
+        // Leave both network and wardrobe flags untouched.
         setCreatedBy_(obj, 2);
         return place_(obj, pos);
     }
 
 private:
-    static uintptr_t Unique(const char* pattern) {
-        const auto exe = GetModuleHandleW(nullptr);
-        const auto hits = PatternScan::FindAll(exe, pattern);
-        MEMORY_BASIC_INFORMATION page{};
-        if (hits.size() != 1 || !VirtualQuery(reinterpret_cast<void*>(hits[0]), &page, sizeof(page)) ||
-            page.AllocationBase != exe || !(page.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
-                                                           PAGE_EXECUTE_WRITECOPY))) return 0;
-        return hits[0];
-    }
-
-    static uintptr_t Word(uintptr_t address) {
-        uintptr_t value = 0;
-        return Read(address, value) ? value : 0;
-    }
-
-    static uintptr_t Target(uintptr_t call, uint8_t opcode = 0xe8) {
-        uint8_t instruction = 0;
-        int32_t displacement = 0;
-        if (!Read(call, instruction) || instruction != opcode || !Read(call + 1, displacement)) return 0;
-        return call + 5 + displacement;
-    }
-
     static bool PoolAvailable(uintptr_t operand) {
         fwBasePool pool{};
         if (!Read(Word(Word(operand)), pool) || !pool.m_bAllocated || !pool.m_aStorage ||
@@ -181,6 +160,7 @@ private:
     }
 
     using SetupGroup = void (__thiscall*)(uintptr_t);
+    BindRemotePad bindPad_ = nullptr;
     SetupGroup setupGroup_ = nullptr;
     uintptr_t groups_ = 0;
     Create create_ = nullptr;

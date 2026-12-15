@@ -68,6 +68,19 @@ int main() {
           !P::CanBindPad(1, 2, 3, 3, 0x0001, true, false) &&
           !P::CanBindPad(1, 2, 3, 3, 0x0101, false, false) &&
           !P::CanBindPad(1, 2, 3, 3, 0x0101, true, true), "reject wrong flags or control ownership");
+    check(P::RouteNeutralPad(2, 2, 20, 20, 10, 20, 2, 1), "verified remote uses the neutral pad");
+    check(!P::RouteNeutralPad(1, 2, 10, 20, 10, 20, 2, 1) &&
+          !P::RouteNeutralPad(2, 2, 20, 20, 20, 20, 2, 1) &&
+          !P::RouteNeutralPad(2, 2, 20, 20, 10, 20, 2, 0), "never redirect the local player");
+    check(!P::RouteNeutralPad(2, 0, 20, 20, 10, 20, 2, 1) &&
+          !P::RouteNeutralPad(2, 3, 20, 20, 10, 20, 2, 1) &&
+          !P::RouteNeutralPad(2, 2, 21, 20, 10, 20, 2, 1) &&
+          !P::RouteNeutralPad(2, 2, 20, 20, 10, 21, 2, 1) &&
+          !P::RouteNeutralPad(2, 2, 20, 20, 10, 20, 3, 1),
+          "recycled handle, slot or broken reciprocal links retain CE routing");
+    check(P::RemoteTaskReadsLocal(true, 10, 10) && !P::RemoteTaskReadsLocal(false, 10, 10) &&
+          !P::RemoteTaskReadsLocal(true, 21, 10) && !P::RemoteTaskReadsLocal(true, 0, 0),
+          "only local-pad reads nested inside the remote task are neutral");
     using Action = P::SlotAction;
     P::Slots slots{};
     check(P::SelectSlot(slots, false, false, 0, -1, 0) == Action::Reject, "missing local player");

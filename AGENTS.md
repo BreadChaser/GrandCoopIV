@@ -23,7 +23,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `persist_policy.hpp` — debounce and "safe to report" rules for saving a Partner's loadout and worn outfit on the server (`test_loadout_persist.cpp`).
   - `mission_blip_policy.hpp` — contact sprites, waypoint deduplication and mission objective fallback.
   - `mission_fade_policy.hpp` — measures continuous gameplay fades outside native scenes.
-  - `remote_protagonist_policy.hpp` — Host eligibility, player slot ownership and ordered HWRD outfits (`test_remote_protagonist.cpp`).
+  - `remote_protagonist_policy.hpp` — Host eligibility, player slot ownership, pad routing and ordered HWRD outfits (`test_remote_protagonist.cpp`).
   - `remote_anim_policy.hpp` — player pose, vehicle entry, climb, cover, and ragdoll rules.
   - `ped_combat_policy.hpp` — partner hit attribution, kill follow-up, host damage, and NPC retaliation bounds.
   - `player_damage_policy.hpp` — friendly-fire relay, respawn and damage-source rules.
@@ -67,6 +67,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `weapon_sync_helper.hpp` — `WeaponSyncHelper`, `SnapshotPedWeapons`,
     `RestorePedWeapons`: Host -> Partner 8-slot weapon acquisition/ammo sync over
     `@SYS:WPN:` and full-loadout preservation across model swaps/cutscenes.
+  - `ce_player_memory.hpp` — common CE signature, call target and memory checks.
+  - `ce_remote_pad.hpp` — permanent ASI player input routing and optional payload binding export.
   - `ce_player_factory.hpp` — CE player factory signatures, pool and mode checks, construction, group setup and placement.
   - `remote_protagonist.hpp` — CE player-slot creation, validation, parking and reload recovery. See `docs/archive/niko-remote-model.md`.
   - `remote_player_sync.hpp` — remote player spawning, pose interpolation,

@@ -1,10 +1,10 @@
 # Remote story protagonist on Complete Edition 1.2.0.59
 
-The Partner uses a stand-in by default. The experimental player slot can
-respond to the Partner's movement and firing inputs even with slot 1 control
-disabled. Existing explicit settings are preserved. To turn the experiment
-off, set `RemoteProtagonist=false` under `[GrandCoopIV]` in the Partner's
-`plugins/GrandCoopIV.ini` and restart GTA IV. The Host needs no setting.
+The Partner tries the Host's story character by default with the current
+ASI. Older loaders and failed preflight checks use the stand-in. Existing
+explicit settings are preserved. To opt out, set `RemoteProtagonist=false`
+under `[GrandCoopIV]` in the Partner's `plugins/GrandCoopIV.ini` and restart
+GTA IV. The Host needs no setting.
 
 ## Evidence
 
@@ -74,16 +74,16 @@ The payload uses unique signatures and checks the call targets at runtime.
 - Verify the returned pointer against `GET_PLAYER_CHAR(1)`, both reciprocal
   links and the original local identity. Disable control on slot 1 using
   `SET_PLAYER_CONTROL`. Check distinct pool addresses, identical player
-  vtables, the initial flags, and opposite control states. Only then clear
-  the remote ped's byte at +0x218. Keep +0x219 set. This allows the game
-  to obtain a valid pad without changing the local slot or its control
-  setting. Use the game's created-by setter
+  vtables, the initial flags, and opposite control states. Keep
+  the original network and wardrobe flags. Before placement the loader
+  checks that the local and remote pad lookups return the live and disabled
+  pads respectively. Use the game's created-by setter
   (0x9F1260) and placement routine (0x93DF10) with the Host's center position.
   Check model, local control, and health before playback. On rejection,
   use the existing episode proxy or styled multiplayer ped. All NPC paths
   reject the player hash.
 
-### Why the flags change after construction
+### Construction flags and earlier experiments
 
 - `{0,0}` enters group setup in the player constructor before +0x22C
   exists. The rig faulted at 0xB4B6D8 and then crashed outside the tick.
@@ -101,6 +101,39 @@ The payload uses unique signatures and checks the call targets at runtime.
   provide a separate input context like IV:MP. The input check below
   showed the Partner's input moving both characters, including after a
   reconnect. Network corrections can hide this in screenshots.
+
+### Separate input on CE
+
+The pad lookup at 0xA2AC00 jumps to 0x8F6580, which tests the **local**
+index, info +0x4C8 and ped +0xA70. There is no per-player pointer on this
+path. CE initializes four 0x3A84-byte pads at 0x8F6648, then explicitly
+resets the control-off pad (0x1185C08 via 0x8F0600). Its analog entries
+need 0x80 at rest. A zero-filled buffer would also lack the input history
+objects. The poll loop at 0x8F6D98 stops before this pad. The subsequent
+call at 0x8F6DBF copies four device metadata bytes only.
+
+The permanent ASI verifies the movement call, pad lookup, global getter,
+player table, device loop and metadata copy. It checks the vtable from
+the constructor at 0xA29180 against the live local ped, verifies +0x74
+(0xA2B580) and both calls to the base ped update at 0x9ECF50. This is
+the role of the player hook in [IV:MP KeySync](https://github.com/Neproify/ivmultiplayer/blob/e9fadfc74a87f0d1d232f507b2e0bbdf22a1ab52/Client/Core/KeySync.cpp).
+Here neither the local index nor a live pad is overwritten.
+
+- The ASI routes GetPad for the reserved handle to the engine's disabled
+  pad. Validate pool generation, table ownership, slot byte and reciprocal
+  links. Preserve the original flag tests and getter for other peds.
+- The first rig experiment with only that change stopped movement but
+  still showed 20 remote firing frames for 20 local ones. Preserving both
+  creation flags alone gave the same result. Helpers at 0xA721B0 and
+  0xA72600 ask for the local ped at 0x93EBF0 even during remote tasks.
+  Scope those local pad reads to the remote player's update using Windows
+  thread-local storage. Restore the prior context on return, including
+  nested player updates. Reset a stale context at the next loader tick.
+- Install only on demand before creation. Keep both hooks and the single
+  reservation in the pinned ASI so parked tasks still get a valid pad
+  while a payload is unloaded. An older ASI lacks the optional export and
+  the payload declines creation. An explicit opt-out on a fresh process
+  installs neither hook. Restart to remove an existing reservation.
 
 ### CE player groups and cars
 
@@ -247,12 +280,49 @@ control. The Host was idle during the Partner input tests.
 
 These checks do not cover a pause-menu save load or live episode switch.
 
+### Pad isolation check, 2026-12-15
+
+The Uncle Vlad rig used the Partner override and logged positions and
+shooting state before correction on every playback tick. The scoped
+trial started with both welcomes by 13:05:29.462. Slot 1 was ped 4867.
+Through 13:15:42.044 neither client showed a fault, guard recovery or
+player-slot fallback.
+
+- From 13:06:22.023 to 13:07:27.031 the Partner walked, sprinted, aimed,
+  fired, entered a taxi, drove 33.46 m and got out. The Partner reached
+  (1380.226, 103.700). All 2,565 samples put Niko and the idle Host at
+  (1335.347, 115.415). The Partner logged 156 aiming and 20 firing
+  frames, Niko zero firing frames. Slot 1 control stayed off.
+- After the Host walked 5.26 m, Niko reached (1337.973, 110.825) for a
+  Host position of (1337.940, 110.842). Host fire produced 30 remote
+  firing frames and none for the Partner. After regroup following a
+  Host respawn, a Host drive with the Partner riding along took Niko from
+  (1238.572, -89.654) to (1241.685, -167.107). Passenger movement and
+  exit left Niko seated. The Host's exit returned him to the street.
+- Partner payload unload parked 4867 at 13:11:13.359. Loading it again
+  recovered the reservation and reused it at 13:11:30.494. Host
+  disconnect and return at 13:13:49–53 changed the local ped from
+  7170 to 9237. Another 16 Partner firing frames left 4867 stationary
+  at (1242.881, -170.040) with zero remote firing frames.
+
+A fresh profile with no override created 5635 at 13:17:10.731 after
+adding the frame reset and stale-reservation checks. In the crowded room,
+backing into Niko shifted him by 0.35 m. The next stationary firing test
+logged 10 Partner firing frames and zero for Niko. Outside, over 585
+samples the Partner moved 11.22 m and fired on 17 frames while both Niko
+and the Host stayed at (1335.347, 115.415), with no remote shots. Host
+movement, firing and driving then produced 30 remote firing frames and
+a seated remote driver. Switching live to the release payload recovered
+and reused 5635 at 13:19:06.234. A clean release run with an explicit
+opt-out used the stand-in (0x879495E2) at 13:19:59.559. The packaged
+ASI and payload with no override created 7427 at 13:21:26.782.
+
 ## In-game check
 
 1. Use a disposable save with autosave off, matching episodes, and a Partner
-   wearing an MP model. For this test only, set `RemoteProtagonist=true`
-   on the Partner and restart. Meet on foot.
-   Look in `plugins/GrandCoopIV.log` for `RemoteProtagonist: experimental slot enabled`,
+   wearing an MP model. Use the current ASI and a fresh Partner
+   profile or set `RemoteProtagonist=true` and restart. Meet on foot.
+   Look in `plugins/GrandCoopIV.log` for `RemoteProtagonist: slot enabled`,
    `player table candidates=… verified=1`, `requesting slot=1`, then
    `created slot=1 group=1 ped=… local=… episode=… model=0x6F0783F5`. Verify distinct
    handles and unchanged Partner controls, character and camera.

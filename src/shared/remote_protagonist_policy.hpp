@@ -111,6 +111,21 @@ struct RemoteProtagonistPolicy {
                flags == 0x0101 && localControl && !remoteControl;
     }
 
+    // The loader keeps the original handle across payload swaps. A recycled
+    // pool entry, a new owner or a local player must take CE's normal path.
+    static bool RouteNeutralPad(uintptr_t caller, uintptr_t resolved, uintptr_t owner,
+                                uintptr_t reserved, uintptr_t localInfo, uintptr_t slotInfo,
+                                uintptr_t back, int index) {
+        return caller && caller == resolved && reserved && owner == reserved &&
+               localInfo != reserved && slotInfo == reserved && back == caller && index == kSlot;
+    }
+
+    // Some CE player tasks ask for the local pad during remote processing.
+    // Only redirect that nested read on the thread updating our player.
+    static bool RemoteTaskReadsLocal(bool processingRemote, uintptr_t callerInfo, uintptr_t localInfo) {
+        return processingRemote && localInfo && callerInfo == localInfo;
+    }
+
     static bool ValidVariation(uint32_t draw, uint32_t tex, uint32_t draws, uint32_t textures) {
         return draw < draws && tex < (textures ? textures : 1u);
     }

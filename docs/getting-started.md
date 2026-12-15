@@ -263,10 +263,12 @@ The server has no authentication, so publish the port only on a LAN or a VPN.
      preset, and choose **Save &amp; Sync Profile**.
    - The **Mission Host** always plays as **Niko**, **Johnny**, or **Luis** so
      Story Mode mission triggers and cutscenes fire reliably.
-   - Partners see a stand-in for the Host by default. The experimental story
-     model can respond to the Partner's movement and firing inputs. If you
-     previously enabled it, set `RemoteProtagonist=false` under
-     `[GrandCoopIV]` in the Partner's `plugins/GrandCoopIV.ini` and restart GTA IV.
+   - Partners with the current `GrandCoopIV.asi` see the Host's story
+     character by default when both players are in the same episode.
+     Older loaders and unsupported game builds use a stand-in. Existing
+     settings are preserved. To choose the stand-in, set
+     `RemoteProtagonist=false` under `[GrandCoopIV]` in the Partner's
+     `plugins/GrandCoopIV.ini` and restart GTA IV.
    - Press **`F8`** as a Partner to hop into an open seat in the Host's vehicle
      (or request a synced Wingman ride if the car is full).
    - Press **`F7`** for the full co-op menu (Claim/Pass Host, Summon All
