@@ -117,12 +117,9 @@ public:
         iv::GetCharHealth(t.handle, &hp);
         const float dist = Math::Dist3D(mx, my, mz, t.x, t.y, t.z);
         iv::SetCharHeading(me, P::HeadingTo(mx, my, t.x, t.y));
-        // Start 0.6 m toward the target at chest height so the bullet cannot hit the shooter;
-        // end at head height (ped coordinates are about waist height).
-        const float dx = t.x - mx, dy = t.y - my;
-        const float flat = std::sqrt(dx * dx + dy * dy);
-        const float ux = flat > 0.01f ? dx / flat : 0.0f, uy = flat > 0.01f ? dy / flat : 1.0f;
-        iv::FireSingleBullet(mx + ux * 0.6f, my + uy * 0.6f, mz + 0.3f, t.x, t.y, t.z + 0.6f, 200u);
+        // Fire the player's own weapon at the target's chest so the hit is owned by the local
+        // player (the Partner hit capture needs HasCharBeenDamagedByChar(target, localPed)).
+        iv::FirePedWeapon(me, t.x, t.y, t.z + 0.2f);
         GCIV_LOG("Playtest: aimshot ped %d dist %.1f hp %u%s", static_cast<int>(t.handle), dist, hp,
                  t.replica ? " replica" : "");
         shots_.push_back({t.handle, hp, nowMs ? nowMs : 1u});

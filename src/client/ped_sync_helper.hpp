@@ -1056,6 +1056,12 @@ public:
         const bool localDamage = iv::HasCharBeenDamagedByChar(e.handle, localPed, false);
         const auto hit = policy::PedCombatPolicy::CaptureHit(e.lastKnownHealth, hp, e.lastKnownDead,
                                                              dead, localDamage);
+#if defined(GCIV_DEV_TELEMETRY)
+        if (!localDamage && !e.lastKnownDead && (hp < e.lastKnownHealth || dead)) {
+            GCIV_LOG("Combat: replica net=%u hp %u->%u dead=%d not attributed to local player",
+                     e.netId, e.lastKnownHealth, hp, dead ? 1 : 0);
+        }
+#endif
         e.lastKnownHealth = hp;
         e.lastKnownDead = dead;
         if (localDamage) iv::ClearCharLastDamageEntity(e.handle);

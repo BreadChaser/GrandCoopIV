@@ -481,6 +481,10 @@ inline bool HasCharBeenDamagedByChar(Ped ped, Ped attacker, bool unknownFalse = 
 inline void ClearCharLastDamageEntity(Ped ped) {
     Call<void>(0x0AB9317Bu, ped);
 }
+// FIRE_PED_WEAPON: the ped fires its current weapon at a world point; damage is owned by the ped.
+inline void FirePedWeapon(Ped ped, float x, float y, float z) {
+    Call<void>(0x25BB7D67u, ped, x, y, z);
+}
 inline void FireSingleBullet(float x1, float y1, float z1, float x2, float y2, float z2, uint32_t damage = 1) {
     Call<void>(0x30975326u, x1, y1, z1, x2, y2, z2, damage);
 }
