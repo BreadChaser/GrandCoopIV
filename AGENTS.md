@@ -13,6 +13,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `deferred_gameplay_packets.hpp` — reliable gameplay events held while the game is loading or recovering.
   - `scripted_camera_policy.hpp` — scripted-camera pose bounds and partner viewing limits.
   - `mission_ped_outfit.hpp` — accumulates mission NPC clothing samples from PedBatch and reapplies them on respawn.
+  - `mission_warp_policy.hpp` — F7 "Warp To Mission Objective": foot / vehicle-with-passengers / refuse (companion would be left behind) and road-node destination (`test_mission_warp.cpp`).
   - `ride_along_policy.hpp` — F8 ride-along: "truly seated" check, press outcome, pending-ride wait for the Host car replica (`test_ride_along.cpp`).
   - `cutscene_policy.hpp` — HUD/hotkey cutscene gate (`test_hud_cutscene.cpp`), cutscene transitions, names, room selection, Partner ped prepare/restore rules and Wingman F8 feedback rules (`test_partner_freeze.cpp`).
   - `sync_policies.hpp` / `conversation_policy.hpp` / `remote_roster_policy.hpp` — pure,
@@ -107,7 +108,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `mission_vehicle_seats.hpp` / `src/shared/mission_seat_policy.hpp` — story seat claims and partner seat changes.
   - `char_studio.hpp` — partner character profile editor & sync, plus the worn-outfit watcher that saves clothes changed outside the studio.
   - `loadout_persist.hpp` — Partner weapons saved per username on the server: reports the loadout (`@SYS:LDO:`), receives the saved one (`@SYS:LDS:`) and restores it through `WeaponSyncHelper::SetSavedLoadout`.
-  - `playtest_hotkeys.hpp` / `src/shared/playtest_jump_policy.hpp` / `src/shared/playtest_aim_policy.hpp` — rig-only hotkeys (`GCIV_PLAYTEST`): Ctrl+F4 aim shot (either role; Partner prefers synced replica peds; result logged 0.6 s later; target choice, key latch and arena sizing in the aim policy), Ctrl+F7/F8 Host enemy arena spawn/clear, Ctrl+F5 give an SMG, Ctrl+F6 autodrive to objective, Ctrl+F11 car, Ctrl+F12 jump to next mission blip.
+  - `playtest_hotkeys.hpp` / `src/shared/playtest_jump_policy.hpp` / `src/shared/playtest_aim_policy.hpp` / `src/shared/playtest_drive_policy.hpp` — rig-only hotkeys (`GCIV_PLAYTEST`): Ctrl+F4 aim shot (either role, on foot; head-bone burst of up to 3 shots at visible peds; Partner prefers synced replica peds; result logged 0.6 s after the last shot; target choice, burst rule, key latch and arena sizing in the aim policy), Ctrl+F7/F8 Host enemy arena spawn/clear, Ctrl+F5 give an SMG, Ctrl+F6 autodrive to objective (enters the nearest car first; left-car rule in the drive policy), Ctrl+F11 car, Ctrl+F12 jump onto the exact centre of the next mission blip.
   - `hud_menu.hpp` — F7 co-op menu, F6 studio menu, top status pill, toasts.
   - `net_client.hpp` — UDP client (connect, reliable sends, ping).
   - `config.hpp` — `GrandCoopIV.ini` load/save.

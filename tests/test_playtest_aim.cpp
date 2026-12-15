@@ -31,6 +31,14 @@ int main() {
     // Result delay.
     assert(!P::ResultDue(1000, 1599) && P::ResultDue(1000, 1600));
 
+    // Burst: another shot only while unhurt, alive, under the cap and after the gap.
+    assert(!P::NeedsAnotherShot(1, 200, 200, false, 1000, 1249));
+    assert(P::NeedsAnotherShot(1, 200, 200, false, 1000, 1250));
+    assert(P::NeedsAnotherShot(2, 200, 200, false, 1000, 1300));
+    assert(!P::NeedsAnotherShot(3, 200, 200, false, 1000, 2000));
+    assert(!P::NeedsAnotherShot(1, 200, 150, false, 1000, 2000));
+    assert(!P::NeedsAnotherShot(1, 200, 200, true, 1000, 2000));
+
     // Arena sizing and ring.
     assert(P::ArenaToSpawn(0) == 3 && P::ArenaToSpawn(4) == 2 && P::ArenaToSpawn(6) == 0 && P::ArenaToSpawn(9) == 0);
     for (size_t i = 0; i < 3; ++i) {

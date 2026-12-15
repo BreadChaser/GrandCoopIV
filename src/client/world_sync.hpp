@@ -633,6 +633,11 @@ public:
         fadeRegroup_.Begin(x, y, z, vehNetId, seatIdx, nowMs);
     }
 
+    // Fade, then move the local player's vehicle (and everyone in it) to x,y,z.
+    void BeginVehicleWarp(float x, float y, float z, float heading, uint32_t nowMs) {
+        fadeRegroup_.BeginVehicle(x, y, z, heading, nowMs);
+    }
+
     // --- Main Per-Tick Update ---
     void Tick(uint32_t nowMs, float dt, NetClient& net, CharStudio& studio, const ClientConfig& cfg) {
         remoteSync_.RecoverProtagonist();

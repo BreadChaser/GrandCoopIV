@@ -39,6 +39,15 @@ struct PlaytestAimPolicy {
     static constexpr uint32_t kResultDelayMs = 600;
     static bool ResultDue(uint32_t shotMs, uint32_t nowMs) { return nowMs - shotMs >= kResultDelayMs; }
 
+    // Burst: the first shot may miss, so up to kMaxShots are fired kShotGapMs apart until the
+    // target's health drops (or it dies / vanishes). ResultDue counts from the last shot.
+    static constexpr int kMaxShots = 3;
+    static constexpr uint32_t kShotGapMs = 250;
+    static bool NeedsAnotherShot(int fired, uint32_t hpBefore, uint32_t hpNow, bool gone, uint32_t lastShotMs, uint32_t nowMs) {
+        if (gone || fired >= kMaxShots || hpNow < hpBefore) return false;
+        return nowMs - lastShotMs >= kShotGapMs;
+    }
+
     // Arena: how many enemies one press adds, given how many are still alive.
     static constexpr size_t kArenaBatch = 3, kArenaMax = 6;
     static size_t ArenaToSpawn(size_t alive) { return alive >= kArenaMax ? 0 : std::min(kArenaBatch, kArenaMax - alive); }

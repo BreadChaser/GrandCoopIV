@@ -246,6 +246,8 @@ public:
         float    x = 0, y = 0, z = 0;
         uint32_t vehNetId      = 0;
         int8_t   seatIndex     = -2;
+        bool     warpVehicle   = false; // move the player's own vehicle (with everyone in it)
+        float    heading       = 0;
     };
 
     void Begin(float x, float y, float z, uint32_t vehNetId, int8_t seatIdx, uint32_t nowMs) {
@@ -257,8 +259,18 @@ public:
         state_.z         = z;
         state_.vehNetId  = vehNetId;
         state_.seatIndex = seatIdx;
+        state_.warpVehicle = false;
+        state_.heading = 0;
         iv::RequestCollisionAtPosn(x, y, z);
         iv::DoScreenFadeOut(250);
+    }
+
+    // Same fade, but the player's current vehicle is moved with all its occupants (NPC passengers
+    // included) instead of the player alone. Falls back to a plain warp if he is no longer in a car.
+    void BeginVehicle(float x, float y, float z, float heading, uint32_t nowMs) {
+        Begin(x, y, z, 0, -2, nowMs);
+        state_.warpVehicle = true;
+        state_.heading = heading;
     }
 
     void Tick(uint32_t nowMs, iv::Ped localPed, const VehicleLookup& lookup,
@@ -288,7 +300,17 @@ public:
             if (iv::IsScreenFadedOut() || (nowMs - state_.startMs >= 400)) {
                 iv::RequestCollisionAtPosn(state_.x, state_.y, state_.z);
                 bool seated = false;
-                if (state_.vehNetId != 0 && state_.seatIndex >= 0) {
+                if (state_.warpVehicle && iv::IsCharInAnyCar(localPed)) {
+                    iv::Vehicle own = 0;
+                    iv::StoreCarCharIsInNoSave(localPed, &own);
+                    if (iv::DoesVehicleExist(own)) {
+                        iv::SetCarCoordinates(own, state_.x, state_.y, state_.z);
+                        iv::SetCarHeading(own, state_.heading);
+                        iv::SetCarOnGroundProperly(own);
+                        seated = true;
+                    }
+                }
+                if (!seated && state_.vehNetId != 0 && state_.seatIndex >= 0) {
                     iv::Vehicle v = lookup(state_.vehNetId);
                     if (iv::DoesVehicleExist(v)) {
                         seated = iv::IsCharInCar(localPed, v);

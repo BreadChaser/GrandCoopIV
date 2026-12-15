@@ -155,7 +155,7 @@ public:
             } else if (kF5) {
                 PlaytestHotkeys::Instance().GiveTestWeapon(playtestToast);
             } else if (kF6) {
-                if (net.IsHost()) PlaytestHotkeys::Instance().ToggleAutoDrive(playtestToast, playerBlips);
+                if (net.IsHost()) PlaytestHotkeys::Instance().ToggleAutoDrive(nowMs, playtestToast, playerBlips);
             } else if (kF7) {
                 if (net.IsHost()) PlaytestHotkeys::Instance().SpawnArena(nowMs, playtestToast);
             } else if (kF8) {
@@ -759,7 +759,7 @@ private:
             { "Summon All Players To Me", conn ? "" : "Offline", false, !conn,
               "Pulls all connected teammates straight to your location." },
             { "Warp To Mission Objective", "", false, false,
-              "Teleports you to the active mission objective blip." },
+              "Teleports you (and your car with passengers) to the active mission objective." },
             { "Pull Nearest Vehicle",     "", false, false,
               "Brings the closest vehicle in front of you, repaired & unlocked." },
             { "<<< Back to Main Menu",    "ESC", true, false, "" },
@@ -772,7 +772,7 @@ private:
         if (act == 10) {
             switch (selectedIdx_) {
                 case 0: CloseMenu(); ride.SummonAllPlayers(net, world); break;
-                case 1: CloseMenu(); ride.WarpToMissionObjective(world, nowMs); break;
+                case 1: CloseMenu(); ride.WarpToMissionObjective(world, net.IsHost(), nowMs); break;
                 case 2: CloseMenu(); ride.PullNearestMissionVehicle(); break;
                 case 3: OpenMenu(ActiveMenu::CoopMain); break;
                 default: break;

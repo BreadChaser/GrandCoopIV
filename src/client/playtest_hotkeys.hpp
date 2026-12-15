@@ -8,6 +8,7 @@
 #include "iv_hooks.hpp"
 #include "../shared/playtest_aim_policy.hpp"
 #include "../shared/playtest_jump_policy.hpp"
+#include "../shared/playtest_drive_policy.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -45,10 +46,11 @@ public:
         }
         const size_t i = P::NextIndex(jumpPresses_++, targets.size());
         const P::Target& t = targets[i];
-        // Land beside a contact marker (walking in starts the mission), but dead centre on an
-        // objective so the mission script's locate check sees the arrival.
-        const float side = policy::MissionBlipPolicy::IsContact(t.sprite) ? 3.0f : 0.0f;
-        jump_ = {t.x + side, t.y, t.z, nowMs ? nowMs : 1u};
+        // Dead centre on contact markers and objectives alike: the mission script's locate check
+        // only fires once the Host stands on the exact centre. Contacts also get a heading toward
+        // open road, so he does not end up facing a wall.
+        jump_ = {t.x, t.y, t.z, nowMs ? nowMs : 1u};
+        jumpFaceRoad_ = policy::MissionBlipPolicy::IsContact(t.sprite);
         WarpLocal(jump_.x, jump_.y, jump_.z + 1.0f);
         char msg[96];
         std::snprintf(msg, sizeof(msg), "Playtest: jump %u/%u to sprite %u (%.0f, %.0f)",
@@ -81,8 +83,8 @@ public:
         toast("Playtest: SMG given.");
     }
 
-    // Ctrl+F4: either role. Face the nearest living ped (not a co-op player) and fire one real
-    // bullet at its head, so the game's own damage path runs and the Partner-kill sync gets tested.
+    // Ctrl+F4: either role, on foot. Face the nearest visible living ped (not a co-op player),
+    // arm the player if he has no gun, and fire up to 3 real bullets at its head bone, so the game's own damage path runs and the Partner-kill sync gets tested.
     // isReplica: Partner only, true for a synced copy of a Host ped; those are preferred over
     // local ambient peds (ambient peds are not shared, so a kill on one proves nothing).
     void AimShot(uint32_t nowMs, const ToastFn& toast, const std::vector<iv::Ped>& remotePeds,
@@ -93,23 +95,30 @@ public:
             GCIV_LOG("Playtest: aimshot no target");
             return;
         }
+        if (iv::IsCharInAnyCar(me)) { // FIRE_PED_WEAPON does nothing from the driver seat
+            GCIV_LOG("Playtest: aimshot no target (Host is in a car)");
+            toast("Playtest: aimshot needs the Host on foot.");
+            return;
+        }
         float mx = 0, my = 0, mz = 0, mh = 0;
         iv::GetCharCoordinates(me, &mx, &my, &mz);
         iv::GetCharHeading(me, &mh);
         std::vector<iv::Ped> all;
         iv::GetAllPedHandles(all);
         std::vector<P::Candidate> cands;
+        int blocked = 0;
         for (iv::Ped p : all) {
             if (p == me || iv::IsCharDead(p)) continue;
             if (std::find(remotePeds.begin(), remotePeds.end(), p) != remotePeds.end()) continue;
+            if (!iv::HasCharSpottedChar(me, p)) { ++blocked; continue; } // behind a wall / out of sight
             float x = 0, y = 0, z = 0;
             iv::GetCharCoordinates(p, &x, &y, &z);
             cands.push_back({p, x, y, z, isReplica && isReplica(p)});
         }
         const int idx = P::Choose(mx, my, mz, mh, cands);
         if (idx < 0) {
-            GCIV_LOG("Playtest: aimshot no target");
-            toast("Playtest: aimshot found no ped within 40 m.");
+            GCIV_LOG("Playtest: aimshot no target (%d ped(s) without line of sight)", blocked);
+            toast("Playtest: aimshot found no visible ped within 40 m.");
             return;
         }
         const P::Candidate& t = cands[static_cast<size_t>(idx)];
@@ -117,12 +126,19 @@ public:
         iv::GetCharHealth(t.handle, &hp);
         const float dist = Math::Dist3D(mx, my, mz, t.x, t.y, t.z);
         iv::SetCharHeading(me, P::HeadingTo(mx, my, t.x, t.y));
-        // Fire the player's own weapon at the target's chest so the hit is owned by the local
-        // player (the Partner hit capture needs HasCharBeenDamagedByChar(target, localPed)).
-        iv::FirePedWeapon(me, t.x, t.y, t.z + 0.2f);
-        GCIV_LOG("Playtest: aimshot ped %d dist %.1f hp %u%s", static_cast<int>(t.handle), dist, hp,
-                 t.replica ? " replica" : "");
-        shots_.push_back({t.handle, hp, nowMs ? nowMs : 1u});
+        uint32_t wep = 0, ammo = 0;
+        iv::GetCurrentCharWeapon(me, &wep);
+        iv::GetAmmoInCharWeapon(me, wep, &ammo);
+        if (wep == 0 || ammo == 0) { // unarmed (e.g. after a respawn): shots would do nothing
+            iv::GiveWeaponToChar(me, 13u, 240u, false);
+            iv::SetCurrentCharWeapon(me, 13u, true);
+            wep = 13u;
+            ammo = 240u;
+        }
+        FireAt(me, t.handle);
+        GCIV_LOG("Playtest: aimshot ped %d dist %.1f hp %u%s weapon=%u ammo=%u", static_cast<int>(t.handle),
+                 dist, hp, t.replica ? " replica" : "", wep, ammo);
+        shots_.push_back({t.handle, hp, nowMs ? nowMs : 1u, 1});
         char msg[96];
         std::snprintf(msg, sizeof(msg), "Playtest: aimshot ped %d (%.0f m)", static_cast<int>(t.handle), dist);
         toast(msg);
@@ -130,16 +146,15 @@ public:
 
     // Ctrl+F6: the game's own AI drives the Host's car to the first objective blip on real
     // roads, so drive legs count for the mission script and vehicle sync gets a real drive.
+    // Not in a car yet: the Host is first tasked into the nearest car as driver, then it starts.
     // Press again to take the wheel back.
-    void ToggleAutoDrive(const ToastFn& toast, const std::vector<iv::Blip>& playerBlips) {
+    void ToggleAutoDrive(uint32_t nowMs, const ToastFn& toast, const std::vector<iv::Blip>& playerBlips) {
         iv::Ped me = iv::GetLocalPlayerPed();
-        if (!iv::DoesCharExist(me) || !iv::IsCharInAnyCar(me)) {
-            toast("Playtest: autodrive needs the Host in a car.");
-            return;
-        }
-        if (autoDriving_) {
+        if (!iv::DoesCharExist(me)) return;
+        if (autoDriving_ || enterWanted_) {
             iv::ClearCharTasks(me);
             autoDriving_ = false;
+            enterWanted_ = false;
             toast("Playtest: autodrive off.");
             return;
         }
@@ -148,15 +163,22 @@ public:
             toast("Playtest: no objective blip to drive to.");
             return;
         }
-        iv::Vehicle v = 0;
-        iv::StoreCarCharIsInNoSave(me, &v);
         const auto& t = targets[0];
-        iv::TaskCarDriveToCoord(me, v, t.x, t.y, t.z, 16.0f, 4u, 6.0f);
-        autoDriving_ = true;
         drive_ = {t.x, t.y, t.z, 0u};
-        char msg[96];
-        std::snprintf(msg, sizeof(msg), "Playtest: autodrive to sprite %u (%.0f, %.0f)", t.sprite, t.x, t.y);
-        toast(msg);
+        if (SeatedAsDriver(me)) {
+            StartDrive(nowMs, toast, t.sprite);
+            return;
+        }
+        const iv::Vehicle v = NearestCar(me);
+        if (v == 0) {
+            toast("Playtest: autodrive found no car within 40 m.");
+            return;
+        }
+        iv::TaskEnterCarAsDriver(me, v, policy::PlaytestDrivePolicy::kEnterTimeoutMs);
+        enterWanted_ = true;
+        enterMs_ = nowMs ? nowMs : 1u;
+        enterSprite_ = t.sprite;
+        toast("Playtest: autodrive entering the nearest car...");
     }
 
     // Ctrl+F7 (Host): add up to 3 armed hostile MISSION peds 15-20 m away (max 6 alive). Created
@@ -195,27 +217,61 @@ public:
         TickCar(nowMs, toast);
         TickJumpGround(nowMs);
         TickJumpStance(nowMs);
+        TickAutoEnter(nowMs, toast);
         TickAutoDrive(nowMs, toast);
     }
 
 private:
-    struct PendingShot { iv::Ped ped; uint32_t hpBefore; uint32_t shotMs; };
+    struct PendingShot { iv::Ped ped; uint32_t hpBefore; uint32_t shotMs; int fired; };
+
+    // Head position of a ped (bone), else chest height above its coordinates.
+    static void AimPoint(iv::Ped target, float* x, float* y, float* z) {
+        iv::GetCharCoordinates(target, x, y, z);
+        Vec3Native b{};
+        iv::GetPedBonePosition(target, kBoneHead, 0.0f, 0.0f, 0.0f, &b);
+        if (std::fabs(b.x - *x) < 1.0f && std::fabs(b.y - *y) < 1.0f && b.z > *z && b.z < *z + 1.2f) {
+            *x = b.x; *y = b.y; *z = b.z;
+        } else {
+            *z += 0.3f;
+        }
+    }
+
+    // Face the target and fire the player's own weapon at its head, so the hit is owned by the
+    // local player (the Partner hit capture needs HasCharBeenDamagedByChar(target, localPed)).
+    static void FireAt(iv::Ped me, iv::Ped target) {
+        float mx = 0, my = 0, mz = 0, x = 0, y = 0, z = 0;
+        iv::GetCharCoordinates(me, &mx, &my, &mz);
+        AimPoint(target, &x, &y, &z);
+        iv::SetCharHeading(me, policy::PlaytestAimPolicy::HeadingTo(mx, my, x, y));
+        iv::FirePedWeapon(me, x, y, z);
+    }
+    static constexpr uint32_t kBoneHead = 1205; // GTA IV BONE_HEAD (probed in the rig: ~0.66 m above the ped origin)
     static constexpr const char* kArenaModels[] = {"m_y_gmaf_hi_01", "m_y_gru2_lo_01", "m_y_gtri_lo_01", "m_m_business_02"};
     static constexpr size_t kArenaModelCount = sizeof(kArenaModels) / sizeof(kArenaModels[0]);
 
-    // About 0.6 s after a shot, log what happened to the target (a missing ped counts as dead).
+    // Keep firing (up to 3 shots) while the target is unhurt; about 0.6 s after the last shot,
+    // log what happened to the target (a missing ped counts as dead).
     void TickAimResults(uint32_t nowMs) {
+        using P = policy::PlaytestAimPolicy;
         for (size_t i = 0; i < shots_.size();) {
-            const PendingShot s = shots_[i];
-            if (!policy::PlaytestAimPolicy::ResultDue(s.shotMs, nowMs)) { ++i; continue; }
+            PendingShot& s = shots_[i];
             uint32_t after = 0;
             bool dead = true;
             if (iv::DoesCharExist(s.ped)) {
                 iv::GetCharHealth(s.ped, &after);
                 dead = iv::IsCharDead(s.ped);
             }
-            GCIV_LOG("Playtest: aimshot result ped %d hp %u->%u dead=%d", static_cast<int>(s.ped),
-                     s.hpBefore, after, dead ? 1 : 0);
+            const iv::Ped me = iv::GetLocalPlayerPed();
+            if (P::NeedsAnotherShot(s.fired, s.hpBefore, after, dead, s.shotMs, nowMs) && iv::DoesCharExist(me)) {
+                FireAt(me, s.ped);
+                ++s.fired;
+                s.shotMs = nowMs ? nowMs : 1u;
+                ++i;
+                continue;
+            }
+            if (!P::ResultDue(s.shotMs, nowMs)) { ++i; continue; }
+            GCIV_LOG("Playtest: aimshot result ped %d hp %u->%u dead=%d shots=%d", static_cast<int>(s.ped),
+                     s.hpBefore, after, dead ? 1 : 0, s.fired);
             shots_.erase(shots_.begin() + static_cast<std::ptrdiff_t>(i));
         }
     }
@@ -294,14 +350,75 @@ private:
     struct PendingJump { float x = 0, y = 0, z = 0; uint32_t startMs = 0; };
     struct AutoDrive { float x = 0, y = 0, z = 0; uint32_t slowSinceMs = 0; };
 
+    static bool SeatedAsDriver(iv::Ped me) {
+        if (!iv::IsCharInAnyCar(me)) return false;
+        iv::Vehicle v = 0;
+        iv::StoreCarCharIsInNoSave(me, &v);
+        if (!iv::DoesVehicleExist(v)) return false;
+        iv::Ped d = 0;
+        iv::GetDriverOfCar(v, &d);
+        return d == me;
+    }
+
+    static iv::Vehicle NearestCar(iv::Ped me) {
+        float mx = 0, my = 0, mz = 0;
+        iv::GetCharCoordinates(me, &mx, &my, &mz);
+        std::vector<iv::Vehicle> vehs;
+        iv::GetAllVehicleHandles(vehs);
+        iv::Vehicle best = 0;
+        float bestD = 40.0f;
+        for (iv::Vehicle v : vehs) {
+            if (!iv::DoesVehicleExist(v) || iv::IsCarDead(v)) continue;
+            iv::Ped d = 0;
+            iv::GetDriverOfCar(v, &d);
+            if (d != 0 && iv::DoesCharExist(d)) continue; // taken
+            float x = 0, y = 0, z = 0;
+            iv::GetCarCoordinates(v, &x, &y, &z);
+            const float dist = Math::Dist3D(mx, my, mz, x, y, z);
+            if (dist < bestD) { bestD = dist; best = v; }
+        }
+        return best;
+    }
+
+    void StartDrive(uint32_t nowMs, const ToastFn& toast, uint32_t sprite) {
+        iv::Ped me = iv::GetLocalPlayerPed();
+        iv::Vehicle v = 0;
+        iv::StoreCarCharIsInNoSave(me, &v);
+        iv::TaskCarDriveToCoord(me, v, drive_.x, drive_.y, drive_.z, 16.0f, 4u, 6.0f);
+        autoDriving_ = true;
+        driveStartMs_ = nowMs ? nowMs : 1u;
+        driveAbsentMs_ = 0;
+        enterWanted_ = false;
+        char msg[96];
+        std::snprintf(msg, sizeof(msg), "Playtest: autodrive to sprite %u (%.0f, %.0f)", sprite, drive_.x, drive_.y);
+        toast(msg);
+    }
+
+    // Wait for the Host to be in the driver seat, then start the drive.
+    void TickAutoEnter(uint32_t nowMs, const ToastFn& toast) {
+        if (!enterWanted_) return;
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me)) { enterWanted_ = false; return; }
+        if (SeatedAsDriver(me)) { StartDrive(nowMs, toast, enterSprite_); return; }
+        if (nowMs - enterMs_ > policy::PlaytestDrivePolicy::kEnterTimeoutMs) {
+            enterWanted_ = false;
+            iv::ClearCharTasks(me);
+            toast("Playtest: autodrive could not enter the car.");
+        }
+    }
+
     // The AI task holds the wheel: hand it back on arrival, when the Host leaves the car,
     // or when the car has been stuck (kerb, wall) for 6 s, so manual driving always works.
     void TickAutoDrive(uint32_t nowMs, const ToastFn& toast) {
         if (!autoDriving_) return;
         iv::Ped me = iv::GetLocalPlayerPed();
         const char* why = nullptr;
-        if (!iv::DoesCharExist(me) || !iv::IsCharInAnyCar(me)) {
+        const bool seated = iv::DoesCharExist(me) && SeatedAsDriver(me);
+        if (!iv::DoesCharExist(me) ||
+            policy::PlaytestDrivePolicy::LeftCar(driveStartMs_, nowMs, seated, &driveAbsentMs_)) {
             why = "Playtest: autodrive ended (left the car).";
+        } else if (!seated) {
+            return; // still getting in / flicker: wait out the grace period
         } else {
             float x = 0, y = 0, z = 0, speed = 0;
             iv::GetCharCoordinates(me, &x, &y, &z);
@@ -368,8 +485,20 @@ private:
         float gz = 0.0f;
         if (nowMs - jump_.startMs > 500u && iv::GetGroundZFor3dCoord(jump_.x, jump_.y, jump_.z + 50.0f, &gz)) {
             WarpLocal(jump_.x, jump_.y, gz + 1.0f);
+            if (jumpFaceRoad_) FaceOpenRoad(jump_.x, jump_.y, gz);
             jump_.startMs = 0;
             jumpLandedMs_ = nowMs ? nowMs : 1u;
+        }
+    }
+
+    // Turn the Host toward the closest road node (open space), away from the buildings.
+    static void FaceOpenRoad(float x, float y, float z) {
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me) || iv::IsCharInAnyCar(me)) return;
+        float rx = 0, ry = 0, rz = 0, rh = 0;
+        if (iv::GetClosestCarNodeWithHeading(x, y, z, &rx, &ry, &rz, &rh) &&
+            Math::Dist3D(x, y, z, rx, ry, rz) <= 40.0f && Math::Dist3D(x, y, 0, rx, ry, 0) > 1.0f) {
+            iv::SetCharHeading(me, policy::PlaytestAimPolicy::HeadingTo(x, y, rx, ry));
         }
     }
 
@@ -436,7 +565,13 @@ private:
     uint32_t    carModel_       = 0;
     uint32_t    carRequestedMs_ = 0;
     size_t      jumpPresses_    = 0;
+    bool        jumpFaceRoad_   = false;
     bool        autoDriving_    = false;
+    bool        enterWanted_    = false;
+    uint32_t    enterMs_        = 0;
+    uint32_t    enterSprite_    = 0;
+    uint32_t    driveStartMs_   = 0;
+    uint32_t    driveAbsentMs_  = 0;
     AutoDrive   drive_{};
     PendingJump jump_{};
     uint32_t    jumpLandedMs_   = 0;

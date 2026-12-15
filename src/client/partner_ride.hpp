@@ -4,6 +4,7 @@
 #include "net_client.hpp"
 #include "world_sync.hpp"
 #include "../shared/cutscene_policy.hpp"
+#include "../shared/mission_warp_policy.hpp"
 #include "../shared/ride_along_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/seat_swap_policy.hpp"
@@ -306,8 +307,33 @@ public:
         Notify("Vehicle repaired, uprighted & unlocked.");
     }
 
-    // Warp to active mission objective blip
-    void WarpToMissionObjective(WorldSync& world, uint32_t nowMs) {
+    // Companions (group members such as Little Jacob) near the player that are not seated in
+    // `ownCar`: warping would leave them behind.
+    static int CountFollowersLeftBehind(iv::Ped me, iv::Vehicle ownCar) {
+        using P = policy::MissionWarpPolicy;
+        uint32_t group = 0;
+        iv::GetPlayerGroup(iv::GetPlayerId(), &group);
+        float mx = 0, my = 0, mz = 0;
+        iv::GetCharCoordinates(me, &mx, &my, &mz);
+        std::vector<iv::Ped> all;
+        iv::GetAllPedHandles(all);
+        int n = 0;
+        for (iv::Ped p : all) {
+            if (p == me || !iv::DoesCharExist(p) || iv::IsCharDead(p)) continue;
+            if (!iv::IsGroupMember(p, group)) continue;
+            if (ownCar != 0 && iv::IsCharInCar(p, ownCar)) continue;
+            float x = 0, y = 0, z = 0;
+            iv::GetCharCoordinates(p, &x, &y, &z);
+            if (Math::Dist3D(mx, my, mz, x, y, z) > P::kMaxFollowerDist) continue;
+            ++n;
+        }
+        return n;
+    }
+
+    // Warp to active mission objective blip. In a vehicle the whole vehicle (and its passengers)
+    // moves to a road node near the objective; a companion that would be left behind refuses it.
+    void WarpToMissionObjective(WorldSync& world, bool isHost, uint32_t nowMs) {
+        using P = policy::MissionWarpPolicy;
         if (!world.HasWorldState()) {
             Notify("No active mission objective synced.");
             return;
@@ -320,6 +346,38 @@ public:
         const SyncedBlipData* best = &ws.blips[0];
         for (uint8_t i = 0; i < std::min<uint8_t>(ws.blipCount, MAX_SYNCED_BLIPS); ++i) {
             if (ws.blips[i].isMission) { best = &ws.blips[i]; break; }
+        }
+        iv::Ped me = iv::GetLocalPlayerPed();
+        iv::Vehicle car = 0;
+        const bool inCar = iv::DoesCharExist(me) && iv::IsCharInAnyCar(me);
+        if (inCar) {
+            iv::StoreCarCharIsInNoSave(me, &car);
+            if (!iv::DoesVehicleExist(car)) car = 0;
+        }
+        P::Input in;
+        in.isHost = isHost;
+        in.inMission = iv::GetMissionFlag();
+        in.inVehicle = car != 0;
+        in.followersLeftBehind = (isHost && in.inMission && iv::DoesCharExist(me)) ? CountFollowersLeftBehind(me, car) : 0;
+        switch (P::Decide(in)) {
+            case P::Plan::Refuse:
+                GCIV_LOG("WarpToMissionObjective refused: %d companion(s) outside the car", in.followersLeftBehind);
+                Notify(P::RefuseText());
+                return;
+            case P::Plan::Vehicle: {
+                float nx = 0, ny = 0, nz = 0, nh = 0, dx, dy, dz;
+                bool used = false;
+                const bool found = iv::GetClosestCarNodeWithHeading(best->x, best->y, best->z, &nx, &ny, &nz, &nh);
+                P::Destination(best->x, best->y, best->z, found, nx, ny, nz, &dx, &dy, &dz, &used);
+                float hd = 0;
+                if (used) hd = nh; else iv::GetCarHeading(car, &hd);
+                GCIV_LOG("WarpToMissionObjective: vehicle to (%.0f, %.0f, %.0f) node=%d", dx, dy, dz, used ? 1 : 0);
+                world.BeginVehicleWarp(dx, dy, dz + 0.5f, hd, nowMs);
+                Notify("Warping vehicle to mission objective...");
+                return;
+            }
+            case P::Plan::Foot:
+                break;
         }
         world.BeginFadeRegroup(best->x, best->y, best->z + 1.0f, 0, -2, nowMs);
         Notify("Warping to mission objective...");

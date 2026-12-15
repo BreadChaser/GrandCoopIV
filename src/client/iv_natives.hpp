@@ -777,6 +777,15 @@ inline bool GetGroundZFor3dCoord(float x, float y, float z, float* outZ) {
 inline bool GetClosestCarNodeWithHeading(float x, float y, float z, float* rx, float* ry, float* rz, float* rh) {
     return Call<bool>(0x371467E0u, x, y, z, rx, ry, rz, rh);
 }
+inline bool HasCharSpottedChar(Ped ped, Ped target) {
+    return Call<bool>(0x1ADD68E8u, ped, target);
+}
+inline void GetPlayerGroup(Player player, uint32_t* outGroup) {
+    Call<void>(0x41AB3C30u, player, outGroup);
+}
+inline bool IsGroupMember(Ped ped, uint32_t group) {
+    return Call<bool>(0x674D6F8Eu, ped, group);
+}
 inline bool GetSafePositionForChar(float x, float y, float z, bool onPavement, float* rx, float* ry, float* rz) {
     return Call<bool>(0x5D877285u, x, y, z, onPavement, rx, ry, rz);
 }
