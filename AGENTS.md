@@ -67,8 +67,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `weapon_sync_helper.hpp` — `WeaponSyncHelper`, `SnapshotPedWeapons`,
     `RestorePedWeapons`: Host -> Partner 8-slot weapon acquisition/ammo sync over
     `@SYS:WPN:` and full-loadout preservation across model swaps/cutscenes.
-  - `ce_player_factory.hpp` — CE player factory signatures, pool and mode checks, construction and placement.
-  - `remote_protagonist.hpp` — opt-in CE player-slot creation, validation and parking. See `docs/archive/niko-remote-model.md`.
+  - `ce_player_factory.hpp` — CE player factory signatures, pool and mode checks, construction, group setup and placement.
+  - `remote_protagonist.hpp` — CE player-slot creation, validation, parking and reload recovery. See `docs/archive/niko-remote-model.md`.
   - `remote_player_sync.hpp` — remote player spawning, pose interpolation,
     smooth car enter/exit, jump/climb animations, collision relax & floating nametags.
   - `weapon_anim_sync.hpp` — outgoing reload detection and incoming weapon animation playback.

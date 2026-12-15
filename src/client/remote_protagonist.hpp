@@ -8,15 +8,16 @@
 
 namespace gciv {
 
-// Experimental, opt-in CE path. Never write the player table or fabricate an
+// Verified CE player path. Never write the player table or fabricate an
 // info object. Only the game knows how to allocate the player wardrobe.
 class RemoteProtagonist : private CePlayerFactory {
     using Policy = policy::RemoteProtagonistPolicy;
     using Slots = Policy::Slots;
-    static constexpr const char* kParked = "GCIV_PARKED_PROTAGONIST";
+    static constexpr const char* kReservation = "GCIV_PARKED_PROTAGONIST";
     static_assert(iv::Models::PLAYER_NIKO == Policy::kPlayer);
 
 public:
+    bool Parked() const { return parked_; }
     bool Blocked() const { return blocked_; }
     iv::Ped ReservedPed() const { return ped_; }
 
@@ -24,6 +25,33 @@ public:
         blocked_ = true;
         GCIV_LOG("RemoteProtagonist: fallback (%s)", why);
         return 0;
+    }
+
+    // Called on the first playable tick, even offline or with the option
+    // newly disabled. Never assume the old DLL managed to hide its player.
+    void Recover() {
+        if (!recoveryPending_) return;
+        char state[80]{};
+        Policy::Reservation saved;
+        const auto n = GetEnvironmentVariableA(kReservation, state, sizeof(state));
+        if (!n || n >= sizeof(state) || !saved.Parse(state, GetCurrentProcessId())) {
+            recoveryPending_ = false;
+            return;
+        }
+        const auto local = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(local) || iv::GetPlayerId() != 0) return;
+        recoveryPending_ = false;
+        Slots slots{};
+        if (!SupportedBuild() || !FindTable(local) || !Read(table_, slots) ||
+            !slots[1] || slots[1] != saved.info || !Linked(saved.ped, saved.info, Policy::kSlot)) return;
+        iv::Ped current = 0;
+        iv::GetPlayerChar(Policy::kSlot, &current);
+        if (!saved.Matches(slots, local, current) || iv::IsPlayerControlOn(Policy::kSlot)) return;
+        ped_ = saved.ped;
+        info_ = saved.info;
+        episode_ = saved.episode;
+        GCIV_LOG("RemoteProtagonist: recovered slot=1 ped=%d episode=%d", ped_, episode_);
+        Park(ped_);
     }
 
     iv::Ped Spawn(iv::Ped local, int episode, float x, float y, float z) {
@@ -35,9 +63,9 @@ public:
         Slots slots{};
         if (!Read(table_, slots) || iv::GetPlayerId() != 0 || iv::GetLocalPlayerPed() != local ||
             !Linked(local, slots[0], 0)) return Fail("local slot mismatch");
-        if (slots[1] && !ped_) RestoreParked(slots[1], episode);
         const auto action = Policy::SelectSlot(slots, ped_ != 0, parked_, info_, episode_, episode);
         if (action == Policy::SlotAction::Reject) return Fail("occupied or changed slot");
+        if (!ResolveGroups()) return Fail("CE player group signatures unavailable");
         if (action == Policy::SlotAction::Reuse) {
             if (!Owns(ped_, local)) return Fail("parked player identity mismatch");
         } else {
@@ -67,7 +95,11 @@ public:
                 Park(ped_);
                 return Fail("controller or placement check failed");
             }
-            iv::TaskStandStill(ped_, -1);
+        }
+        const auto remote = reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(ped_));
+        if (!EnsureGroup(local, remote, info_) || !Owns(ped_, local)) {
+            Park(ped_);
+            return Fail("player group verification failed");
         }
 
         uint32_t model = 0;
@@ -76,10 +108,14 @@ public:
             Park(ped_);
             return Fail("unexpected player model, health or local control");
         }
-        GCIV_LOG("RemoteProtagonist: %s slot=1 ped=%d local=%d episode=%d model=0x%08X",
+        if (!Remember()) {
+            Park(ped_);
+            return Fail("could not retain slot across reload");
+        }
+        iv::TaskStandStill(ped_, -1);
+        GCIV_LOG("RemoteProtagonist: %s slot=1 group=1 ped=%d local=%d episode=%d model=0x%08X",
                  parked_ ? "reused" : "created", ped_, local, episode, model);
         parked_ = false;
-        SetEnvironmentVariableA(kParked, nullptr);
         blocked_ = false;
         return ped_;
     }
@@ -88,7 +124,8 @@ public:
         if (episode != episode_ || parked_ || !Owns(ped, local)) return false;
         uint32_t model = 0;
         iv::GetCharModel(ped, &model);
-        return model == Policy::kPlayer && !iv::IsCharDead(ped);
+        const auto obj = reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(ped));
+        return model == Policy::kPlayer && !iv::IsCharDead(ped) && GroupReady(obj, info_, Policy::kSlot);
     }
 
     // DELETE_PLAYER takes no slot. Never delete a player via either native.
@@ -109,10 +146,7 @@ public:
         iv::SetCharCollision(ped, false);
         iv::FreezeCharPosition(ped, true);
         parked_ = true;
-        char state[80]{};
-        std::snprintf(state, sizeof(state), "%lu %u %d %d", GetCurrentProcessId(),
-                      static_cast<unsigned>(info_), ped, episode_);
-        SetEnvironmentVariableA(kParked, state);
+        Remember();
         GCIV_LOG("RemoteProtagonist: parked slot=1 ped=%d", ped);
     }
 
@@ -162,20 +196,14 @@ private:
         return found != 0;
     }
 
-    void RestoreParked(uintptr_t info, int episode) {
+    bool Remember() const {
         char state[80]{};
-        unsigned long pid = 0;
-        unsigned saved = 0;
-        int ped = 0, ep = -1;
-        const auto n = GetEnvironmentVariableA(kParked, state, sizeof(state));
-        if (!n || n >= sizeof(state) || std::sscanf(state, "%lu %u %d %d", &pid, &saved, &ped, &ep) != 4 ||
-            pid != GetCurrentProcessId() || saved != info || episode != ep || !Linked(ped, info, Policy::kSlot)) return;
-        ped_ = ped;
-        info_ = info;
-        episode_ = ep;
-        parked_ = true;
+        std::snprintf(state, sizeof(state), "%lu %u %d %d", GetCurrentProcessId(),
+                      static_cast<unsigned>(info_), ped_, episode_);
+        return SetEnvironmentVariableA(kReservation, state) != 0;
     }
 
+    bool recoveryPending_ = true;
     uintptr_t table_ = 0, info_ = 0;
     iv::Ped ped_ = 0;
     int episode_ = -1;

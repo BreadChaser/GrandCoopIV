@@ -17,10 +17,39 @@ int main() {
     check(!P::Eligible(true, false, 0, 0, P::kPlayer, 0, 0), "unknown host");
     check(!P::Eligible(true, false, 8, 7, P::kPlayer, 0, 0), "former Host");
     check(!P::Eligible(true, false, 7, 7, 123, 0, 0), "non-player model");
-    check(!P::Eligible(true, false, 7, 7, P::kPlayer, 1, 0), "wrong episode");
+    for (int local = -1; local <= 2; ++local)
+        for (int remote = 0; remote <= 2; ++remote)
+            check(P::Eligible(true, false, 7, 7, P::kPlayer, local, remote) == (local == remote),
+                  "unknown or mismatched Niko, Johnny and Luis episodes fall back");
     check(!P::Eligible(true, false, 7, 7, P::kPlayer, 3, 3), "bad episode");
-    check(P::HostOnFoot(0) && P::HostOnFoot(gciv::PF_SHOOTING) && !P::HostOnFoot(gciv::PF_IN_VEHICLE) &&
-          !P::HostOnFoot(gciv::PF_IN_VEHICLE | gciv::PF_SHOOTING), "player never rides in a car");
+    check(P::CanSpawnWhileSeated(false, false) && !P::CanSpawnWhileSeated(true, false) &&
+          P::CanSpawnWhileSeated(true, true), "seated Partner may reuse but never construct a player");
+    P::Group group{};
+    group.owner = 1234;
+    group.type = 2;
+    group.index = 1;
+    group.flags = 1;
+    for (auto& member : group.members) member.networkId = -1;
+    check(P::CanSetGroup(-1, 0xff, group, 1234), "unused group for slot one");
+    check(!P::CanSetGroup(0, 0xff, group, 1234) && !P::CanSetGroup(-1, 0, group, 1234) &&
+          !P::CanSetGroup(-1, 0xff, group, 1235), "never replace local or unrelated groups");
+    group.index = 0;
+    check(!P::CanSetGroup(-1, 0xff, group, 1234), "refuse local group even if empty");
+    group.index = 1;
+    group.type = 1;
+    check(!P::CanSetGroup(-1, 0xff, group, 1234), "refuse non-player group");
+    group.type = 2;
+    group.members[2].networkId = 0;
+    check(!P::CanSetGroup(-1, 0xff, group, 1234), "network follower reserves group");
+    group.members[2].networkId = -1;
+    group.members[7].ped = 123;
+    check(!P::CanSetGroup(-1, 0xff, group, 1234), "never replace an existing leader");
+    check(P::LeadsGroup(1, 1, 1, 123, group, 1234), "linked player can drive");
+    check(!P::LeadsGroup(1, 1, 0xff, 123, group, 1234) &&
+          !P::LeadsGroup(1, -1, 1, 123, group, 1234) &&
+          !P::LeadsGroup(1, 1, 1, 124, group, 1234), "missing group or wrong leader cannot drive");
+    group.flags = 0;
+    check(!P::LeadsGroup(1, 1, 1, 123, group, 1234), "group freed during playback");
     check(!P::CanCreateNpc(0x6F0783F5u) && !P::CanCreateNpc(0) && P::CanCreateNpc(123), "NPC guard");
     check(P::UsesRequestedSlot(0, -1, 0), "normal player factory");
     check(!P::UsesRequestedSlot(1, -1, 0) && !P::UsesRequestedSlot(0, 0, 0) &&
@@ -45,6 +74,17 @@ int main() {
     check(P::SelectSlot(slots, true, true, 201, 0, 0) == Action::Reject, "replaced player");
     check(P::SelectSlot(slots, true, true, 200, 0, 2) == Action::Reject, "episode changed");
     check(P::SelectSlot(slots, true, true, 200, 0, 0) == Action::Reuse, "reuse parked player");
+    P::Reservation saved;
+    check(!saved.Parse(nullptr, 42) && !saved.Parse("41 200 11 0", 42) &&
+          !saved.Parse("42 200 11 3", 42) && !saved.Parse("42 200 11", 42) &&
+          !saved.Parse("42 200 11 0 extra", 42), "ignore foreign and corrupt reload records");
+    check(saved.Parse("42 200 11 0", 42) && saved.Matches(slots, 10, 11),
+          "adopt the published player even if shutdown skipped parking");
+    check(!saved.Matches(slots, 11, 11) && !saved.Matches(slots, 10, 12),
+          "never park the local player or a recycled handle");
+    slots[1] = 201;
+    check(!saved.Matches(slots, 10, 11), "replacement info belongs to another player");
+    slots[1] = 200;
     slots[31] = 300;
     check(P::SelectSlot(slots, true, true, 200, 0, 0) == Action::Reject, "other players present");
     check(P::Independent(0, 1, 10, 10, 11, 100, 200), "independent slot");

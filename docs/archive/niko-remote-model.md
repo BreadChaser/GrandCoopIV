@@ -1,8 +1,9 @@
 # Remote story protagonist on Complete Edition 1.2.0.59
 
-The Partner can opt in with `RemoteProtagonist=true` under `[GrandCoopIV]` in
-`plugins/GrandCoopIV.ini` before launching. The default is **off**. The Host
-needs no setting. The option only changes how the Partner renders the Host.
+Partners render the Host's story protagonist by default. Set
+`RemoteProtagonist=false` under `[GrandCoopIV]` in the Partner's
+`plugins/GrandCoopIV.ini` and restart to disable it. The Host needs no
+setting. Existing explicit settings are preserved.
 
 ## Evidence
 
@@ -44,7 +45,8 @@ Use the existing loader lookup (`56 8B 35 ? ? ? ? 85 F6 75 06`) and ped pool
 (`8B 3D ? ? ? ? 8B F1 8B 47`). The payload checks the file version and resolves
 the additional table lazily. Only attempt creation for the current Host with
 the same live episode, a streamed `player` model (0x6F0783F5), and a stable,
-controlled on-foot Partner. Slot 0 must be local, and slots 1–31 empty on creation.
+controlled on-foot Partner. A parked player can be reused while the Partner
+is seated, subject to the same identity and group checks. Slot 0 must be local, and slots 1–31 empty on creation.
 
 ### CE factory
 
@@ -96,14 +98,38 @@ The payload uses unique signatures and checks the call targets at runtime.
   local pad. Slot 1 control stays disabled, and script tasks drive it.
   This is the only direct ped write added by this path. It does not
   provide a separate input context like IV:MP. Other gameplay states
-  may still use local input, so the option remains off by default.
+  may still use local input. Keep the ini switch available.
+
+### CE player groups and cars
+
+The remote flags skip the constructor's call at 0xA292BA. This leaves the
+ped's group byte (+0xD32) at 0xFF and the player info's group index
+(+0x444) at -1. Vehicle tasks at 0xD33C3A and 0xD37905 check the player
+flag at +0x219 and call 0x9E8060. The lookup at 0xB4BB50 returns null for
+0xFF. Both sites add eight for membership and call 0xB4B850 to count
+followers. That explains ECX=8 and the fault at 0xB4B852. The earlier
+0xB4B6D8 constructor fault was a separate access to ped +0x22C.
+
+CE reserves player groups at 0xB4B8C0. After construction and placement
+use the game's own setup routine (0xA2CD30). Check its index function
+(0xB4BB70 reads info +0x4E6), the lookup and the group array references.
+Only use the empty, allocated type-2 group for slot 1. Refuse even a
+network-only member. Setup removes an existing info group, so require
+the unassigned values above. CE sets the leader using 0xB4C4F0, registers
+the entity reference at 0xB4B696 and skips the task branch with +0x219 set.
+Validate both leaders and controls afterwards. Check the remote membership
+on reuse and each playback tick, including before any seat assignment.
 
 ### Lifetime and clothing
 
 The advisor recommended parking because `DELETE_PLAYER` (0x627A3586) could
 delete the local player. Hide, freeze and disable collision on our verified
-ped, then reuse it. A process-local environment record carries the identity
-through payload reload. A restart clears the reservation. A parked player
+ped, then reuse it. Keep the process-local reservation published both while
+visible and while parked. Shutdown cannot call game natives during a loading
+screen. The next payload checks the process, table, slot, pool generation,
+reciprocal links and disabled control before parking the player on its first
+playable tick, even if disconnected or the option was switched off. Only
+reuse it in the same episode. A restart clears the reservation. A parked player
 still takes a slot and could affect scripts, streaming, saves or input.
 Checks after creation cannot undo an engine crash, local takeover or a
 partially created player. A tick guard cannot catch an asynchronous render
@@ -140,31 +166,59 @@ stood still. Jumping outside and regrouping parked and reused the same ped.
 Screenshots and logs are outside the repo in
 `~/.local/share/grand-coop-iv/playtests/niko/`. Compare
 `MissionPartner-final-front.png` with `MissionHost-final-compare.png`.
-Review run (same day): with the Host in a car the Partner process died silently
-within seconds in four of four runs (access violation at 0xB4B852, a null group
-read of the kind the player constructor avoids with flags `{1,1}`); the control
-run without the option survived. The real protagonist now stands in only while
-the Host's state lacks `PF_IN_VEHICLE`; otherwise the ped is parked and the
-episode proxy plays the drive, and the protagonist returns on foot. After that,
-on foot, car ride (F8, Host drives, both exit), arena combat, the Little Jacob
-cutscene and a process restart ran without a fault.
-Only base GTA IV was exercised. Johnny, Luis, outfit changes, driving, cutscenes,
-save/load and hot reload still need dedicated playtests.
+The initial review reproduced the vehicle fault four times in four runs.
+An interim workaround parked the protagonist during drives. With group
+setup enabled, the same ped (9730) remained active for a drive, F8 ride,
+driver/passenger seat swap, Partner driving and both exits. The server
+reported vehicle 221 on both clients. See the `group/` logs.
+
+The `reload/` run used a temporary rig build that skipped Partner entity
+cleanup at shutdown, simulating a loading screen. A server update loaded
+the normal playtest DLL. It recovered and parked ped 2563 at 12:06:49.555
+and reused it at 12:06:50.050. The local handle changed from 7682 to 6915.
+The Host died in the alley chase and the same remote player returned on
+regroup after the hospital.
+
+The `mission/` run reloaded at 12:22:09, recovered ped 4867 and replayed
+Concrete Jungle from the contact marker. Both clients played `lilj1_a`,
+drove to Willis, played Jacob's call and followed the scripted cameras.
+The rig simulated the marked NPC deaths in the alley and house using a
+temporary Host-only test control. The mission script ran normally. After
+the car got stuck the rig jumped to the house, then spawned a replacement
+car for the drive back to the café. Both clients reported vehicle 3937.
+The final dialogue ended at 12:33:30. The disposable autosave title was
+`Concrete Jungle` at 12:34:00. Neither plugin or Proton log showed a fault.
+The autosave prompt paused the Host long enough to hit the 25-second
+stale threshold. The initial run showed the proxy until exit, which led
+to separating the on-foot creation gate from parked player reuse.
+
+The `default/` run started without an ini override. With both players in
+vehicle 165, the save menu paused Host updates for over 25 seconds.
+The Partner parked ped 3843 at 12:36:50.655, reused it at 12:36:53.927 and
+remained in seat 0. A subsequent live switch to the release payload
+recovered the same ped and ride. A temporary proxy can still appear during
+reconnection while the Partner model settles.
+
+The installed game includes TLAD and TBoGT assets. The available rig saves
+all belong to GTA IV and the rig loads SGTA412. Johnny and Luis have no
+in-game coverage. Host tests exercise episode matching and rejection for
+both expansions. The proxy remains available if the episode, CE signatures,
+player links or group checks fail.
 
 ## In-game check
 
 1. Use a disposable save with autosave off, matching episodes, and a Partner
-   wearing an MP model. Enable the option on the Partner and meet on foot.
-   Look in `plugins/GrandCoopIV.log` for `RemoteProtagonist: experimental slot enabled`,
+   wearing an MP model. Meet on foot with the default setting.
+   Look in `plugins/GrandCoopIV.log` for `RemoteProtagonist: slot enabled`,
    `player table candidates=… verified=1`, `requesting slot=1`, then
-   `created slot=1 ped=… local=… episode=… model=0x6F0783F5`. Verify distinct
+   `created slot=1 group=1 ped=… local=… episode=… model=0x6F0783F5`. Verify distinct
    handles and unchanged Partner controls, character and camera.
 2. Change clothes on the Host. Expect `RemoteProtagonist: wardrobe applied`
    and matching textures. Check driving, entering a cutscene, and returning to
    gameplay. Repeat in the two episodes with a fresh game process for each.
 3. Leave the 220 m range or disconnect. Expect `parked slot=1` and then
-   `reused slot=1` when returning. Check role changes and payload reload too.
-4. `RemoteProtagonist: fallback (...)` records a rejected experiment.
+   `reused slot=1 group=1` when returning. Check role changes and payload reload too.
+4. `RemoteProtagonist: fallback (...)` records a rejected player slot.
    A missing match or slot rejection means real rendering remains unconfirmed.
    If input, camera or local identity changes, quit without saving. Disable
    the setting and restart to return to the old path and clear any parked slot.

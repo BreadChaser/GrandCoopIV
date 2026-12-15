@@ -22,7 +22,7 @@ struct ClientConfig {
     bool        partnerHud     = true;
     bool        autoFollowHost = true;
     bool        debugTelemetry = false;
-    bool        remoteProtagonist = false;
+    bool        remoteProtagonist = true;
 
     std::string GetIniPath() const {
         return Logger::Instance().GetAsiDir() + "GrandCoopIV.ini";

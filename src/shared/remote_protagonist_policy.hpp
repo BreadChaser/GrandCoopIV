@@ -14,10 +14,39 @@ struct RemoteProtagonistPolicy {
                localEpisode >= 0 && localEpisode <= 2 && localEpisode == remoteEpisode;
     }
 
-    // A CE player made with the remote flags has no group object. The engine
-    // faults (null group, rig-confirmed at 0xB4B852) once it is seated in a car,
-    // so the real protagonist stands in only while the Host is on foot.
-    static bool HostOnFoot(uint32_t flags) { return (flags & PF_IN_VEHICLE) == 0; }
+    // The factory needs a stable on-foot local player. A verified parked
+    // player already has a controller and can return during a shared ride.
+    static bool CanSpawnWhileSeated(bool localInCar, bool parked) {
+        return !localInCar || parked;
+    }
+
+    // CE reserves a group per player. The setup routine removes any previous
+    // info group and replaces any leader, so only give it an unused reservation.
+    struct Member { uint32_t ped; int32_t networkId; };
+    struct Group {
+        uint32_t owner;
+        Member members[8]; // seven followers, then the leader
+        uint8_t padding[8];
+        uint8_t type, index, flags;
+        bool Reserved(uint32_t address, int slot) const {
+            return address && owner == address && type == 2 && index == slot && (flags & 1);
+        }
+        bool Empty() const {
+            return std::all_of(std::begin(members), std::end(members),
+                               [](Member m) { return !m.ped && m.networkId < 0; });
+        }
+    };
+    static_assert(offsetof(Group, type) == 0x4c);
+
+    static bool CanSetGroup(int infoGroup, int pedGroup, const Group& group, uint32_t address) {
+        return infoGroup == -1 && pedGroup == 0xff && group.Reserved(address, kSlot) && group.Empty();
+    }
+
+    static bool LeadsGroup(int slot, int infoGroup, int pedGroup, uint32_t ped, const Group& group,
+                           uint32_t address) {
+        return ped && infoGroup == slot && pedGroup == slot && group.Reserved(address, slot) &&
+               group.members[7].ped == ped;
+    }
 
     // Only the game can construct a player. No failure, including a streaming
     // timeout or a full ped pool, may route the player hash through CREATE_CHAR.
@@ -35,6 +64,24 @@ struct RemoteProtagonistPolicy {
             savedEpisode == episode) return SlotAction::Reuse;
         return SlotAction::Reject;
     }
+
+    // This identity stays published for the entire reservation. A loading
+    // screen can prevent the departing payload from running any game natives.
+    struct Reservation {
+        unsigned long pid = 0;
+        unsigned info = 0;
+        int ped = 0, episode = -1;
+
+        bool Parse(const char* text, unsigned long process) {
+            char extra = 0;
+            return text && std::sscanf(text, "%lu %u %d %d %c", &pid, &info, &ped, &episode, &extra) == 4 &&
+                   pid == process && info && ped > 0 && episode >= 0 && episode <= 2;
+        }
+        bool Matches(const Slots& slots, int local, int current) const {
+            return slots[0] && slots[0] != info && slots[kSlot] == info &&
+                   local > 0 && ped != local && ped == current;
+        }
+    };
 
     static bool Independent(int localIndex, int returnedIndex, int before, int after,
                             int remote, uintptr_t localInfo, uintptr_t remoteInfo) {

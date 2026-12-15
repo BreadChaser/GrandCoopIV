@@ -115,6 +115,8 @@ public:
     const std::unordered_map<uint32_t, RemotePlayer>& Players() const { return players_; }
     PlayerDamageSync& Damage() { return playerDamage_; }
 
+    void RecoverProtagonist() { protagonist_.Recover(); }
+
     void CollectReservedPeds(std::unordered_set<iv::Ped>& keep) const {
         for (const auto& kv : players_) {
             if (kv.second.ped) keep.insert(kv.second.ped);
@@ -227,7 +229,6 @@ public:
             if (rp.spawnedModel == iv::Models::PLAYER_NIKO &&
                 (!policy::RemoteProtagonistPolicy::Eligible(remoteProtagonist, isHost, netHostId,
                     rp.playerId, rp.state.modelHash, episode, rp.episode) ||
-                 !policy::RemoteProtagonistPolicy::HostOnFoot(rp.state.flags) ||
                  !protagonist_.Active(rp.ped, localPed, episode))) DestroyVisuals(rp);
         }
 
@@ -279,10 +280,11 @@ public:
             const bool exactHost = policy::RemoteProtagonistPolicy::Eligible(
                 remoteProtagonist && !protagonist_.Blocked(), isHost, netHostId,
                 rp.playerId, desiredModel, episode, rp.episode) &&
-                policy::RemoteProtagonistPolicy::HostOnFoot(rp.state.flags) &&
                 (rp.spawnedModel == iv::Models::PLAYER_NIKO ||
                  (canPlay && !studio.HasPendingModelLoad() && studio.MsSinceDisturbance(nowMs) >= 300u &&
-                  !iv::IsCharDead(localPed) && !iv::IsCharInAnyCar(localPed) && iv::GetPlayerId() == 0 &&
+                  !iv::IsCharDead(localPed) && iv::GetPlayerId() == 0 &&
+                  policy::RemoteProtagonistPolicy::CanSpawnWhileSeated(
+                      iv::IsCharInAnyCar(localPed), protagonist_.Parked()) &&
                   iv::IsPlayerControlOn(0)));
             if (desiredModel == iv::Models::PLAYER_NIKO && (!exactHost || !iv::IsModelInCdimage(desiredModel))) {
                 if (exactHost) protagonist_.Fail("player model unavailable");

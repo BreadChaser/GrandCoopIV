@@ -31,6 +31,54 @@ public:
                slot == index && iv::DoesCharExist(ped);
     }
 
+    // The remote constructor skips CPlayerPed's group setup. Vehicle tasks
+    // still call CountFollowers(GetGroup(ped) + 8) without a null check.
+    bool ResolveGroups() {
+        if (groups_) return true;
+        const auto setup = Unique("56 8B F1 8B 86 28 02 00 00 85 C0 74 05 8D 48 70 EB 02 33 C9 "
+                                  "83 B9 D4 03 00 00 00 7C 23");
+        const auto index = Unique("8B 44 24 04 8B 80 28 02 00 00 0F BE 80 E6 04 00 00 C3");
+        const auto lookup = Unique("8B 44 24 04 8A 80 32 0D 00 00 3C FF 75 03 33 C0 C3 0F B6 C0 6B C0 5C 05");
+        if (!setup || !index || !lookup || Target(setup + 0x53) != index) return false;
+        const auto base = Word(lookup + 0x18);
+        if (!base || Word(setup + 0x37) != base || Word(setup + 0x7f) != base + 8 ||
+            Word(setup + 0xa4) != base) return false;
+        groups_ = base;
+        setupGroup_ = reinterpret_cast<SetupGroup>(setup);
+        return true;
+    }
+
+    bool GroupReady(uintptr_t obj, uintptr_t info, int slot) const {
+        Policy::Group group{};
+        int id = -1;
+        uint8_t membership = 0xff;
+        const uintptr_t address = groups_ + slot * 0x5c;
+        return groups_ && Read(address + 8, group) && Read(info + 0x444, id) &&
+               Read(obj + 0xd32, membership) && Policy::LeadsGroup(slot, id, membership, obj, group, address);
+    }
+
+    bool EnsureGroup(iv::Ped local, uintptr_t obj, uintptr_t info) const {
+        const auto me = reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(local));
+        const auto localInfo = Word(me + 0x228);
+        if (!groups_ || !me || !localInfo || !GroupReady(me, localInfo, 0) ||
+            iv::IsPlayerControlOn(Policy::kSlot)) return false;
+        if (GroupReady(obj, info, Policy::kSlot)) return true;
+        Policy::Group group{};
+        int id = -1;
+        uint8_t membership = 0xff, player = 0;
+        const auto address = groups_ + Policy::kSlot * 0x5c;
+        if (!Read(address + 8, group) || !Read(info + 0x444, id) || !Read(obj + 0xd32, membership) ||
+            !Read(obj + 0x219, player) || player != 1 || !Word(obj + 0x224) ||
+            !Policy::CanSetGroup(id, membership, group, address)) {
+            GCIV_LOG("RemoteProtagonist: group rejected info=%d ped=%u type=%u index=%u flags=%u empty=%d",
+                     id, membership, group.type, group.index, group.flags, group.Empty());
+            return false;
+        }
+        setupGroup_(obj);
+        return GroupReady(obj, info, Policy::kSlot) && GroupReady(me, localInfo, 0) &&
+               iv::IsPlayerControlOn(0) && !iv::IsPlayerControlOn(Policy::kSlot);
+    }
+
     bool Resolve(uintptr_t table) {
         const auto site = Unique("85 C0 75 1A 6A 01 56 50 8D 44 24 18 50 66 C7 44 24 1C 00 01 E8 "
                                  "? ? ? ? 83 C4 10 8B D8 6A 02 8B CB E8");
@@ -131,6 +179,9 @@ private:
                PoolAvailable(setup + 0x10) && PoolAvailable(drawable + 3);
     }
 
+    using SetupGroup = void (__thiscall*)(uintptr_t);
+    SetupGroup setupGroup_ = nullptr;
+    uintptr_t groups_ = 0;
     Create create_ = nullptr;
     SetCreatedBy setCreatedBy_ = nullptr;
     Place place_ = nullptr;
