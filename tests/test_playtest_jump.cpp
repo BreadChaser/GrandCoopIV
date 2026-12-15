@@ -21,4 +21,10 @@ int main() {
     assert(P::NextIndex(0, 0) == 0);
     assert(P::NextIndex(0, 3) == 0);
     assert(P::NextIndex(4, 3) == 1);
+
+    // Stance is restored while the jump is pending and for kSettleMs after landing, then left alone.
+    assert(P::InSettleWindow(1000, 0, 1500));
+    assert(P::InSettleWindow(0, 1000, 1000 + P::kSettleMs));
+    assert(!P::InSettleWindow(0, 1000, 1001 + P::kSettleMs));
+    assert(!P::InSettleWindow(0, 0, 5000));
 }

@@ -46,4 +46,14 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 | Ctrl+F3 | Host, rig build only: open GTA's save menu. `rig.sh save NAME` does the whole save and keeps it as `checkpoints/rig/NAME.save` for `prepare`. Save in free roam right after a mission passes |
 | Ctrl+F6 | Host in a car, rig build only: the game's AI drives to the current objective blip on real roads (press again to stop; it lets go by itself on arrival or after 6 s stuck). Use this for drive legs instead of jumping |
 | Phone | An incoming mission call (Answer/Ignore) must be answered on the Host or the mission waits: `rig.sh answer MissionHost` clicks Answer (keys do not work). A "Try again?" text means the mission already failed |
-| Ctrl+F12 | Host, rig build only: jump beside the next contact marker, or onto an objective blip (repeat to cycle). Jumping skips the drive, so the mission may not count it; prefer driving the last stretch |
+| Ctrl+F12 | Host, rig build only: jump beside the next contact marker, or onto an objective blip (repeat to cycle). The Host lands standing with control on (the Ctrl of the chord used to leave him crouched). Only the Host moves: press F11 on the Partner afterwards (`AutoFollowHost` only follows after a cutscene, not after a jump). Jumping skips the drive, so the mission may not count it; prefer driving the last stretch |
+
+## Starting a story mission from a contact blip
+
+Example: Little Jacob (radar sprite 26, Hove Beach, 1332 115 31). The mission starts when the Host
+**walks on foot into the yellow chevron marker** (about 1-2 m wide). Ctrl+F12 lands 3 m beside it, so
+walk the last steps (hold `w`/`d`). While the Host is crouched, frozen or in a car nothing starts.
+Entering the marker first brings an incoming Roman phone call (Answer/Ignore): answer it with
+`rig.sh answer MissionHost` (keys do not work), then step out of the marker and back in. Then the
+script loads (`JACOB1`) and cutscene `lilj1_a` starts. An unanswered call leaves the Host standing in
+the marker for ever. The Partner does not need to be near.

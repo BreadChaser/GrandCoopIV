@@ -32,6 +32,15 @@ struct PlaytestJumpPolicy {
         });
     }
 
+    // After a jump the Ctrl of the chord can leave the Host crouched, and the warp can leave him
+    // frozen or without control. Keep restoring his stance from the warp until this long after landing.
+    static constexpr uint32_t kSettleMs = 2500;
+
+    static bool InSettleWindow(uint32_t pendingStartMs, uint32_t landedMs, uint32_t nowMs) {
+        if (pendingStartMs != 0) return true;
+        return landedMs != 0 && nowMs - landedMs <= kSettleMs;
+    }
+
     static size_t NextIndex(size_t pressCount, size_t targetCount) {
         return targetCount == 0 ? 0 : pressCount % targetCount;
     }

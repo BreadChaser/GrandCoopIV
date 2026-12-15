@@ -194,6 +194,7 @@ public:
         TickArena(nowMs, toast);
         TickCar(nowMs, toast);
         TickJumpGround(nowMs);
+        TickJumpStance(nowMs);
         TickAutoDrive(nowMs, toast);
     }
 
@@ -368,7 +369,25 @@ private:
         if (nowMs - jump_.startMs > 500u && iv::GetGroundZFor3dCoord(jump_.x, jump_.y, jump_.z + 50.0f, &gz)) {
             WarpLocal(jump_.x, jump_.y, gz + 1.0f);
             jump_.startMs = 0;
+            jumpLandedMs_ = nowMs ? nowMs : 1u;
         }
+    }
+
+    // Ctrl (the chord key) crouches the Host and the warp can freeze him: stand him up with
+    // control on, like F12, so the next test step does not need a manual unfreeze.
+    void TickJumpStance(uint32_t nowMs) {
+        if (!policy::PlaytestJumpPolicy::InSettleWindow(jump_.startMs, jumpLandedMs_, nowMs)) {
+            jumpLandedMs_ = 0;
+            return;
+        }
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me) || iv::IsCharInAnyCar(me)) return;
+        if (iv::IsCharDucking(me)) iv::SetCharDucking(me, false);
+        const iv::Player pid = iv::GetPlayerId();
+        if (!iv::IsPlayerControlOn(pid)) iv::SetPlayerControl(pid, true);
+        iv::SetCameraControlsDisabledWithPlayerControls(false);
+        iv::FreezeCharPosition(me, false);
+        IVHooks::Instance().ClearPedWaitingForCollision(me);
     }
 
     void TickCar(uint32_t nowMs, const ToastFn& toast) {
@@ -420,6 +439,7 @@ private:
     bool        autoDriving_    = false;
     AutoDrive   drive_{};
     PendingJump jump_{};
+    uint32_t    jumpLandedMs_   = 0;
     std::vector<PendingShot> shots_;
     std::vector<iv::Ped>     arena_;
     size_t                   arenaWant_     = 0;

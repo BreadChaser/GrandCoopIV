@@ -192,6 +192,8 @@ public:
             // reclaims the stale script-entity slot instead of leaking it!
             iv::Ped copy = rp.ped;
             iv::DeleteChar(&copy);
+            GCIV_LOG("WorldSync: removed remote ped=%d id=%u model=0x%08X stillExists=%d", rp.ped, rp.playerId,
+                     rp.spawnedModel, iv::DoesCharExist(rp.ped) ? 1 : 0);
             rp.ped = 0;
         }
         rp.loadCollisionActive = false;
