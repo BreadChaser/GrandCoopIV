@@ -1,6 +1,6 @@
 #pragma once
 
-#include "iv_natives.hpp"
+#include "ce_player_factory.hpp"
 #include "../shared/remote_protagonist_policy.hpp"
 
 #include <array>
@@ -10,10 +10,9 @@ namespace gciv {
 
 // Experimental, opt-in CE path. Never write the player table or fabricate an
 // info object. Only the game knows how to allocate the player wardrobe.
-class RemoteProtagonist {
+class RemoteProtagonist : private CePlayerFactory {
     using Policy = policy::RemoteProtagonistPolicy;
     using Slots = Policy::Slots;
-    static constexpr uint32_t kCreatePlayer = 0x335E3951u;
     static constexpr const char* kParked = "GCIV_PARKED_PROTAGONIST";
     static_assert(iv::Models::PLAYER_NIKO == Policy::kPlayer);
 
@@ -27,41 +26,45 @@ public:
         return 0;
     }
 
-    iv::Ped Spawn(iv::Ped local, int episode, float x, float y, float feetZ) {
+    iv::Ped Spawn(iv::Ped local, int episode, float x, float y, float z) {
         if (blocked_) return 0;
         // A tick fault must not retry a partially completed creation.
         blocked_ = true;
-        if (!table_ && !SupportedBuild()) return Fail("expected GTAIV.exe 1.2.0.59");
+        if (!table_ && !SupportedBuild()) return Fail("expected GTAIV.exe 1.2.0.43 or .59");
         if (!table_ && !FindTable(local)) return Fail("player table not verified");
         Slots slots{};
         if (!Read(table_, slots) || iv::GetPlayerId() != 0 || iv::GetLocalPlayerPed() != local ||
-            !Linked(local, slots[0])) return Fail("local slot mismatch");
+            !Linked(local, slots[0], 0)) return Fail("local slot mismatch");
         if (slots[1] && !ped_) RestoreParked(slots[1], episode);
         const auto action = Policy::SelectSlot(slots, ped_ != 0, parked_, info_, episode_, episode);
         if (action == Policy::SlotAction::Reject) return Fail("occupied or changed slot");
         if (action == Policy::SlotAction::Reuse) {
             if (!Owns(ped_, local)) return Fail("parked player identity mismatch");
         } else {
-            if (!IVHooks::Instance().GetNativeHandler(kCreatePlayer)) return Fail("missing CREATE_PLAYER");
+            if (!Resolve(table_)) return Fail("CE player factory or pools unavailable");
+            if (!Read(table_, slots) || !Linked(local, slots[0], 0) || iv::GetPlayerId() != 0 ||
+                Policy::SelectSlot(slots, false, false, 0, -1, episode) != Policy::SlotAction::Create)
+                return Fail("slot changed before creation");
             const uintptr_t original = slots[0];
-            iv::Player result = -1;
             GCIV_LOG("RemoteProtagonist: requesting slot=1 episode=%d local=%d", episode, local);
-            iv::Call<void>(kCreatePlayer, Policy::kSlot, x, y, feetZ, &result);
-            if (!Read(table_, slots) || slots[0] != original || !slots[1] || slots[1] == original ||
-                result != Policy::kSlot || iv::GetPlayerId() != 0 || iv::GetLocalPlayerPed() != local) {
-                GCIV_LOG("RemoteProtagonist: returned=%d slot0Unchanged=%d slot1Present=%d",
-                         result, slots[0] == original, slots[1] != 0);
-                return Fail("CREATE_PLAYER did not produce an independent slot");
-            }
+            const auto obj = Construct();
+            if (!obj || !Read(table_, slots) || slots[0] != original || !slots[1] ||
+                slots[1] == original || iv::GetPlayerId() != 0 || !Linked(local, original, 0))
+                return Fail("factory did not produce an independent slot");
             iv::Ped candidate = 0;
-            iv::GetPlayerChar(result, &candidate);
-            if (!Policy::Independent(iv::GetPlayerId(), result, local, iv::GetLocalPlayerPed(),
+            iv::GetPlayerChar(Policy::kSlot, &candidate);
+            if (!Policy::Independent(iv::GetPlayerId(), Policy::kSlot, local, iv::GetLocalPlayerPed(),
                                      candidate, original, slots[1]) ||
-                !Linked(candidate, slots[1]) || !Linked(local, original))
+                reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(candidate)) != obj ||
+                !Linked(candidate, slots[1], Policy::kSlot))
                 return Fail("player identity mismatch");
             ped_ = candidate;
             info_ = slots[1];
             episode_ = episode;
+            iv::SetPlayerControl(Policy::kSlot, false);
+            if (!Owns(ped_, local) || !AddToWorld(local, obj, x, y, z) || !Owns(ped_, local))
+                return Fail("controller or placement check failed");
+            iv::TaskStandStill(ped_, -1);
         }
 
         uint32_t model = 0;
@@ -116,7 +119,7 @@ private:
         if (!ped || ped != ped_ || !Read(table_, slots) || slots[1] != info_ ||
             !Policy::Independent(iv::GetPlayerId(), Policy::kSlot, local, iv::GetLocalPlayerPed(),
                                  ped, slots[0], slots[1]) ||
-            !Linked(local, slots[0]) || !Linked(ped, info_)) return false;
+            !Linked(local, slots[0], 0) || !Linked(ped, info_, Policy::kSlot)) return false;
         iv::Ped current = 0;
         iv::GetPlayerChar(Policy::kSlot, &current);
         return current == ped;
@@ -140,37 +143,16 @@ private:
                (version->dwFileVersionLS == MAKELONG(59, 0) || version->dwFileVersionLS == MAKELONG(43, 0));
     }
 
-    template<typename T>
-    static bool Read(uintptr_t address, T& value) {
-        return address >= 0x10000u &&
-               ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
-                                 &value, sizeof(value), nullptr) != 0;
-    }
-
-    // Legacy CPed +0x228 and CPlayerInfo +0x58c may differ on CE. Accept
-    // only reciprocal live pointers in those neighborhoods, never call a match.
-    static bool Linked(iv::Ped ped, uintptr_t info) {
-        const auto obj = reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(ped));
-        if (!obj || !info || !iv::DoesCharExist(ped)) return false;
-        std::array<uintptr_t, 16> fields{};
-        std::array<uintptr_t, 32> links{};
-        return Read(obj + 0x200u, fields) && std::count(fields.begin(), fields.end(), info) == 1 &&
-               Read(info + 0x540u, links) && std::count(links.begin(), links.end(), obj) == 1;
-    }
-
     bool FindTable(iv::Ped local) {
         const auto exe = GetModuleHandleW(nullptr);
         const auto hits = PatternScan::FindAll(exe, "8B 44 24 04 83 F8 1F 77 08 8B 04 85 ? ? ? ? C3");
         uintptr_t found = 0;
-        for (const auto addr : hits) {
-            uintptr_t table = 0;
-            Slots slots{};
-            MEMORY_BASIC_INFORMATION page{};
-            if (!Read(addr + 12, table) || !VirtualQuery(reinterpret_cast<void*>(table), &page, sizeof(page)) ||
-                page.AllocationBase != exe || !Read(table, slots) || !Linked(local, slots[0])) continue;
-            if (found && found != table) return false;
-            found = table;
-        }
+        Slots slots{};
+        MEMORY_BASIC_INFORMATION page{};
+        if (hits.size() != 1 || !Read(hits[0] + 12, found) ||
+            !VirtualQuery(reinterpret_cast<void*>(found), &page, sizeof(page)) ||
+            page.AllocationBase != exe || !Read(found, slots) || !Linked(local, slots[0], 0))
+            found = 0;
         GCIV_LOG("RemoteProtagonist: player table candidates=%u verified=%d",
                  static_cast<unsigned>(hits.size()), found != 0);
         table_ = found;
@@ -184,7 +166,7 @@ private:
         int ped = 0, ep = -1;
         const auto n = GetEnvironmentVariableA(kParked, state, sizeof(state));
         if (!n || n >= sizeof(state) || std::sscanf(state, "%lu %u %d %d", &pid, &saved, &ped, &ep) != 4 ||
-            pid != GetCurrentProcessId() || saved != info || episode != ep || !Linked(ped, info)) return;
+            pid != GetCurrentProcessId() || saved != info || episode != ep || !Linked(ped, info, Policy::kSlot)) return;
         ped_ = ped;
         info_ = info;
         episode_ = ep;

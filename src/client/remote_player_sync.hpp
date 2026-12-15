@@ -469,7 +469,7 @@ public:
                 }
                 const bool player = desiredModel == iv::Models::PLAYER_NIKO;
                 if (player && exactHost) {
-                    ped = protagonist_.Spawn(localPed, episode, rp.state.posX, rp.state.posY, spawnFeetZ);
+                    ped = protagonist_.Spawn(localPed, episode, rp.state.posX, rp.state.posY, rp.state.posZ);
                 } else {
                     ped = SpawnNpc(rp, isHost, spawnFeetZ, lx, ly, lz);
                 }

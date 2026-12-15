@@ -37,6 +37,19 @@ struct RemoteProtagonistPolicy {
                remote > 0 && remote != before && localInfo && remoteInfo && localInfo != remoteInfo;
     }
 
+    // Mirror the three CE ped factory branches which force local/replay creation.
+    static bool UsesRequestedSlot(int replay, int replayIndex, int mode) {
+        return replay != 1 && replayIndex == -1 && mode != 0x12;
+    }
+
+    // The CE input task needs a valid pad even with control disabled. Only
+    // change the newly constructed, independently verified remote player.
+    static bool CanBindPad(uintptr_t local, uintptr_t remote, uintptr_t localType, uintptr_t remoteType,
+                           uint16_t flags, bool localControl, bool remoteControl) {
+        return local && remote && local != remote && localType && localType == remoteType &&
+               flags == 0x0101 && localControl && !remoteControl;
+    }
+
     static bool ValidVariation(uint32_t draw, uint32_t tex, uint32_t draws, uint32_t textures) {
         return draw < draws && tex < (textures ? textures : 1u);
     }

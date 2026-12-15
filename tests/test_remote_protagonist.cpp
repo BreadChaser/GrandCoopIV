@@ -20,6 +20,17 @@ int main() {
     check(!P::Eligible(true, false, 7, 7, P::kPlayer, 1, 0), "wrong episode");
     check(!P::Eligible(true, false, 7, 7, P::kPlayer, 3, 3), "bad episode");
     check(!P::CanCreateNpc(0x6F0783F5u) && !P::CanCreateNpc(0) && P::CanCreateNpc(123), "NPC guard");
+    check(P::UsesRequestedSlot(0, -1, 0), "normal player factory");
+    check(!P::UsesRequestedSlot(1, -1, 0) && !P::UsesRequestedSlot(0, 0, 0) &&
+          !P::UsesRequestedSlot(0, -1, 0x12), "reject every forced local branch");
+    check(P::CanBindPad(1, 2, 3, 3, 0x0101, true, false), "disabled remote controller");
+    check(!P::CanBindPad(1, 1, 3, 3, 0x0101, true, false) &&
+          !P::CanBindPad(1, 2, 3, 4, 0x0101, true, false) &&
+          !P::CanBindPad(1, 2, 0, 0, 0x0101, true, false), "require a distinct player of the same type");
+    check(!P::CanBindPad(1, 2, 3, 3, 0x0100, true, false) &&
+          !P::CanBindPad(1, 2, 3, 3, 0x0001, true, false) &&
+          !P::CanBindPad(1, 2, 3, 3, 0x0101, false, false) &&
+          !P::CanBindPad(1, 2, 3, 3, 0x0101, true, true), "reject wrong flags or control ownership");
     using Action = P::SlotAction;
     P::Slots slots{};
     check(P::SelectSlot(slots, false, false, 0, -1, 0) == Action::Reject, "missing local player");
