@@ -202,7 +202,7 @@ player should close the game and replace `plugins/GrandCoopIV.asi` before joinin
 
 1. Make sure **FusionFix** (`dinput8.dll`) is installed in your
    `Grand Theft Auto IV/GTAIV/` folder (next to `GTAIV.exe`).
-2. Download `GrandCoopIV-v1_0_10.zip` from
+2. Download `GrandCoopIV-v1_0_11.zip` from
    [**GrandCoopIV Releases**](https://github.com/BreadChaser/GrandCoopIV/releases/latest).
 3. Copy `client/GrandCoopIV.asi` into `Grand Theft Auto IV/GTAIV/plugins/` so
    you have:
@@ -221,7 +221,7 @@ For an optional local camera on CE 1.2.0.59, see [First Person Overhaul IV setup
 
 **Server host (only one person)**
 
-1. From `GrandCoopIV-v1_0_10.zip`, extract `server/windows/` (Windows) or
+1. From `GrandCoopIV-v1_0_11.zip`, extract `server/windows/` (Windows) or
    `server/linux/` (Linux) into its own folder (for example
    `C:\grandcoopiv-server` or `~/grandcoopiv-server`), keeping the `client/`
    subfolder (`client/GrandCoopIV.Client.dll`) next to the server binary.
