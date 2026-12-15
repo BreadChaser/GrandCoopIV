@@ -135,7 +135,9 @@ private:
             !VerQueryValueW(data.data(), L"\\", &block, &bytes) || bytes < sizeof(VS_FIXEDFILEINFO))
             return false;
         const auto* version = static_cast<const VS_FIXEDFILEINFO*>(block);
-        return version->dwFileVersionMS == MAKELONG(2, 1) && version->dwFileVersionLS == MAKELONG(59, 0);
+        // The Steam CE 1.2.0.59 executable still reports FileVersion 1.2.0.43.
+        return version->dwFileVersionMS == MAKELONG(2, 1) &&
+               (version->dwFileVersionLS == MAKELONG(59, 0) || version->dwFileVersionLS == MAKELONG(43, 0));
     }
 
     template<typename T>
