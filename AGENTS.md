@@ -102,7 +102,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `mission_vehicle_seats.hpp` / `src/shared/mission_seat_policy.hpp` — story seat claims and partner seat changes.
   - `char_studio.hpp` — partner character profile editor & sync, plus the worn-outfit watcher that saves clothes changed outside the studio.
   - `loadout_persist.hpp` — Partner weapons saved per username on the server: reports the loadout (`@SYS:LDO:`), receives the saved one (`@SYS:LDS:`) and restores it through `WeaponSyncHelper::SetSavedLoadout`.
-  - `playtest_hotkeys.hpp` / `src/shared/playtest_jump_policy.hpp` — rig-only Host hotkeys (`GCIV_PLAYTEST`): Ctrl+F5 give an SMG, Ctrl+F6 autodrive to objective, Ctrl+F11 car, Ctrl+F12 jump to next mission blip.
+  - `playtest_hotkeys.hpp` / `src/shared/playtest_jump_policy.hpp` / `src/shared/playtest_aim_policy.hpp` — rig-only hotkeys (`GCIV_PLAYTEST`): Ctrl+F4 aim shot (either role; nearest-ped choice in the aim policy), Ctrl+F5 give an SMG, Ctrl+F6 autodrive to objective, Ctrl+F11 car, Ctrl+F12 jump to next mission blip.
   - `hud_menu.hpp` — F7 co-op menu, F6 studio menu, top status pill, toasts.
   - `net_client.hpp` — UDP client (connect, reliable sends, ping).
   - `config.hpp` — `GrandCoopIV.ini` load/save.

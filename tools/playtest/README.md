@@ -38,6 +38,7 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 | F10 | Write a compact bug report to the plugin log |
 | F11 | Partner: teleport to Host |
 | F12 | Unfreeze |
+| Ctrl+F4 | Either client, rig build only: face the nearest living ped within 40 m (preferring ones in front; never the other player) and fire one real bullet (damage 200) at its head. On the Partner this tests that kills count on the Host. Logs `Playtest: aimshot ped H dist D hp N` |
 | Ctrl+F5 | Either client, rig build only: give the local player an SMG (weapon 13, 240 ammo). On the Partner this tests that the server saves its own weapons (`@SYS:LDO:` in the plugin log, `[Weapons]` in `$GCIV_RIG/runtime/server/profiles/`) and gives them back after `stop` + `start` (no `prepare`) |
 | Ctrl+F11 | Host, rig build only: spawn a car and drive it |
 | Ctrl+F3 | Host, rig build only: open GTA's save menu. `rig.sh save NAME` does the whole save and keeps it as `checkpoints/rig/NAME.save` for `prepare`. Save in free roam right after a mission passes |

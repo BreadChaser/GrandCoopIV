@@ -135,6 +135,12 @@ public:
             }
             if (ctrlDown && WasKeyJustPressed(VK_F3)) {
                 if (net.IsHost()) PlaytestHotkeys::Instance().OpenSaveMenu(playtestToast);
+            } else if (ctrlDown && WasKeyJustPressed(VK_F4)) {
+                std::vector<iv::Ped> remotePeds;
+                for (const auto& kv : world.GetRemotePlayers()) {
+                    if (kv.second.ped != 0) remotePeds.push_back(kv.second.ped);
+                }
+                PlaytestHotkeys::Instance().AimShot(playtestToast, remotePeds);
             } else if (ctrlDown && WasKeyJustPressed(VK_F5)) {
                 PlaytestHotkeys::Instance().GiveTestWeapon(playtestToast);
             } else if (ctrlDown && WasKeyJustPressed(VK_F6)) {

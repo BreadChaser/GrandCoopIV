@@ -5,9 +5,12 @@
 
 #include "iv_natives.hpp"
 #include "world_env_helpers.hpp"
+#include "iv_hooks.hpp"
+#include "../shared/playtest_aim_policy.hpp"
 #include "../shared/playtest_jump_policy.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -76,6 +79,47 @@ public:
         if (!iv::DoesCharExist(me)) return;
         iv::GiveWeaponToChar(me, 13u, 240u, false);
         toast("Playtest: SMG given.");
+    }
+
+    // Ctrl+F4: either role. Face the nearest living ped (not a co-op player) and fire one real
+    // bullet at its head, so the game's own damage path runs and the Partner-kill sync gets tested.
+    void AimShot(const ToastFn& toast, const std::vector<iv::Ped>& remotePeds) {
+        using P = policy::PlaytestAimPolicy;
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) return;
+        float mx = 0, my = 0, mz = 0, mh = 0;
+        iv::GetCharCoordinates(me, &mx, &my, &mz);
+        iv::GetCharHeading(me, &mh);
+        std::vector<iv::Ped> all;
+        iv::GetAllPedHandles(all);
+        std::vector<P::Candidate> cands;
+        for (iv::Ped p : all) {
+            if (p == me || iv::IsCharDead(p)) continue;
+            if (std::find(remotePeds.begin(), remotePeds.end(), p) != remotePeds.end()) continue;
+            float x = 0, y = 0, z = 0;
+            iv::GetCharCoordinates(p, &x, &y, &z);
+            cands.push_back({p, x, y, z});
+        }
+        const int idx = P::Choose(mx, my, mz, mh, cands);
+        if (idx < 0) {
+            toast("Playtest: aimshot found no ped within 40 m.");
+            return;
+        }
+        const P::Candidate& t = cands[static_cast<size_t>(idx)];
+        uint32_t hp = 0;
+        iv::GetCharHealth(t.handle, &hp);
+        const float dist = Math::Dist3D(mx, my, mz, t.x, t.y, t.z);
+        iv::SetCharHeading(me, P::HeadingTo(mx, my, t.x, t.y));
+        // Start 0.6 m toward the target at chest height so the bullet cannot hit the shooter;
+        // end at head height (ped coordinates are about waist height).
+        const float dx = t.x - mx, dy = t.y - my;
+        const float flat = std::sqrt(dx * dx + dy * dy);
+        const float ux = flat > 0.01f ? dx / flat : 0.0f, uy = flat > 0.01f ? dy / flat : 1.0f;
+        iv::FireSingleBullet(mx + ux * 0.6f, my + uy * 0.6f, mz + 0.3f, t.x, t.y, t.z + 0.6f, 200u);
+        GCIV_LOG("Playtest: aimshot ped %d dist %.1f hp %u", static_cast<int>(t.handle), dist, hp);
+        char msg[96];
+        std::snprintf(msg, sizeof(msg), "Playtest: aimshot ped %d (%.0f m)", static_cast<int>(t.handle), dist);
+        toast(msg);
     }
 
     // Ctrl+F6: the game's own AI drives the Host's car to the first objective blip on real
