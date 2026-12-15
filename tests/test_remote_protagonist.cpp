@@ -19,6 +19,8 @@ int main() {
     check(!P::Eligible(true, false, 7, 7, 123, 0, 0), "non-player model");
     check(!P::Eligible(true, false, 7, 7, P::kPlayer, 1, 0), "wrong episode");
     check(!P::Eligible(true, false, 7, 7, P::kPlayer, 3, 3), "bad episode");
+    check(P::HostOnFoot(0) && P::HostOnFoot(gciv::PF_SHOOTING) && !P::HostOnFoot(gciv::PF_IN_VEHICLE) &&
+          !P::HostOnFoot(gciv::PF_IN_VEHICLE | gciv::PF_SHOOTING), "player never rides in a car");
     check(!P::CanCreateNpc(0x6F0783F5u) && !P::CanCreateNpc(0) && P::CanCreateNpc(123), "NPC guard");
     check(P::UsesRequestedSlot(0, -1, 0), "normal player factory");
     check(!P::UsesRequestedSlot(1, -1, 0) && !P::UsesRequestedSlot(0, 0, 0) &&

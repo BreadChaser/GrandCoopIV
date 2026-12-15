@@ -227,6 +227,7 @@ public:
             if (rp.spawnedModel == iv::Models::PLAYER_NIKO &&
                 (!policy::RemoteProtagonistPolicy::Eligible(remoteProtagonist, isHost, netHostId,
                     rp.playerId, rp.state.modelHash, episode, rp.episode) ||
+                 !policy::RemoteProtagonistPolicy::HostOnFoot(rp.state.flags) ||
                  !protagonist_.Active(rp.ped, localPed, episode))) DestroyVisuals(rp);
         }
 
@@ -271,13 +272,14 @@ public:
             uint32_t profVer = 0;
             const CharProfilePayload* prof = studio.GetRemoteProfile(rp.playerId, &profVer);
             uint32_t desiredModel = rp.state.modelHash;
-            bool useProfile = (prof != nullptr && !rpIsHost && prof->enabled != 0);
+            bool useProfile = (prof != nullptr && !rp.isHost && prof->enabled != 0);
             if (useProfile) {
                 desiredModel = CharStudio::ModelHashForProfile(*prof, rp.episode);
             }
             const bool exactHost = policy::RemoteProtagonistPolicy::Eligible(
                 remoteProtagonist && !protagonist_.Blocked(), isHost, netHostId,
                 rp.playerId, desiredModel, episode, rp.episode) &&
+                policy::RemoteProtagonistPolicy::HostOnFoot(rp.state.flags) &&
                 (rp.spawnedModel == iv::Models::PLAYER_NIKO ||
                  (canPlay && !studio.HasPendingModelLoad() && studio.MsSinceDisturbance(nowMs) >= 300u &&
                   !iv::IsCharDead(localPed) && !iv::IsCharInAnyCar(localPed) && iv::GetPlayerId() == 0 &&

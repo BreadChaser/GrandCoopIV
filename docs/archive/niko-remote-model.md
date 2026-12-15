@@ -140,6 +140,14 @@ stood still. Jumping outside and regrouping parked and reused the same ped.
 Screenshots and logs are outside the repo in
 `~/.local/share/grand-coop-iv/playtests/niko/`. Compare
 `MissionPartner-final-front.png` with `MissionHost-final-compare.png`.
+Review run (same day): with the Host in a car the Partner process died silently
+within seconds in four of four runs (access violation at 0xB4B852, a null group
+read of the kind the player constructor avoids with flags `{1,1}`); the control
+run without the option survived. The real protagonist now stands in only while
+the Host's state lacks `PF_IN_VEHICLE`; otherwise the ped is parked and the
+episode proxy plays the drive, and the protagonist returns on foot. After that,
+on foot, car ride (F8, Host drives, both exit), arena combat, the Little Jacob
+cutscene and a process restart ran without a fault.
 Only base GTA IV was exercised. Johnny, Luis, outfit changes, driving, cutscenes,
 save/load and hot reload still need dedicated playtests.
 

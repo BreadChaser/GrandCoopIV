@@ -14,6 +14,11 @@ struct RemoteProtagonistPolicy {
                localEpisode >= 0 && localEpisode <= 2 && localEpisode == remoteEpisode;
     }
 
+    // A CE player made with the remote flags has no group object. The engine
+    // faults (null group, rig-confirmed at 0xB4B852) once it is seated in a car,
+    // so the real protagonist stands in only while the Host is on foot.
+    static bool HostOnFoot(uint32_t flags) { return (flags & PF_IN_VEHICLE) == 0; }
+
     // Only the game can construct a player. No failure, including a streaming
     // timeout or a full ped pool, may route the player hash through CREATE_CHAR.
     static bool CanCreateNpc(uint32_t model) { return model && model != kPlayer; }

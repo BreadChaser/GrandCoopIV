@@ -62,8 +62,11 @@ public:
             info_ = slots[1];
             episode_ = episode;
             iv::SetPlayerControl(Policy::kSlot, false);
-            if (!Owns(ped_, local) || !AddToWorld(local, obj, x, y, z) || !Owns(ped_, local))
+            if (!Owns(ped_, local) || !AddToWorld(local, obj, x, y, z) || !Owns(ped_, local)) {
+                // The slot exists now: never leave a half-placed player visible in the world.
+                Park(ped_);
                 return Fail("controller or placement check failed");
+            }
             iv::TaskStandStill(ped_, -1);
         }
 
