@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../shared/remote_anim_policy.hpp"
+#include "../shared/remote_fall_policy.hpp"
 
 // Remote-player replication: spawn / interpolate / animate Partner avatars,
 // manage their blips and floating nametags, and clean their visuals up. Owned
@@ -73,6 +74,8 @@ struct RemotePlayer {
     uint32_t           carExitAnimStartMs  = 0;
     bool               lastClimbing        = false;
     uint32_t           ragdollTaskMs       = 0;
+    policy::RemoteFallPolicy::RagdollGate ragdollGate;
+    uint32_t           relaxBlockedUntilMs = 0;
     uint32_t           coverTaskMs         = 0;
     uint32_t           lastWalkTaskMs      = 0;
     uint32_t           lastWalkMode        = 0;
@@ -554,6 +557,8 @@ public:
                 rp.lastJumping       = false;
                 rp.lastClimbing      = false;
                 rp.ragdollTaskMs     = 0;
+                rp.ragdollGate.Reset();
+                rp.relaxBlockedUntilMs = 0;
                 rp.coverTaskMs       = 0;
                 rp.lastCollisionRelaxed = false;
                 rp.lastJumping       = false;
@@ -604,6 +609,7 @@ public:
             playerDamage_.Capture(rp, localPed, canPlay, nowMs, net);
             if (policy::RemoteAnimPolicy::HoldSeatOnly(rp.state.flags)) {
                 rp.ragdollTaskMs = 0;
+                rp.ragdollGate.Reset();
                 ClearCarEnter(rp, false);
                 rp.carExitAnimStartMs = 0;
                 const auto car = FindTargetVehicle(rp.state, isHost);
@@ -676,12 +682,16 @@ public:
             float px = 0, py = 0, pz = 0;
             iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
             float distToLocal = Math::Dist3D(lx, ly, lz, px, py, pz);
-            if (isHost) {
+            {
+                // Both roles pin the replica's ground: a Partner replica spawned during a cutscene
+                // or after leaving a car was never pinned again and sank through unloaded ground.
+                // The Partner keeps its pin at range (only the Host releases it past 60 m).
                 const bool inAnyCar = iv::IsCharInAnyCar(rp.ped);
                 if (!rp.loadCollisionActive && !cutsceneActive && !inAnyCar && distToLocal < 45.0f) {
                     iv::SetLoadCollisionForCharFlag(rp.ped, true);
                     rp.loadCollisionActive = true;
-                } else if (rp.loadCollisionActive && (distToLocal > 60.0f || cutsceneActive || inAnyCar)) {
+                } else if (rp.loadCollisionActive &&
+                           ((isHost && distToLocal > 60.0f) || cutsceneActive || inAnyCar)) {
                     iv::SetLoadCollisionForCharFlag(rp.ped, false);
                     rp.loadCollisionActive = false;
                 }
@@ -690,7 +700,8 @@ public:
             // Close-range on-foot collision relax: stop remote peds shoving the
             // local player. Native call only on transitions; collision is always
             // restored when moving apart or when either player enters a vehicle.
-            bool relaxCollision = !rp.acceptsPlayerDamage && policy::CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(
+            bool relaxCollision = !rp.acceptsPlayerDamage &&
+                !policy::RemoteFallPolicy::RelaxBlocked(rp.relaxBlockedUntilMs, nowMs) && policy::CollisionAndDamageGuard::ShouldRelaxRemotePlayerCollision(
                 distToLocal, (rp.state.flags & PF_IN_VEHICLE) != 0, iv::IsCharInAnyCar(localPed));
             if (relaxCollision != rp.lastCollisionRelaxed) {
                 iv::SetCharCollision(rp.ped, !relaxCollision);
@@ -773,6 +784,17 @@ private:
         if (climbingNow && d < 7.5f) return;
 
         if (UpdateCover(rp, nowMs, target, speed, combatStance)) return;
+
+        // Fallen through the ground (collision relaxed or not streamed yet): stand the replica back
+        // up right away instead of letting it sink 2.5 m and then pop up through the snap below.
+        if (!inAir && policy::RemoteFallPolicy::IsSunk(cz, target.posZ) &&
+            policy::PedVerticalSyncPolicy::CanApplyVerticalSnap(rp.lastVertSnapMs, nowMs)) {
+            iv::SetCharCoordinatesNoOffset(rp.ped, cx, cy, target.posZ);
+            rp.lastVertSnapMs = (nowMs != 0) ? nowMs : 1u;
+            rp.relaxBlockedUntilMs = nowMs + policy::RemoteFallPolicy::kRelaxBlockMs;
+            rp.lastWalkTaskMs = 0;
+            return;
+        }
 
         // CRITICAL for GTA IV animations: SetCharCoordinatesNoOffset resets active
         // locomotion/melee tasks into an A-pose and SetCharHeading fights CTaskComplexGun!
@@ -897,7 +919,13 @@ private:
     }
 
     static bool UpdateRagdoll(RemotePlayer& rp, uint32_t nowMs) {
-        if (!policy::RemoteAnimPolicy::ShouldHoldRagdoll(rp.state.flags)) {
+        const uint32_t f = rp.state.flags;
+        // The sender's ragdoll flag is debounced, capped per fall and rate-limited so a long or
+        // flickering flag cannot loop fall / get-up on the replica.
+        const bool hold = (f & PF_IN_VEHICLE) == 0 &&
+            rp.ragdollGate.Update((f & PF_DEAD) != 0, (f & PF_RAGDOLL) != 0, nowMs);
+        if ((f & PF_IN_VEHICLE) != 0) rp.ragdollGate.Reset();
+        if (!hold) {
             rp.ragdollTaskMs = 0;
             return false;
         }
