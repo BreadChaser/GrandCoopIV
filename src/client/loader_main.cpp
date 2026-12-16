@@ -2,6 +2,8 @@
 #include "ce_remote_pad.hpp"
 #include "iv_natives.hpp"
 #include "config.hpp"
+#include "client_file_io.hpp"
+#include "../shared/loader_update.hpp"
 #include "ui_theme.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/loader_api.hpp"
@@ -20,6 +22,11 @@
 
 namespace gciv {
 
+// Increase for each new loader release. Unmarked 1.0.10/11 loaders are revision 0.
+extern "C" __declspec(dllexport) const update::LoaderStamp GCIV_LoaderStamp
+    __attribute__((section(".gciv"))) = {{'G','C','I','V','A','S','I','1'}, 1, LOADER_ABI_VERSION};
+
+
 namespace {
 
 inline float ClampF(float v, float lo, float hi) {
@@ -34,25 +41,6 @@ inline std::string FormatHashHex16(uint64_t h) {
         h >>= 4;
     }
     return out;
-}
-
-inline bool ReadFileBytes(const std::string& path, std::vector<uint8_t>& out) {
-    FILE* fp = std::fopen(path.c_str(), "rb");
-    if (!fp) return false;
-    if (std::fseek(fp, 0, SEEK_END) != 0) {
-        std::fclose(fp);
-        return false;
-    }
-    long sz = std::ftell(fp);
-    if (sz <= 0 || sz > 32 * 1024 * 1024) {
-        std::fclose(fp);
-        return false;
-    }
-    std::rewind(fp);
-    out.resize(static_cast<size_t>(sz));
-    size_t got = std::fread(out.data(), 1, static_cast<size_t>(sz), fp);
-    std::fclose(fp);
-    return got == static_cast<size_t>(sz);
 }
 
 inline bool WriteFileBytes(const std::string& path, const uint8_t* data, size_t len) {
@@ -91,7 +79,8 @@ public:
 
     void InitializeOnThread(HMODULE hMod) {
         Logger::Instance().Init(hMod);
-        GCIV_LOG("Grand Coop IV Loader initializing (GTA IV CE, ABI v%u)...",
+        GCIV_LOG("Grand Coop IV Loader version %u initializing (GTA IV CE, ABI v%u)...",
+                 static_cast<unsigned>(GCIV_LoaderStamp.version),
                  static_cast<unsigned>(LOADER_ABI_VERSION));
 
         cfg_.Load();
@@ -122,6 +111,14 @@ public:
         }
         IVHooks::Instance().InstallCrashLogger();
 
+        // The previous ASI stayed mapped until the last GTA IV process exited.
+        const auto backup = Logger::Instance().GetAsiDir() + "GrandCoopIV.asi.old";
+        update::Bytes previous;
+        if (ReadFileBytes(backup, previous, update::MaxLoaderBytes) &&
+            update::LoaderVersion(previous).value_or(UINT32_MAX) < GCIV_LoaderStamp.version &&
+            !DeleteFileA(backup.c_str())) {
+            GCIV_LOG("Loader: Cannot remove previous ASI (error %lu)", GetLastError());
+        }
         GCIV_LOG("Grand Coop IV Loader hooked cleanly. Waiting for in-game tick.");
     }
 
@@ -572,6 +569,7 @@ private:
                  static_cast<unsigned>(resp.totalChunks),
                  static_cast<unsigned>(resp.chunkSize));
 
+        if (resp.reserved != update::PayloadId) return;
         if (resp.hasPayload == 0) {
             AbortDownload();
             uint64_t fallbackHash = 0;

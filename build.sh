@@ -59,8 +59,10 @@ if [[ -f src/client/payload_main.cpp ]]; then
         -o dist/client/GrandCoopIV.Client.dll \
         -lws2_32 -luser32 -lversion
 
-    cp dist/client/GrandCoopIV.Client.dll dist/server/linux/client/GrandCoopIV.Client.dll
-    cp dist/client/GrandCoopIV.Client.dll dist/server/windows/client/GrandCoopIV.Client.dll
+    ./dist/tests/test_loader_update dist/client/GrandCoopIV.asi dist/client/GrandCoopIV.Client.dll
+    for platform in linux windows; do
+        cp dist/client/GrandCoopIV.{Client.dll,asi} "dist/server/$platform/client/"
+    done
 fi
 
 RELEASE_VER="${RELEASE_VER:-v1_0_11}"
@@ -74,7 +76,7 @@ cp dist/client/GrandCoopIV.asi dist/.pkg/client/GrandCoopIV.asi
 for platform in linux windows; do
     dest="dist/.pkg/server/$platform"
     mkdir -p "$dest/client"
-    cp "dist/server/$platform/client/GrandCoopIV.Client.dll" "$dest/client/"
+    cp "dist/server/$platform/client/GrandCoopIV."{Client.dll,asi} "$dest/client/"
     cp server-template/GrandCoopIV.Server.ini "$dest/"
 done
 cp dist/server/linux/GrandCoopIV.Server dist/.pkg/server/linux/

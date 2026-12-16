@@ -51,6 +51,7 @@
 #include <string>
 #include <unordered_set>
 #include <vector>
+#include "client_file.hpp"
 
 namespace {
 
@@ -247,61 +248,6 @@ bool isAbsolutePath(const std::string& p) {
         return true;
     }
     return false;
-}
-
-struct FileStatInfo {
-    bool exists = false;
-    uint64_t size = 0;
-    int64_t mtimeSec = 0;
-    int64_t mtimeNsec = 0;
-};
-
-FileStatInfo statFile(const std::string& path) {
-    FileStatInfo info{};
-    if (path.empty()) return info;
-    struct stat st{};
-    if (stat(path.c_str(), &st) != 0) {
-        return info;
-    }
-#ifdef _WIN32
-    if ((st.st_mode & _S_IFREG) == 0) {
-        return info;
-    }
-#else
-    if (!S_ISREG(st.st_mode)) {
-        return info;
-    }
-#endif
-    info.exists = true;
-    info.size = (st.st_size > 0) ? static_cast<uint64_t>(st.st_size) : 0;
-    info.mtimeSec = static_cast<int64_t>(st.st_mtime);
-#if !defined(_WIN32) && defined(__linux__)
-    info.mtimeNsec = static_cast<int64_t>(st.st_mtim.tv_nsec);
-#else
-    info.mtimeNsec = 0;
-#endif
-    return info;
-}
-
-bool readPayloadFileBytes(const std::string& path, std::vector<uint8_t>& outBytes) {
-    static constexpr std::streamoff MIN_PAYLOAD_BYTES = 1024;
-    static constexpr std::streamoff MAX_PAYLOAD_BYTES = 64 * 1024 * 1024;
-
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in.is_open()) {
-        return false;
-    }
-    std::streamoff fileSize = in.tellg();
-    if (fileSize <= MIN_PAYLOAD_BYTES || fileSize > MAX_PAYLOAD_BYTES) {
-        return false;
-    }
-    in.seekg(0, std::ios::beg);
-    std::vector<uint8_t> buf(static_cast<size_t>(fileSize));
-    if (!in.read(reinterpret_cast<char*>(buf.data()), fileSize)) {
-        return false;
-    }
-    outBytes = std::move(buf);
-    return true;
 }
 
 struct ServerConfig {
@@ -655,7 +601,7 @@ public:
                     config_.debugTelemetry ? "true" : "false");
 
         exeDir_ = getExecutableDir();
-        loadInitialPayload();
+        checkPayloadUpdate(true);
         lastPayloadCheckMs_ = nowMs();
         lastSyncDiffMs_ = lastPayloadCheckMs_;
 
@@ -748,12 +694,7 @@ private:
     gciv::CutsceneEventPayload cachedCutscene_{};
 
     std::string exeDir_;
-    std::string activePayloadPath_;
-    FileStatInfo payloadStat_{};
-    bool hasPayload_ = false;
-    std::vector<uint8_t> payloadBytes_;
-    uint64_t payloadHash_ = 0;
-    uint32_t payloadTotalChunks_ = 0;
+    gciv::ClientFile payload_, loader_;
     uint64_t lastPayloadCheckMs_ = 0;
     uint64_t lastSyncDiffMs_ = 0;
 
@@ -779,109 +720,29 @@ private:
         return candidates;
     }
 
-    void loadInitialPayload() {
-        auto candidates = buildPayloadCandidatePaths();
-        for (const auto& path : candidates) {
-            FileStatInfo st = statFile(path);
-            if (!st.exists || st.size <= 1024) {
-                continue;
+    void checkPayloadUpdate(bool initial = false) {
+        bool changed = false;
+        if (payload_.path.empty()) {
+            for (const auto& path : buildPayloadCandidatePaths()) {
+                if ((changed = payload_.Refresh(path))) break;
             }
-            std::vector<uint8_t> bytes;
-            if (!readPayloadFileBytes(path, bytes)) {
-                continue;
-            }
-            uint64_t hash = gciv::ComputeFnv1a64(bytes.data(), bytes.size());
-            uint32_t totalBytes = static_cast<uint32_t>(bytes.size());
-            uint32_t totalChunks = static_cast<uint32_t>(
-                (static_cast<uint64_t>(totalBytes) + gciv::PAYLOAD_CHUNK_BYTES - 1u) /
-                gciv::PAYLOAD_CHUNK_BYTES);
-
-            activePayloadPath_ = path;
-            payloadStat_ = st;
-            payloadBytes_ = std::move(bytes);
-            payloadHash_ = hash;
-            payloadTotalChunks_ = totalChunks;
-            hasPayload_ = true;
-
-            std::printf("[GrandCoopIV] Loaded client payload '%s' (%u bytes, %u chunks, hash=0x%016" PRIx64 ")\n",
-                        activePayloadPath_.c_str(),
-                        static_cast<unsigned>(totalBytes),
-                        static_cast<unsigned>(totalChunks),
-                        payloadHash_);
-            std::fflush(stdout);
-            return;
-        }
-
-        hasPayload_ = false;
-        std::printf("[GrandCoopIV] Warning: client payload not found ('%s'); hot-streaming disabled until file appears.\n",
-                    config_.clientPayloadPath.c_str());
-        std::fflush(stdout);
-    }
-
-    void checkPayloadUpdate() {
-        std::string targetPath = activePayloadPath_;
-        FileStatInfo st{};
-
-        if (targetPath.empty()) {
-            auto candidates = buildPayloadCandidatePaths();
-            for (const auto& path : candidates) {
-                FileStatInfo candSt = statFile(path);
-                if (candSt.exists && candSt.size > 1024) {
-                    targetPath = path;
-                    st = candSt;
-                    break;
-                }
-            }
-            if (targetPath.empty()) {
+            if (!changed) {
+                if (initial) std::printf("[GrandCoopIV] Waiting for client payload '%s'\n",
+                                         config_.clientPayloadPath.c_str());
                 return;
             }
         } else {
-            st = statFile(targetPath);
-            if (!st.exists || st.size <= 1024) {
-                return; // Ignore transient partial write / unlink during rebuild
-            }
-            if (hasPayload_ &&
-                st.size == payloadStat_.size &&
-                st.mtimeSec == payloadStat_.mtimeSec &&
-                st.mtimeNsec == payloadStat_.mtimeNsec) {
-                return;
-            }
+            changed = payload_.Refresh(payload_.path);
         }
+        const auto dir = payload_.path.substr(0, payload_.path.find_last_of("/\\") + 1);
+        loader_.Refresh(dir + "GrandCoopIV.asi", true);
+        if (!changed || initial) return;
 
-        std::vector<uint8_t> newBytes;
-        if (!readPayloadFileBytes(targetPath, newBytes)) {
-            return; // Transient partial write or locked file; retry next interval
-        }
-
-        activePayloadPath_ = targetPath;
-        payloadStat_ = st;
-
-        uint64_t newHash = gciv::ComputeFnv1a64(newBytes.data(), newBytes.size());
-        if (hasPayload_ && newHash == payloadHash_) {
-            return;
-        }
-
-        uint32_t totalBytes = static_cast<uint32_t>(newBytes.size());
-        uint32_t totalChunks = static_cast<uint32_t>(
-            (static_cast<uint64_t>(totalBytes) + gciv::PAYLOAD_CHUNK_BYTES - 1u) /
-            gciv::PAYLOAD_CHUNK_BYTES);
-
-        payloadBytes_ = std::move(newBytes);
-        payloadHash_ = newHash;
-        payloadTotalChunks_ = totalChunks;
-        hasPayload_ = true;
-
-        std::printf("[GrandCoopIV] Hot-reloaded client payload (%u bytes, hash=0x%016" PRIx64 ") -> notifying %u connected client(s)\n",
-                    static_cast<unsigned>(totalBytes),
-                    payloadHash_,
-                    static_cast<unsigned>(clients_.size()));
-        std::fflush(stdout);
-
+        // Only DLL changes trigger hot reload. The payload checks the ASI on join.
         gciv::ClientUpdateNotifyPayload notify{};
-        notify.newPayloadHash = payloadHash_;
-        notify.totalBytes = totalBytes;
-        notify.totalChunks = totalChunks;
-
+        notify.newPayloadHash = payload_.hash;
+        notify.totalBytes = static_cast<uint32_t>(payload_.bytes.size());
+        notify.totalChunks = payload_.Chunks();
         for (auto& kv : clients_) {
             sendReliable(kv.second, gciv::MsgType::ClientUpdateNotify, 0, &notify, sizeof(notify));
         }
@@ -1816,31 +1677,17 @@ private:
     }
 
     void handleClientManifestReq(const sockaddr_in& from, const uint8_t* payload, size_t payloadLen) {
-        (void)payload;
-        (void)payloadLen;
-
-        gciv::ClientManifestRespPayload resp{};
-        if (hasPayload_ && !payloadBytes_.empty()) {
-            resp.payloadHash = payloadHash_;
-            resp.totalBytes = static_cast<uint32_t>(payloadBytes_.size());
-            resp.totalChunks = payloadTotalChunks_;
-            resp.chunkSize = gciv::PAYLOAD_CHUNK_BYTES;
-            resp.hasPayload = 1;
-        } else {
-            resp.payloadHash = 0;
-            resp.totalBytes = 0;
-            resp.totalChunks = 0;
-            resp.chunkSize = gciv::PAYLOAD_CHUNK_BYTES;
-            resp.hasPayload = 0;
-        }
+        gciv::ClientManifestReqPayload req{};
+        if (payloadLen < sizeof(req)) return;
+        std::memcpy(&req, payload, sizeof(req));
+        if (!gciv::update::KnownFile(req.reserved)) return;
+        const auto& file = req.reserved == gciv::update::LoaderId ? loader_ : payload_;
+        auto resp = file.Manifest(req.reserved);
         copyFixedString(resp.serverName, config_.serverName);
         sendUnreliableRaw(from, gciv::MsgType::ClientManifestResp, 0, 0, &resp, sizeof(resp));
     }
 
     void handleClientChunkReq(const sockaddr_in& from, const uint8_t* payload, size_t payloadLen) {
-        if (!hasPayload_ || payloadBytes_.empty()) {
-            return;
-        }
         if (payloadLen < sizeof(gciv::ClientChunkReqPayload)) {
             return;
         }
@@ -1848,7 +1695,8 @@ private:
         gciv::ClientChunkReqPayload req{};
         std::memcpy(&req, payload, sizeof(req));
 
-        if (req.payloadHash != payloadHash_ || req.startChunk >= payloadTotalChunks_) {
+        const auto& file = req.payloadHash == payload_.hash ? payload_ : loader_;
+        if (req.payloadHash != file.hash || req.startChunk >= file.Chunks()) {
             return;
         }
 
@@ -1861,23 +1709,23 @@ private:
 
         for (uint16_t i = 0; i < count; ++i) {
             uint32_t chunkIdx = req.startChunk + static_cast<uint32_t>(i);
-            if (chunkIdx >= payloadTotalChunks_) {
+            if (chunkIdx >= file.Chunks()) {
                 break;
             }
             size_t offset = static_cast<size_t>(chunkIdx) * gciv::PAYLOAD_CHUNK_BYTES;
-            if (offset >= payloadBytes_.size()) {
+            if (offset >= file.bytes.size()) {
                 break;
             }
-            size_t remaining = payloadBytes_.size() - offset;
+            size_t remaining = file.bytes.size() - offset;
             uint16_t dataLen = static_cast<uint16_t>(
                 std::min<size_t>(remaining, gciv::PAYLOAD_CHUNK_BYTES));
 
             gciv::ClientChunkDataPayload chunk{};
-            chunk.payloadHash = payloadHash_;
+            chunk.payloadHash = file.hash;
             chunk.chunkIndex = chunkIdx;
             chunk.dataLen = dataLen;
             chunk.reserved = 0;
-            std::memcpy(chunk.data, payloadBytes_.data() + offset, dataLen);
+            std::memcpy(chunk.data, file.bytes.data() + offset, dataLen);
 
             sendUnreliableRaw(from, gciv::MsgType::ClientChunkData, chunkIdx, 0,
                               &chunk, sizeof(chunk));

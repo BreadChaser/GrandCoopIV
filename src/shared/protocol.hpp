@@ -47,7 +47,7 @@ enum class MsgType : uint8_t {
     TelemetryLog    = 50,  // C->S: short diagnostic line
 
     // Hot-reloadable client payload streaming (server -> client on join & live update)
-    ClientManifestReq  = 60, // C->S: request server's GrandCoopIV.Client.dll manifest
+    ClientManifestReq  = 60, // C->S: request server's client file manifest
     ClientManifestResp = 61, // S->C: payload hash, byte size, chunk count
     ClientChunkReq     = 62, // C->S: request a burst of chunks [startChunk .. startChunk+count)
     ClientChunkData    = 63, // S->C: raw chunk bytes (up to 1200 bytes)
@@ -357,7 +357,7 @@ static constexpr uint16_t PAYLOAD_CHUNK_BYTES = 1200;
 struct ClientManifestReqPayload {
     uint64_t cachedHash;
     uint16_t loaderAbiVersion;
-    uint16_t reserved;
+    uint16_t reserved;       // file ID: 0 = GrandCoopIV.Client.dll (legacy), 1 = GrandCoopIV.asi
 };
 
 struct ClientManifestRespPayload {
@@ -365,8 +365,8 @@ struct ClientManifestRespPayload {
     uint32_t totalBytes;
     uint32_t totalChunks;
     uint16_t chunkSize;
-    uint8_t  hasPayload;     // 1 = server hosts GrandCoopIV.Client.dll, 0 = none available
-    uint8_t  reserved;
+    uint8_t  hasPayload;     // 1 = server hosts requested file, 0 = none available
+    uint8_t  reserved;       // echo file ID (legacy servers always return 0)
     char     serverName[48];
 };
 

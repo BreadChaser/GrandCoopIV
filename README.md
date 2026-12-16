@@ -50,7 +50,8 @@ have to manually update again.
 > **Private co-op with trusted friends ONLY — never connect to untrusted or public servers.**
 > - **Automatic native DLL streaming:** When you connect to a server,
 >   `GrandCoopIV.asi` automatically downloads and loads a native client DLL
->   (`GrandCoopIV.Client.dll`) directly into your GTA IV process. **ONLY connect
+>   (`GrandCoopIV.Client.dll`) directly into your GTA IV process. The DLL can also
+>   replace the loader on disk for future launches. **ONLY connect
 >   to servers run by people you completely trust.**
 > - **No server permissions or auth:** Grand Coop IV has **no authentication, no
 >   anti-cheat, and no permission system**. Any connected player can claim Host,
@@ -70,7 +71,7 @@ All screenshots were taken in-game.
 
 ## Features
 
-**Install once, automatic zero-restart updates**
+**Install once, automatic updates**
 - **Permanent one-time client loader (`GrandCoopIV.asi`)**: every player installs
   `GrandCoopIV.asi` once into `GTAIV/plugins/` and never has to manually update
   client files again
@@ -194,9 +195,11 @@ the release zip or fetch the latest official GitHub release automatically:
 
 ### Manual install
 
-**Upgrading from an earlier beta?** Replace the server executable and its
-`client/GrandCoopIV.Client.dll` together. Keep your server configuration. Each
-player should close the game and replace `plugins/GrandCoopIV.asi` before joining.
+**Upgrading from an earlier beta?** Stop the server, replace its executable,
+`client/GrandCoopIV.Client.dll` and `client/GrandCoopIV.asi`, then restart it.
+Keep your configuration. If you set `ClientPayloadPath`, place the ASI beside that DLL.
+Players on 1.0.10 or 1.0.11 can join normally. The payload installs the newer
+loader in a writable `plugins/` folder and prompts them to restart GTA IV once.
 
 **Every player (Host &amp; Partners) — one-time install**
 
@@ -224,7 +227,7 @@ For an optional local camera on CE 1.2.0.59, see [First Person Overhaul IV setup
 1. From `GrandCoopIV-v1_0_11.zip`, extract `server/windows/` (Windows) or
    `server/linux/` (Linux) into its own folder (for example
    `C:\grandcoopiv-server` or `~/grandcoopiv-server`), keeping the `client/`
-   subfolder (`client/GrandCoopIV.Client.dll`) next to the server binary.
+   subfolder with both `GrandCoopIV.Client.dll` and `GrandCoopIV.asi` next to the server binary.
 2. On Linux, mark the binary executable: `chmod +x GrandCoopIV.Server`.
 3. Forward **UDP port `4498`** (or connect over Tailscale / ZeroTier) and run
    `GrandCoopIV.Server.exe` / `./GrandCoopIV.Server`. The console should print:
@@ -329,7 +332,7 @@ No. `GrandCoopIV.asi` is a permanent one-time loader. When the server owner
 updates `client/GrandCoopIV.Client.dll`, players automatically receive the new
 payload over UDP in under a second on join (`F9`) — or live mid-session within
 ~2 seconds if the file is replaced while playing — with **zero GTA IV restart
-and zero server restart**. Cached payloads live in
+and zero server restart**. Loader upgrades take effect on the next GTA IV launch. Cached payloads live in
 `GTAIV/plugins/GrandCoopIV_cache/`.
 
 **Why does Grand Coop IV warn about trusted friends only?**
@@ -385,8 +388,8 @@ cd GrandCoopIV
 Outputs land in:
 - `dist/client/GrandCoopIV.asi` (permanent one-time client loader)
 - `dist/client/GrandCoopIV.Client.dll` (server-streamed hot-reloadable client payload)
-- `dist/server/windows/GrandCoopIV.Server.exe` (+ `GrandCoopIV.Server.ini` and `client/GrandCoopIV.Client.dll`)
-- `dist/server/linux/GrandCoopIV.Server` (+ `GrandCoopIV.Server.ini` and `client/GrandCoopIV.Client.dll`)
+- `dist/server/windows/GrandCoopIV.Server.exe` (+ `GrandCoopIV.Server.ini` and both client files)
+- `dist/server/linux/GrandCoopIV.Server` (+ `GrandCoopIV.Server.ini` and both client files)
 - `dist/tests/test_peer`
 
 ## Credits and license

@@ -8,6 +8,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
 - `src/shared/` — wire & platform-neutral code (no game headers):
   - `protocol.hpp` — packet structs (`PacketHeader`, `PlayerStatePayload`, ...). **Wire
     format is frozen; never break compatibility.**
+  - `loader_update.hpp` — file IDs, loader PE/version checks and chunk assembly (host test `test_loader_update.cpp`, also run against both compiled binaries).
   - `manifest_attempts.hpp` — loader retry timing and local UDP send diagnostics.
   - `loader_api.hpp` — `LoaderHostApi` C ABI bridge + payload entry-point typedefs.
   - `deferred_gameplay_packets.hpp` — reliable gameplay events held while the game is loading or recovering.
@@ -40,11 +41,12 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
 - `tools/first_person.py` — optional CE .59 camera setup check and explicit INI edits.
   See `docs/first-person.md` and run `python3 -B tests/test_first_person.py`.
 - `tests/check_package.py` — checks packaged files against the clean release manifest.
-- `src/server/main.cpp` — standalone relay server (Linux + 32-bit Windows builds).
+- `src/server/main.cpp` — standalone relay server (Linux + 32-bit Windows builds). `client_file.hpp` watches and serves the DLL and sibling ASI.
 - `src/client/` — game-side code, all headers are include-once-per-TU style:
   - `loader_main.cpp` — **GrandCoopIV.asi** (permanent loader): pattern-scans GTAIV.exe,
     hooks `CGameProcess`, resolves the native table/pools, loads & hot-reloads the
     payload DLL, owns the F9 connect menu, auto-updater and crash logger.
+  - `loader_updater.hpp` — payload checks and replaces the on-disk ASI on join for next launch. `client_file_io.hpp` shares bounded reads with the loader. Bump `GCIV_LoaderStamp.version` in `loader_main.cpp` for every new ASI release.
   - `payload_main.cpp` — **GrandCoopIV.Client.dll** (hot-reloadable payload): `Init` /
     `OnTick` / `Shutdown` exports; wires all subsystems below.
   - `iv_hooks.hpp` — logger (`GCIV_LOG`), pattern scanner, `IVHooks` (native dispatch,

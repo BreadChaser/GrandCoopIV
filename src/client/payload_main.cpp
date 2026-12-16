@@ -7,6 +7,7 @@
 #include "config.hpp"
 #include "crash_guard.hpp"
 #include "net_client.hpp"
+#include "loader_updater.hpp"
 #include "scripted_camera_sync.hpp"
 #include "story_mission_guard.hpp"
 #include "char_studio.hpp"
@@ -186,6 +187,10 @@ public:
         }
         IVHooks::Instance().SetTickPhase("idle");
         canHotSwap_ = !cutsceneActive && !world_.IsRegrouping() && !scriptedCamera_.IsActive();
+        if (isConn && canHotSwap_ && !pauseMenuOpen && !pendingClientHash_ &&
+            !studio_.HasPendingModelLoad() && loaderUpdater_.Tick(net_, nowMs)) {
+            hud_.PushToast("Co-op loader updated - restart GTA IV to finish");
+        }
         if (canHotSwap_ && pendingClientHash_ != 0 && !hotReloadTriggered_) {
             hotReloadTriggered_ = true;
             hud_.PushToast("Server updated Grand Coop IV - hot-reloading...");
@@ -288,8 +293,13 @@ private:
         const bool isHost = net_.IsHost();
 
         switch (type) {
+            case MsgType::ClientManifestResp:
+            case MsgType::ClientChunkData:
+                if (hdr.senderId == 0) loaderUpdater_.Receive(type, data, len, nowMs);
+                break;
             case MsgType::Welcome: {
                 if (len < sizeof(WelcomePayload)) break;
+                loaderUpdater_ = {};
                 WelcomePayload w{};
                 std::memcpy(&w, data, sizeof(w));
                 char srv[49] = {};
@@ -513,6 +523,7 @@ private:
 
     ClientConfig      cfg_;
     NetClient         net_;
+    LoaderUpdater     loaderUpdater_;
     CharStudio        studio_;
     LoadoutPersist    loadout_;
     WorldSync         world_;

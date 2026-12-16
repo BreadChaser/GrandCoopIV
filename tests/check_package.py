@@ -13,6 +13,7 @@ for platform, suffix in (("linux", ""), ("windows", ".exe")):
     root = f"server/{platform}"
     binary = f"{root}/GrandCoopIV.Server{suffix}"
     expected[binary] = Path("dist", binary)
+    expected[f"{root}/client/GrandCoopIV.asi"] = Path("dist/client/GrandCoopIV.asi")
     expected[f"{root}/client/GrandCoopIV.Client.dll"] = Path("dist/client/GrandCoopIV.Client.dll")
     expected[f"{root}/GrandCoopIV.Server.ini"] = Path("server-template/GrandCoopIV.Server.ini")
 for role in ("client", "server"):
