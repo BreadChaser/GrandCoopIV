@@ -25,7 +25,7 @@ public:
     }
 
     void Tick(uint32_t nowMs, NetClient& net, bool enabled, bool namedScene, bool regrouping,
-              bool paused, bool bowling) {
+              bool paused, bool bowling, iv::Camera ignoredLocalCam = 0) {
         if (!net.IsConnected()) return;
         if (net.GetHostPlayerId() != sourceHost_) {
             sourceHost_ = net.GetHostPlayerId();
@@ -34,10 +34,10 @@ public:
         const auto scene = Policy::BlockDuringScene(namedScene, regrouping);
         if (net.IsHost()) {
             ReleaseCamera(scene.preservesNativeCamera);
-            TickHost(nowMs, net, enabled, scene.blocksPlayback, paused, bowling);
+            TickHost(nowMs, net, enabled, scene.blocksPlayback, paused, bowling, ignoredLocalCam);
         } else {
             broadcasting_ = false;
-            TickPartner(nowMs, enabled, scene, paused);
+            TickPartner(nowMs, enabled, scene, paused, ignoredLocalCam);
         }
     }
 
@@ -68,10 +68,12 @@ private:
     }
 
     void TickHost(uint32_t nowMs, NetClient& net, bool enabled, bool nativeScene, bool paused,
-                  bool bowling) {
+                  bool bowling, iv::Camera ignoredLocalCam) {
+        const iv::Camera draw = (!nativeScene && !paused && ScriptCameraBranchActive())
+                                    ? ActiveDrawCamera() : 0;
+        const bool hasMissionCam = draw != 0 && draw != ignoredLocalCam;
         if (!enabled || !Policy::ShouldBroadcast(iv::GetMissionFlag() || bowling, nativeScene, paused,
-                                                !nativeScene && !paused && ScriptCameraBranchActive() &&
-                                                ActiveDrawCamera() != 0)) {
+                                                 hasMissionCam)) {
             if (broadcasting_) {
                 MissionCameraPayload stop{};
                 stop.episode = LocalEpisode();
@@ -101,7 +103,8 @@ private:
         net.SendUnreliable(MsgType::MissionCamera, pose);
     }
 
-    void TickPartner(uint32_t nowMs, bool enabled, Policy::SceneBlock scene, bool paused) {
+    void TickPartner(uint32_t nowMs, bool enabled, Policy::SceneBlock scene, bool paused,
+                     iv::Camera ignoredLocalCam) {
         const bool blocked = !enabled || scene.blocksPlayback || paused || !iv::IsScreenFadedIn() ||
                              remotePose_.episode != LocalEpisode();
         if (!Policy::KeepPose(remotePose_, nowMs - receivedMs_, blocked)) {
@@ -117,7 +120,9 @@ private:
         iv::GetCharCoordinates(localPed, &x, &y, &z);
         const bool localBranch = ScriptCameraBranchActive();
         const iv::Camera draw = localBranch ? ActiveDrawCamera() : 0;
-        const bool foreignCamera = localBranch && (camera_ == 0 || (draw != 0 && draw != camera_));
+        const bool foreignCamera = localBranch &&
+                                   (camera_ == 0 || (draw != 0 && draw != camera_)) &&
+                                   (ignoredLocalCam == 0 || draw != ignoredLocalCam);
         if (!Policy::CanView(remotePose_, nowMs - receivedMs_, x, y, z, false, foreignCamera)) {
             ReleaseCamera(false);
             return;

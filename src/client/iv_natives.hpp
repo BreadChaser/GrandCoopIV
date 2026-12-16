@@ -136,6 +136,10 @@ inline bool IsCharDead(Ped ped) {
     if (!DoesCharExist(ped)) return true;
     return Call<bool>(0x6A6B4F18u, ped);
 }
+inline bool HasCharBeenArrested(Ped ped) {
+    if (!DoesCharExist(ped)) return false;
+    return Call<bool>(0x210A0879u, ped);
+}
 inline void GetCharCoordinates(Ped ped, float* x, float* y, float* z) {
     if (!DoesCharExist(ped)) {
         if (x) *x = 0.0f;
@@ -989,6 +993,12 @@ inline int32_t AbortScriptedConversation(bool finishCurrentLine = false) {
 inline int32_t GetCurrentScriptedConversationLine() {
     return Call<int32_t>(0x0DE30821u);
 }
+inline bool CanPhoneBeSeenOnScreen() {
+    return Call<bool>(0x5C9863F6u);
+}
+inline bool IsMobilePhoneCallOngoing() {
+    return Call<bool>(0x698F6172u);
+}
 inline void StoreScore(Player player, int32_t* outScore) {
     Call<void>(0x1E203014u, player, outScore);
 }
@@ -1181,6 +1191,9 @@ inline void SetCamRot(Camera cam, float x, float y, float z) {
 inline void SetCamFov(Camera cam, float fov) {
     Call<void>(0x55D470C2u, cam, fov);
 }
+inline void SetCamNearClip(Camera cam, float nearClip) {
+    Call<void>(0x298827FCu, cam, nearClip);
+}
 inline void GetCamPos(Camera cam, float* x, float* y, float* z) {
     Call<void>(0x60C22E93u, cam, x, y, z);
 }
@@ -1219,11 +1232,16 @@ inline void GetAllVehicleHandles(std::vector<Vehicle>& out) {
     }
 }
 
-// World-to-screen projection using active game camera (safe, zero native-arg ambiguity)
+// World-to-screen projection using the active rendered camera (falls back to game camera)
 inline bool WorldToScreen(float wx, float wy, float wz, float& outSx, float& outSy) {
-    Camera cam = 0;
-    GetGameCam(&cam);
-    if (cam == 0) return false;
+    uint32_t root = 0;
+    GetRootCam(&root);
+    Camera cam = static_cast<Camera>(root);
+    if (!DoesCamExist(cam)) {
+        cam = 0;
+        GetGameCam(&cam);
+    }
+    if (!DoesCamExist(cam)) return false;
 
     float cx = 0, cy = 0, cz = 0;
     float rx = 0, ry = 0, rz = 0;

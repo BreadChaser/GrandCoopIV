@@ -220,8 +220,6 @@ loader in a writable `plugins/` folder and prompts them to restart GTA IV once.
    the server updates), `GrandCoopIV.asi` automatically downloads and hot-loads
    `GrandCoopIV.Client.dll` into `plugins/GrandCoopIV_cache/`.
 
-For an optional local camera on CE 1.2.0.59, see [First Person Overhaul IV setup](docs/first-person.md).
-
 **Server host (only one person)**
 
 1. From `GrandCoopIV-v1_0_11.zip`, extract `server/windows/` (Windows) or
@@ -276,12 +274,14 @@ whenever you edit settings in `F9` or `F7`):
 | `CutsceneSync` | `true` | Syncs cutscene state from the Mission Host and regroups Partners smoothly afterward. |
 | `PartnerHud` | `true` | Shows the top co-op status pill (Host HP/armor, mission hint, ping, `[F8] Ride`). |
 | `AutoFollowHost` | `true` | Automatically regroups Partners near the Host when separated across long distances or transitions. |
+| `FirstPerson` | `false` | Enables the built-in first-person head camera (remembers your last `F3` / `F7` toggle). |
 | `DebugTelemetry` | `false` | Send client diagnostic telemetry lines to the server log. |
 
 ## Controls
 
 | Key | Action |
 |---|---|
+| `F3` | Toggle built-in first-person view on or off |
 | `F9` | Open or close the Connection menu (IP, port, username, auto-connect, connect/disconnect) |
 | `F7` | Open or close the Grand Coop IV menu (ride along, host swap, teleports, toggles) |
 | `F6` | Open or close the Partner Character Studio (Co-op Partners only) |

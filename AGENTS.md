@@ -13,6 +13,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `loader_api.hpp` — `LoaderHostApi` C ABI bridge + payload entry-point typedefs.
   - `deferred_gameplay_packets.hpp` — reliable gameplay events held while the game is loading or recovering.
   - `scripted_camera_policy.hpp` — scripted-camera pose bounds and partner viewing limits.
+  - `first_person_policy.hpp` — built-in first-person camera suspend/resume rules, FOV scaling and head-bone pose calculation (`test_first_person_policy.cpp`).
   - `mission_ped_outfit.hpp` — accumulates mission NPC clothing samples from PedBatch and reapplies them on respawn.
   - `mission_warp_policy.hpp` — F7 "Warp To Mission Objective": foot / vehicle-with-passengers / refuse (companion would be left behind), car lands on the blip itself (a road node 5 m off never triggers the drop-off locate), and a Partner driving a Wingman car keeps it beside the Host after a regroup, and a warped car is held still until the ground under it is known, then stood on it (`SettleStep`; `test_mission_warp.cpp`).
   - `ride_along_policy.hpp` — F8 ride-along: "truly seated" check, press outcome, pending-ride wait for the Host car replica (`test_ride_along.cpp`).
@@ -39,8 +40,6 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `vehicle_authority_policy.hpp` — driver handoff, motion and engine damage reconciliation.
   - `seat_swap_policy.hpp` — targeted driver and passenger exchanges, transition order and timeout.
   - `vehicle_seat_policy.hpp` — validates NPC seat claims against current occupancy and snapshot age.
-- `tools/first_person.py` — optional CE .59 camera setup check and explicit INI edits.
-  See `docs/first-person.md` and run `python3 -B tests/test_first_person.py`.
 - `tests/check_package.py` — checks packaged files against the clean release manifest.
 - `src/server/main.cpp` — standalone relay server (Linux + 32-bit Windows builds). `client_file.hpp` watches and serves the DLL and sibling ASI.
 - `src/client/` — game-side code, all headers are include-once-per-TU style:
@@ -100,6 +99,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     callbacks (vehicle-net-id allocator, fade-regroup starter, notifier, Host probe) so it
     has no circular header dependency.
   - `scripted_camera_sync.hpp` — relays the host's active mission camera and owns the partner's temporary view.
+  - `first_person_camera.hpp` — optional built-in first-person head camera (`F3` / `F7`, `FirstPerson` INI) using scripting natives only, with automatic suspend/cleanup.
   - `script_env_sync.hpp` — reload-safe persistent native-table trampolines (IPLs,
     cutscene rooms, GXT/subtitles/mission titles, cash, doors, story building swaps,
     fires) + cutscene-skip lock patch.

@@ -8,6 +8,7 @@
 #include "crash_guard.hpp"
 #include "net_client.hpp"
 #include "loader_updater.hpp"
+#include "first_person_camera.hpp"
 #include "scripted_camera_sync.hpp"
 #include "story_mission_guard.hpp"
 #include "char_studio.hpp"
@@ -49,10 +50,6 @@ public:
         GCIV_LOG("Payload: Grand Coop IV client initializing (hash=%08X%08X)...",
                  static_cast<uint32_t>(hostApi_.loadedPayloadHash >> 32),
                  static_cast<uint32_t>(hostApi_.loadedPayloadHash & 0xFFFFFFFFu));
-
-        if (GetModuleHandleW(L"FirstPersonCutscene.asi")) {
-            GCIV_LOG("Payload: FirstPersonCutscene.asi loaded. Reserve F7 for co-op, use ToggleKey=F3.");
-        }
 
         cfg_.Load();
         GCIV_LOG("RemoteProtagonist: %s", cfg_.remoteProtagonist ? "slot enabled" : "disabled");
@@ -144,7 +141,9 @@ public:
 
         // Keep the transport alive while the game is loading or replacing the local ped.
         // The queued story events are dispatched when gameplay can safely handle them.
-        if (IVHooks::Instance().IsLoadscreenShown() || !iv::DoesCharExist(iv::GetLocalPlayerPed())) {
+        const bool loadscreen = IVHooks::Instance().IsLoadscreenShown();
+        if (loadscreen || !iv::DoesCharExist(iv::GetLocalPlayerPed())) {
+            firstPerson_.OnLoadingOrMissingPed(loadscreen);
             world_.SuspendPlayerDamage(nowMs);
             PollNetwork(nowMs, true);
             return;
@@ -159,6 +158,7 @@ public:
         // Detect disconnect transition & clean up remote/partner state
         bool isConn = net_.IsConnected();
         if (wasConnected_ && !isConn) {
+            firstPerson_.Reset(world_.IsCutsceneActive());
             scriptedCamera_.ResetSession(world_.IsCutsceneActive());
             world_.ResetAll();
             ride_.Reset();
@@ -178,13 +178,18 @@ public:
         IVHooks::Instance().SetTickPhase("mission.Camera");
         scriptedCamera_.Tick(nowMs, net_, cfg_.cutsceneSync,
                              cutsceneActive, world_.IsRegrouping(), pauseMenuOpen,
-                             ScriptEnvSync::Instance().IsHostBowling(nowMs));
+                             ScriptEnvSync::Instance().IsHostBowling(nowMs),
+                             firstPerson_.OwnedCamera());
         IVHooks::Instance().SetTickPhase("ride.Tick");
         if (!cutsceneActive) ride_.Tick(nowMs, net_, world_);
         if (!pauseMenuOpen) {
             IVHooks::Instance().SetTickPhase("hud.Tick");
             hud_.Tick(nowMs, cfg_, net_, world_, ride_, studio_);
         }
+        IVHooks::Instance().SetTickPhase("firstPerson.Tick");
+        firstPerson_.Tick(cfg_, isConn, cutsceneActive, world_.IsRegrouping(),
+                          scriptedCamera_.IsActive(), pauseMenuOpen,
+                          hud_.IsCharStudioOpen() || studio_.HasPendingModelLoad());
         IVHooks::Instance().SetTickPhase("idle");
         canHotSwap_ = !cutsceneActive && !world_.IsRegrouping() && !scriptedCamera_.IsActive();
         if (isConn && canHotSwap_ && !pauseMenuOpen && !pendingClientHash_ &&
@@ -235,6 +240,7 @@ public:
             iv::Ped localPed = iv::GetLocalPlayerPed();
             if (iv::DoesCharExist(localPed)) {
                 const bool cutsceneActive = world_.IsCutsceneActive();
+                firstPerson_.Reset(cutsceneActive);
                 scriptedCamera_.ResetSession(cutsceneActive);
                 world_.ResetAll(hotReloadTriggered_ ? WorldSync::ResetReason::HotReload
                                                     : WorldSync::ResetReason::Unload);
@@ -255,9 +261,12 @@ public:
                     iv::SetPlayerControl(iv::GetPlayerId(), true);
                 }
             } else {
+                firstPerson_.Reset(false);
+                scriptedCamera_.ResetSession(false);
                 ride_.Reset();
             }
         } else {
+            firstPerson_.ClearHandleOnly();
             ride_.Reset();
         }
 
@@ -489,6 +498,8 @@ private:
                 break;
             }
             case MsgType::Disconnect: {
+                firstPerson_.Reset(world_.IsCutsceneActive());
+                scriptedCamera_.ResetSession(world_.IsCutsceneActive());
                 world_.ResetAll();
                 ride_.Reset();
                 studio_.OnDisconnected();
@@ -528,6 +539,7 @@ private:
     LoadoutPersist    loadout_;
     WorldSync         world_;
     ScriptedCameraSync scriptedCamera_;
+    FirstPersonCamera firstPerson_;
     PartnerRide       ride_;
     HudMenu           hud_;
 };

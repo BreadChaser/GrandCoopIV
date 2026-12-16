@@ -37,6 +37,7 @@ public:
 
     void SetOpenConnectMenuCallback(OpenConnectMenuFn fn) { openConnectMenuFn_ = std::move(fn); }
     bool IsMenuOpen() const { return activeMenu_ != ActiveMenu::None; }
+    bool IsCharStudioOpen() const { return activeMenu_ == ActiveMenu::CharStudio; }
 
     void PushToast(const std::string& text) {
         uint32_t now = GetTickCount();
@@ -127,8 +128,8 @@ public:
         const bool bugIdle = activeMenu_ == ActiveMenu::BugReport && !bugTyping_;
         if (focused && editingField_ < 0 && (activeMenu_ != ActiveMenu::BugReport || bugIdle)) {
             bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-#ifdef GCIV_PLAYTEST
             const bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+#ifdef GCIV_PLAYTEST
             const auto playtestToast = [this](const std::string& m) { PushToast(m); };
             PlaytestHotkeys::Instance().Tick(nowMs, playtestToast);
             std::vector<iv::Blip> playerBlips;
@@ -196,6 +197,8 @@ public:
                 } else if (studio.CanOpenStudio(net.IsConnected(), net.IsHost())) {
                     OpenMenu(ActiveMenu::CharStudio);
                 }
+            } else if (WasKeyJustPressed(VK_F3) && !ctrlDown) {
+                ToggleFirstPerson(cfg, net);
             } else if (WasKeyJustPressed(VK_F8)) {
                 ride.TriggerRideAlong(net, world, nowMs);
             } else if (WasKeyJustPressed(VK_F10)) {
@@ -690,6 +693,8 @@ private:
               "Moves driver into passenger seat so teammate can drive." },
             { "Unfreeze Player / Car / Camera", "F12", false, false,
               "Fixes stuck controls, locked doors, or black screens." },
+            { "First-Person View",      cfg.firstPerson ? "ON [F3]" : "OFF [F3]", false, false,
+              "Toggle built-in first-person head camera (remembers last choice)." },
             { "Squad & Mission Tools",  ">>>", true,  false,
               "Summon players, warp to objective, pull nearest vehicle." },
             { "Recovery & Tools",       ">>>", true,  false,
@@ -705,7 +710,7 @@ private:
                                        0.04f, 0.12f, 0.34f, theme);
         if (act == 2) { CloseMenu(); return; }
 
-        if (act == 10 || act == 1) {
+        if (act == 10 || act == 1 || (act == -1 && selectedIdx_ == 7)) {
             bool rightOnly = (act == 1);
             switch (selectedIdx_) {
                 case 0:
@@ -737,15 +742,18 @@ private:
                     if (!rightOnly) { CloseMenu(); ride.UnfreezePlayer(); }
                     break;
                 case 7:
-                    OpenMenu(ActiveMenu::CoopSquad);
+                    ToggleFirstPerson(cfg, net);
                     break;
                 case 8:
-                    OpenMenu(ActiveMenu::CoopRecovery);
+                    OpenMenu(ActiveMenu::CoopSquad);
                     break;
                 case 9:
-                    OpenMenu(ActiveMenu::CoopSettings);
+                    OpenMenu(ActiveMenu::CoopRecovery);
                     break;
                 case 10:
+                    OpenMenu(ActiveMenu::CoopSettings);
+                    break;
+                case 11:
                     if (!rightOnly) {
 #ifdef GCIV_PAYLOAD_DLL
                         CloseMenu();
@@ -758,7 +766,17 @@ private:
                 default: break;
             }
         }
-        (void)cfg;
+    }
+
+    void ToggleFirstPerson(ClientConfig& cfg, const NetClient& net) {
+        cfg.firstPerson = !cfg.firstPerson;
+        cfg.Save();
+        if (cfg.firstPerson) {
+            PushToast(net.IsConnected() ? "First-person view: ON"
+                                        : "First-person view: ON (active when connected)");
+        } else {
+            PushToast("First-person view: OFF");
+        }
     }
 
     // --- F7 -> Squad & Mission Tools Submenu ---
