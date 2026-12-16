@@ -54,6 +54,13 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `ui_theme.hpp` — per-episode UI color tokens (`EpisodeTheme`, `GetEpisodeTheme`).
   - `world_sync.hpp` / `world_sync_ext.hpp` — world-sync orchestration (roles, world
     state, blips, telemetry) and its pose-ring/explosion/radio helpers.
+  - `reload_ride_handoff.hpp` — hot-reload ride handoff: saving/restoring the local
+    ride across payload reloads via `GCIV_HOTRELOAD_RIDE`, plus role-change ride
+    retention. Free functions taking references; `WorldSync` keeps thin delegates.
+  - `bug_report.hpp` — F10 live bug-report diagnostics dump (client + server log,
+    stats/note packets), extracted from `WorldSync::DumpBugReport`.
+  - `player_state_capture.hpp` — outgoing 20 Hz local `PlayerState` snapshot builder
+    and single-frame `BulletShot` broadcast, extracted from `WorldSync`.
   - `vehicle_sync_helper.hpp` — `VehicleSyncHelper`: Host vehicle scanning/batching,
     open-door & window polling, Partner synced-vehicle spawning/interpolation,
     damage/tyre/door/fire apply and Partner-driven upstream sync. Wired into
