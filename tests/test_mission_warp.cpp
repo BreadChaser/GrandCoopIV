@@ -26,6 +26,13 @@ int main() {
     CHECK(MissionWarpPolicy::Decide({false, true, true, 0}) == Plan::Foot);
     CHECK(MissionWarpPolicy::Decide({false, true, false, 3}) == Plan::Foot);
 
+    // Regression (lilj1 run5): the Partner's avatar in his own Wingman car must not block the warp.
+    CHECK(!MissionWarpPolicy::IsLeftBehind(true, false, 3.0f));   // Partner avatar, other car
+    CHECK(!MissionWarpPolicy::IsLeftBehind(true, false, 0.0f));   // Partner avatar in the player's group
+    CHECK(!MissionWarpPolicy::IsLeftBehind(false, true, 1.0f));   // Jacob seated in the warped car
+    CHECK(MissionWarpPolicy::IsLeftBehind(false, false, 5.0f));   // Jacob on foot beside the car
+    CHECK(!MissionWarpPolicy::IsLeftBehind(false, false, 200.0f)); // too far to be "with" the player
+
     float x, y, z, h; bool used;
     // Regression: the car must land on the blip, not on a road node 5.5 m away (stalled Little Jacob drop-off).
     MissionWarpPolicy::Destination(1815, 508, 28, true, 1809.5f, 507.9f, 28.2f, 90, 10, &x, &y, &z, &h, &used);

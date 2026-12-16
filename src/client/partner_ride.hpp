@@ -309,7 +309,8 @@ public:
 
     // Companions (group members such as Little Jacob) near the player that are not seated in
     // `ownCar`: warping would leave them behind.
-    static int CountFollowersLeftBehind(iv::Ped me, iv::Vehicle ownCar) {
+    static int CountFollowersLeftBehind(iv::Ped me, iv::Vehicle ownCar,
+                                        const std::vector<iv::Ped>& remotePlayers) {
         using P = policy::MissionWarpPolicy;
         uint32_t group = 0;
         iv::GetPlayerGroup(iv::GetPlayerId(), &group);
@@ -321,11 +322,11 @@ public:
         for (iv::Ped p : all) {
             if (p == me || !iv::DoesCharExist(p) || iv::IsCharDead(p)) continue;
             if (!iv::IsGroupMember(p, group)) continue;
-            if (ownCar != 0 && iv::IsCharInCar(p, ownCar)) continue;
+            const bool remote = std::find(remotePlayers.begin(), remotePlayers.end(), p) != remotePlayers.end();
+            const bool inWarpCar = ownCar != 0 && iv::IsCharInCar(p, ownCar);
             float x = 0, y = 0, z = 0;
             iv::GetCharCoordinates(p, &x, &y, &z);
-            if (Math::Dist3D(mx, my, mz, x, y, z) > P::kMaxFollowerDist) continue;
-            ++n;
+            if (P::IsLeftBehind(remote, inWarpCar, Math::Dist3D(mx, my, mz, x, y, z))) ++n;
         }
         return n;
     }
@@ -358,7 +359,11 @@ public:
         in.isHost = isHost;
         in.inMission = iv::GetMissionFlag();
         in.inVehicle = car != 0;
-        in.followersLeftBehind = (isHost && in.inMission && iv::DoesCharExist(me)) ? CountFollowersLeftBehind(me, car) : 0;
+        if (isHost && in.inMission && iv::DoesCharExist(me)) {
+            std::vector<iv::Ped> remotePlayers;
+            world.CollectRemotePlayerPeds(remotePlayers);
+            in.followersLeftBehind = CountFollowersLeftBehind(me, car, remotePlayers);
+        }
         switch (P::Decide(in)) {
             case P::Plan::Refuse:
                 GCIV_LOG("WarpToMissionObjective refused: %d companion(s) outside the car", in.followersLeftBehind);

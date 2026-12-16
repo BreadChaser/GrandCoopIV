@@ -34,6 +34,13 @@ struct MissionWarpPolicy {
         return Plan::Foot;
     }
 
+    // Does this group member / companion get stranded by the warp? Remote players (the Partner's
+    // avatar on the Host, which may sit in the player's group or in his own Wingman car) are never
+    // companions, and anyone seated in the car that is being warped comes along.
+    static bool IsLeftBehind(bool isRemotePlayerPed, bool inWarpCar, float distance) {
+        return !isRemotePlayerPed && !inWarpCar && distance <= kMaxFollowerDist;
+    }
+
     static constexpr const char* RefuseText() {
         return "Get in the mission car first - your companion would be left behind.";
     }

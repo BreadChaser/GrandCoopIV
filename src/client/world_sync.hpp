@@ -551,6 +551,12 @@ public:
         }
     }
 
+    // Peds of the other human players (their avatars / replicas): never mission companions.
+    void CollectRemotePlayerPeds(std::vector<iv::Ped>& out) {
+        for (const auto& kv : remoteSync_.Players())
+            if (kv.second.ped != 0) out.push_back(kv.second.ped);
+    }
+
     void OnEntityDamage(const EntityDamagePayload& dmg, bool isHost) {
         if (cutscene_.AnyActive() || !dmg.targetNetId || dmg.damage <= 0) return;
         if (!isHost && (!dmg.isVehicle || dmg.damage > 1000)) return;
