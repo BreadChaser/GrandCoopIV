@@ -574,6 +574,19 @@ public:
     }
 
     // --- Main Per-Tick Update ---
+    // Copies key client log lines (real-Niko slot, loader update) to the server log.
+    static void RelayClientLog(NetClient& net, iv::Ped localPed) {
+        const auto lines = Logger::Instance().TakeRelayLines(policy::LogRelayPolicy::kLinesPerTick);
+        if (lines.empty()) return;
+        float x = 0, y = 0, z = 0;
+        iv::GetCharCoordinates(localPed, &x, &y, &z);
+        for (const auto& line : lines) {
+            for (const auto& piece : policy::LogRelayPolicy::Chunks(line)) {
+                telem::EmitEvent(net, x, y, z, "LOG %s", piece.c_str());
+            }
+        }
+    }
+
     void Tick(uint32_t nowMs, float dt, NetClient& net, CharStudio& studio, const ClientConfig& cfg) {
         remoteSync_.RecoverProtagonist();
         const bool connected = net.IsConnected();
@@ -587,6 +600,7 @@ public:
             return;
         }
 
+        RelayClientLog(net, localPed);
         const bool isHost = net.IsHost();
         localIsHost_ = isHost;
         if (isHost && reloadRide_.active && reloadRide_.wasHost) RestoreReloadedHostRide(nowMs, localPed);

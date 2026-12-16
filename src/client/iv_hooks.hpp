@@ -7,12 +7,16 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <deque>
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <string>
+#include <vector>
+#include "../shared/log_relay_policy.hpp"
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -126,7 +130,27 @@ public:
         std::vsnprintf(buf, sizeof(buf), fmt, ap);
         va_end(ap);
         logFn_(buf);
+        if (policy::LogRelayPolicy::ShouldRelay(buf)) {
+            std::lock_guard<std::mutex> lk(relayMu_);
+            if (relay_.size() < policy::LogRelayPolicy::kMaxQueued) relay_.emplace_back(buf);
+        }
     }
+
+    // Takes up to `max` queued lines that should be copied to the server log.
+    std::vector<std::string> TakeRelayLines(size_t max) {
+        std::lock_guard<std::mutex> lk(relayMu_);
+        std::vector<std::string> out;
+        while (!relay_.empty() && out.size() < max) {
+            out.push_back(std::move(relay_.front()));
+            relay_.pop_front();
+        }
+        return out;
+    }
+
+private:
+    std::mutex relayMu_;
+    std::deque<std::string> relay_;
+public:
 #endif
 
     const std::string& GetAsiDir() const { return dir_; }
