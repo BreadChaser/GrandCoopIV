@@ -139,7 +139,6 @@ public:
             Park(ped_);
             return Fail("could not retain slot across reload");
         }
-        iv::TaskStandStill(ped_, -1);
         GCIV_LOG("RemoteProtagonist: %s slot=1 group=1 ped=%d local=%d episode=%d model=0x%08X",
                  parked_ ? "reused" : "created", ped_, local, episode, model);
         parked_ = false;

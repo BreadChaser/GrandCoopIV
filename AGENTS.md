@@ -25,7 +25,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `persist_policy.hpp` — debounce and "safe to report" rules for saving a Partner's loadout and worn outfit on the server (`test_loadout_persist.cpp`).
   - `mission_blip_policy.hpp` — contact sprites, waypoint deduplication and mission objective fallback.
   - `mission_fade_policy.hpp` — measures continuous gameplay fades outside native scenes.
-  - `remote_protagonist_policy.hpp` — Host eligibility, player slot ownership, pad routing and ordered HWRD outfits (`test_remote_protagonist.cpp`).
+  - `remote_protagonist_policy.hpp` — Host eligibility, player slot ownership, pad routing, ordered HWRD outfits and stalled walk recovery (`test_remote_protagonist.cpp`, `test_protagonist_walk.cpp`).
   - `remote_anim_policy.hpp` — player pose, vehicle entry, climb, cover, and ragdoll rules.
   - `remote_fall_policy.hpp` — debounced/capped/rate-limited replay of the sender's ragdoll and sunk-replica detection (`test_remote_fall.cpp`).
   - `ped_combat_policy.hpp` — partner hit attribution, kill follow-up, host damage, NPC retaliation bounds, and when a replica is collision-proof (seated in a car, ragdolling).

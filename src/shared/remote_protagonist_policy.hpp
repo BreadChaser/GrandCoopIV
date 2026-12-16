@@ -147,6 +147,69 @@ struct RemoteProtagonistPolicy {
     }
 };
 
+// Only observe nearby slot-1 playback during ordinary on-foot movement.
+// A task request can succeed without CE ever advancing the player. Compare
+// each pre-correction pose with the previous frame's *post*-correction pose
+// so even repeated network warps cannot masquerade as walking.
+class ProtagonistWalkWatch {
+public:
+    enum class Action { None, Wake, Fallback };
+    struct Sample {
+        bool moving = false;
+        float beforeX = 0, beforeY = 0;
+    };
+
+    void Reset() { *this = {}; }
+
+    Action Observe(uint32_t now, uint32_t received, const PlayerStatePayload& host,
+                   Sample walk, float afterX, float afterY, float distance) {
+        constexpr uint32_t interrupted = PF_IN_VEHICLE | PF_IN_CUTSCENE | PF_DEAD | PF_RAGDOLL |
+            PF_JUMPING | PF_CLIMBING | PF_IN_COVER | PF_MELEE | PF_AIMING | PF_SHOOTING | PF_RELOADING;
+        if (!walk.moving || (host.flags & interrupted) || distance > 60.0f || now - received > 350u) {
+            Reset();
+            return Action::None;
+        }
+
+        const float step = std::hypot(host.posX - hostX_, host.posY - hostY_);
+        if (active_) {
+            dx_ += walk.beforeX - lastX_;
+            dy_ += walk.beforeY - lastY_;
+        }
+        // Discard gaps, Host warps, and genuine movement (allow slight jitter).
+        // Do not join separate short walks across a stationary catch-up task.
+        if (!active_ || now - lastTravelMs_ > 350u ||
+            step > 5.0f || std::hypot(dx_, dy_) >= 0.25f) {
+            Reset();
+            active_ = true;
+            since_ = lastTravelMs_ = now;
+        } else {
+            if (step > 0.01f) lastTravelMs_ = now;
+            travel_ += step;
+        }
+        lastX_ = afterX;
+        lastY_ = afterY;
+        hostX_ = host.posX;
+        hostY_ = host.posY;
+
+        // Require actual Host travel as well as a walk task. Never condemn
+        // an idle player on a stale velocity or one bad correction.
+        if (!retried_ && now - since_ >= 900u && travel_ >= 0.6f) {
+            retried_ = true;
+            retryMs_ = now;
+            return Action::Wake;
+        }
+        if (retried_ && now - since_ > 2000u && now - retryMs_ >= 750u && travel_ >= 1.5f)
+            return Action::Fallback;
+        return Action::None;
+    }
+
+private:
+    bool active_ = false, retried_ = false;
+    uint32_t since_ = 0, lastTravelMs_ = 0, retryMs_ = 0;
+    float hostX_ = 0, hostY_ = 0, travel_ = 0;
+    float lastX_ = 0, lastY_ = 0, dx_ = 0, dy_ = 0;
+};
+
 // Old clients read the first 44 hex digits and ignore the optional episode tag.
 // Reject stale or misdirected packets before updating either gameplay or cutscenes.
 struct HostWardrobe {

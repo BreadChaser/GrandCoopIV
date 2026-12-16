@@ -20,6 +20,19 @@ struct RemoteAnimPolicy {
     static constexpr uint32_t kEnterTimeoutMs      = 1800u;
     static constexpr uint32_t kExitTimeoutMs       = 1400u;
 
+    // Called after placement/correction, outside aim, melee and cover tasks.
+    // A neutral pad cannot take over from a cleared script task. Restore
+    // the player's idle once, without restarting it every stationary frame.
+    enum class FootTask { Keep, Walk, Stand, Clear };
+    static FootTask SelectFootTask(bool player, uint32_t flags, float speed, float remaining,
+                                   bool corrected, bool taskEnded) {
+        if (flags & (PF_JUMPING | PF_CLIMBING)) return FootTask::Keep;
+        if (speed > 0.35f || remaining > 0.65f) return FootTask::Walk;
+        if (flags & PF_RELOADING) return FootTask::Keep;
+        if (player && (corrected || taskEnded)) return FootTask::Stand;
+        return taskEnded ? FootTask::Clear : FootTask::Keep;
+    }
+
     static bool ShouldResetPlayerPose(const PlayerStatePayload& prev, const PlayerStatePayload& next,
                                       float teleportSnapDist) {
         const bool respawned = (prev.flags & PF_DEAD) != 0 && (next.flags & PF_DEAD) == 0;
