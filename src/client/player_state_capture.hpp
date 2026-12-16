@@ -6,6 +6,7 @@
 // include): the sub-helper controllers are passed by reference and WorldSync
 // keeps thin delegates with the original method names.
 
+#include "../shared/car_entry_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
 #include "cutscene_sync.hpp"
@@ -112,6 +113,28 @@ inline void SendLocalPlayerState(uint32_t nowMs, iv::Ped localPed, NetClient& ne
                 }
             }
         }
+    }
+    {
+        // Announce a car entry or exit while its animation plays, so the copy on the other
+        // screen animates at the same time instead of starting once this one is done.
+        const bool gettingIn = iv::IsCharGettingInToACar(localPed);
+        uint32_t targetNet = ps.vehNetId;
+        if (!inVeh && gettingIn) {
+            iv::Vehicle target = 0;
+            iv::GetCarCharIsUsing(localPed, &target);
+            if (iv::DoesVehicleExist(target)) {
+                targetNet = isHost ? vehicleSync.AllocateHostVehNetId(target)
+                                   : vehicleSync.GetNetIdForLocalVehicle(target, false);
+            }
+        }
+        static policy::CarEntryPolicy::Tracker carTracker;
+        const uint32_t carFlags = policy::CarEntryPolicy::Flags(carTracker,
+            inVeh, inVeh && iv::IsCharSittingInAnyCar(localPed), gettingIn, targetNet);
+        if (carFlags & policy::PF_ENTERING_CAR) {
+            ps.vehNetId = targetNet;
+            ps.seatIndex = -1;  // F takes the driver seat; a wrong guess is corrected once seated
+        }
+        flags |= carFlags;
     }
     if (!inVeh) {
         if (iv::IsPedInCover(localPed)) flags |= PF_IN_COVER;

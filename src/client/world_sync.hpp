@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../shared/low_health_report_policy.hpp"
+#include "anim_audit.hpp"
 #include "bug_report.hpp"
 #include "char_studio.hpp"
 #include "combat_coop_helper.hpp"
@@ -702,6 +703,11 @@ public:
             IVHooks::Instance().SetTickPhase("world.Rem");
             if (!isHost) YieldLocalMissionSeat(localPed, nowMs);
             remoteSync_.Update(nowMs, dt, localPed, studio, net, isHost, cfg.remoteProtagonist);
+            {
+                float ax = 0, ay = 0, az = 0;
+                iv::GetCharCoordinates(localPed, &ax, &ay, &az);
+                animAudit_.Tick(nowMs, net, remoteSync_.Players(), ax, ay, az);
+            }
 
             // 5. Explosion relay + shared vehicle radio sync (Host and Partner)
             IVHooks::Instance().SetTickPhase("world.Ext");
@@ -1224,6 +1230,7 @@ private:
     CutsceneSyncController cutscene_;
     FadeRegroupController  fadeRegroup_;
     RemotePlayerSync       remoteSync_;
+    AnimAudit              animAudit_;
     reload::Handoff        incoming_{};
     MissionBlipSync        missionBlips_;
     AmbientWorldPruner     ambientPruner_;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../shared/car_entry_policy.hpp"
 #include "../shared/remote_anim_policy.hpp"
 #include "../shared/remote_fall_policy.hpp"
 
@@ -61,6 +62,8 @@ struct RemotePlayer {
     uint8_t            upgradeFailCount = 0;
     bool               loadCollisionActive = false;
     bool               loggedFirstState = false;
+    uint32_t           seatMissNet = 0;   // car net id last reported missing on this screen
+    uint32_t           seatBlockNet = 0;  // car net id whose seat was last reported taken
     uint32_t           lastDiagLogMs = 0;
     uint32_t           appliedProfileVer = 0;
     uint32_t           lastWeapon = 0;
@@ -1047,7 +1050,15 @@ private:
         if (policy::RemoteAnimPolicy::ShouldCancelCarEnter(rp.carEnterVehicle, rp.carEnterSeat, v, seat)) {
             ClearCarEnter(rp, true);
         }
-        if (v == 0) return false;
+        if (v == 0) {
+            if (policy::CarEntryPolicy::WantsCar(rp.state.flags) && rp.state.vehNetId != rp.seatMissNet) {
+                rp.seatMissNet = rp.state.vehNetId;
+                GCIV_LOG("RemoteSeat: id=%u wants car net=%u seat=%d, which this screen does not have",
+                         rp.playerId, rp.state.vehNetId, seat);
+            }
+            return false;
+        }
+        rp.seatMissNet = 0;
 
         if (rp.carExitAnimStartMs != 0) {
             iv::ClearCharTasks(rp.ped);
@@ -1068,18 +1079,28 @@ private:
             }
             return true;
         }
+        const bool entryOnly = policy::CarEntryPolicy::EntryOnly(rp.state.flags);
+        if (blocked && entryOnly) return false;  // e.g. a jack: wait for the real seat
         if (blocked) {
+            if (rp.seatBlockNet != rp.state.vehNetId) {
+                rp.seatBlockNet = rp.state.vehNetId;
+                GCIV_LOG("RemoteSeat: id=%u seat %d of car net=%u is taken here (occupant=%d)",
+                         rp.playerId, seat, rp.state.vehNetId, occupant);
+            }
             ClearCarEnter(rp, true);
             return true;
         }
+        rp.seatBlockNet = 0;
 
         float px = 0, py = 0, pz = 0, vx = 0, vy = 0, vz = 0, carSpeed = 0;
         iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
         iv::GetCarCoordinates(v, &vx, &vy, &vz);
         iv::GetCarSpeed(v, &carSpeed);
         const float distance = Math::Dist3D(px, py, pz, vx, vy, vz);
-        if (iv::IsCharInAnyCar(rp.ped) || !policy::RemoteAnimPolicy::ShouldUseSmoothCarEnter(
-                distance, carSpeed, rp.carEnterAnimStartMs, nowMs, rp.spawnedModel == iv::Models::PLAYER_NIKO)) {
+        const bool smooth = !iv::IsCharInAnyCar(rp.ped) && policy::RemoteAnimPolicy::ShouldUseSmoothCarEnter(
+            distance, carSpeed, rp.carEnterAnimStartMs, nowMs, rp.spawnedModel == iv::Models::PLAYER_NIKO);
+        if (!smooth && entryOnly) return rp.carEnterAnimStartMs != 0;  // never warp on an early entry
+        if (!smooth) {
             ClearCarEnter(rp, true);
             WarpIntoSeat(rp.ped, v, seat);
         } else if (rp.carEnterAnimStartMs == 0) {
@@ -1097,7 +1118,7 @@ private:
 
     iv::Vehicle FindTargetVehicle(const PlayerStatePayload& state, bool isHost) const {
         const int8_t seat = state.seatIndex;
-        if ((state.flags & PF_IN_VEHICLE) == 0 ||
+        if (!policy::CarEntryPolicy::WantsCar(state.flags) ||
             !policy::VehiclePedSeatPolicy::IsValidVehicleSeat(state.vehNetId, seat)) {
             return 0;
         }

@@ -347,6 +347,8 @@ inline bool IsCharStopped(Ped ped) {
 inline bool IsCharOnScreen(Ped ped) {
     return Call<bool>(0x59471B11u, ped);
 }
+inline bool IsVehicleOnAllWheels(Vehicle veh) { return Call<bool>(0x4D460265u, veh); }
+inline bool IsCharGettingInToACar(Ped ped) { return Call<bool>(0x5C8C2E39u, ped); }
 inline void GetCarCharIsUsing(Ped ped, Vehicle* outVeh) {
     Call<void>(0x1B067237u, ped, outVeh);
 }
