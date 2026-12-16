@@ -43,6 +43,8 @@ struct SyncedPedEntry {
     uint32_t      nextSpawnTryMs = 0;
     uint32_t      lastWeapon = 0;
     uint32_t      lastKnownHealth = 200;
+    uint32_t      lastUnattributedLogMs = 0;
+    bool          collisionProof = false;
     uint32_t      lastTaskMs = 0;
     uint32_t      lastMoveTaskMs = 0;
     policy::IndoorWalkRetry walkRetry;
@@ -641,6 +643,7 @@ public:
             e.lethalHitMs = 0;
             e.shootingAtPartner = false;
             e.hitReactUntilMs = 0;
+            e.collisionProof = false;
             iv::SetCharHealth(p, e.lastKnownHealth);
             iv::SetCharShootRate(p, 100u);
             iv::SetCharAccuracy(p, 15u); // authentic muzzle flash/suppression without laser-shredding Partner
@@ -834,6 +837,7 @@ public:
                 continue;
             }
             if (vehAction == policy::VehiclePedSeatPolicy::PartnerVehiclePedAction::KeepInVehicle) {
+                SetSeatedCollisionProof(e, true);
                 // In-vehicle NPC drive-by shooting (e.g. enemy chase cars)
                 using ASP = policy::AimShootAnimPolicy;
                 const bool npcShoot = (e.data.flags & NPF_SHOOTING) != 0;
@@ -861,6 +865,7 @@ public:
             }
 
             {
+                SetSeatedCollisionProof(e, false);
                 if (iv::IsCharInAnyCar(e.handle)) {
                     iv::WarpCharFromCarToCoord(e.handle, e.data.posX, e.data.posY,
                         policy::PedVerticalSyncPolicy::CenterZToFeetZ(e.data.posZ));
@@ -1048,6 +1053,13 @@ public:
         }
     }
 
+    static void SetSeatedCollisionProof(SyncedPedEntry& e, bool seated) {
+        const bool want = policy::PedCombatPolicy::WantCollisionProof(seated);
+        if (e.collisionProof == want) return;
+        e.collisionProof = want;
+        iv::SetCharProofs(e.handle, false, false, false, want, false);
+    }
+
     static void CapturePartnerHit(SyncedPedEntry& e, iv::Ped localPed, uint32_t nowMs, NetClient& net) {
         if (e.lastKnownDead) return;
         uint32_t hp = 0;
@@ -1057,7 +1069,9 @@ public:
         const auto hit = policy::PedCombatPolicy::CaptureHit(e.lastKnownHealth, hp, e.lastKnownDead,
                                                              dead, localDamage);
 #if defined(GCIV_DEV_TELEMETRY)
-        if (!localDamage && !e.lastKnownDead && (hp < e.lastKnownHealth || dead)) {
+        if (!localDamage && !e.lastKnownDead && (hp < e.lastKnownHealth || dead) &&
+            policy::PedCombatPolicy::ShouldLogUnattributed(e.lastUnattributedLogMs, nowMs)) {
+            e.lastUnattributedLogMs = nowMs ? nowMs : 1u;
             GCIV_LOG("Combat: replica net=%u hp %u->%u dead=%d not attributed to local player",
                      e.netId, e.lastKnownHealth, hp, dead ? 1 : 0);
         }

@@ -660,6 +660,7 @@ public:
             remoteSync_.SetHostPlayerId(hostPlayerId_);
         }
 
+        fadeRegroup_.TickSettle(nowMs);
         // 1. Let the native cinematic control the screen and ped until it finishes.
         if (fadeRegroup_.Active() && !cutscene_.IsCutsceneActive()) {
             fadeRegroup_.Tick(nowMs, localPed,

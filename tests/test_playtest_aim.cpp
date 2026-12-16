@@ -53,4 +53,16 @@ int main() {
     assert(!l.Press(0, false) && l.Press(0, true) && !l.Press(0, true) && !l.Press(0, true));
     assert(!l.Press(0, false) && l.Press(0, true));
     assert(l.Press(1, true) && !l.Press(99, true));
+
+    // Gun check: melee / thrown / no ammo count as unarmed (weapon 13 = SMG, 7 = pistol, 1 = bat, 0 = fists).
+    assert(P::NeedsGun(0, 100) && P::NeedsGun(13, 0) && P::NeedsGun(1, 1));
+    assert(P::NeedsGun(7, 533));  // pistol: 0 damage from FIRE_PED_WEAPON in the rig
+    assert(!P::NeedsGun(13, 240) && !P::NeedsGun(12, 10));
+    // Targets: car occupants are skipped; a ped that shrugged off a full burst is set aside.
+    assert(!P::Targetable(true) && P::Targetable(false));
+    assert(P::BurstWasUseless(3, 200, 200, false));
+    assert(!P::BurstWasUseless(2, 200, 200, false));
+    assert(!P::BurstWasUseless(3, 200, 150, false));
+    assert(!P::BurstWasUseless(3, 200, 200, true));
+    return 0;
 }

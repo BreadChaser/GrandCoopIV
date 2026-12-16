@@ -50,6 +50,15 @@ int main() {
     MissionWarpPolicy::BesideHost(100, 200, 90, &bx, &by);      // heading west: gap lies to the east
     CHECK(std::fabs(bx - 107) < 0.01f && std::fabs(by - 200) < 0.01f);
 
+    // Warped car: held until the ground is known, then placed on it; never held for ever.
+    using SA = MissionWarpPolicy::SettleAction;
+    CHECK(MissionWarpPolicy::SettleStep(false, 0, 31, 0) == SA::Wait);          // no collision yet
+    CHECK(MissionWarpPolicy::SettleStep(true, 27.1f, 31, 100) == SA::Place);    // hovering 3.9 m up
+    CHECK(MissionWarpPolicy::SettleStep(true, -20.0f, 31, 100) == SA::Wait);   // bogus ground far below
+    CHECK(MissionWarpPolicy::SettleStep(true, 60.0f, 31, 100) == SA::Wait);     // roof above the probe
+    CHECK(MissionWarpPolicy::SettleStep(false, 0, 31, MissionWarpPolicy::kSettleMaxMs) == SA::GiveUp);
+    CHECK(MissionWarpPolicy::SettleStep(true, 27.1f, 31, MissionWarpPolicy::kSettleMaxMs) == SA::Place);
+
     if (g_fail) return 1;
     std::printf("test_mission_warp: ALL PASS\n");
     return 0;

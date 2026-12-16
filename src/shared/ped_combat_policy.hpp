@@ -67,6 +67,18 @@ struct PedCombatPolicy {
                              : std::min(static_cast<uint32_t>(hit.damage), kMaxDamage);
     }
 
+    // A replica seated in a (replicated) car is knocked about by the car itself while it settles,
+    // lands or is nudged by the interpolation: the occupant lost ~27 hp on every frame, the Host
+    // value was written back every frame, and the log filled with "not attributed" lines. Seated
+    // replicas ignore collision damage; the Host owns their health and vehicle damage syncs apart.
+    static constexpr bool WantCollisionProof(bool seatedInVehicleReplica) { return seatedInVehicleReplica; }
+
+    // At most one "damage not from the local player" telemetry line per replica per interval.
+    static constexpr uint32_t kUnattributedLogMs = 2000;
+    static bool ShouldLogUnattributed(uint32_t lastLogMs, uint32_t nowMs) {
+        return lastLogMs == 0 || nowMs - lastLogMs >= kUnattributedLogMs;
+    }
+
     static bool IsRecent(uint32_t stamp, uint32_t nowMs, uint32_t duration) {
         return stamp != 0 && nowMs - stamp < duration;
     }

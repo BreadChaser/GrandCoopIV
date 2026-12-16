@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "sync_policies.hpp"
+
 namespace gciv::policy {
 
 // Playtest-only: which ped Ctrl+F4 shoots, and which way to face. Peds roughly in front of the
@@ -46,6 +48,22 @@ struct PlaytestAimPolicy {
     static bool NeedsAnotherShot(int fired, uint32_t hpBefore, uint32_t hpNow, bool gone, uint32_t lastShotMs, uint32_t nowMs) {
         if (gone || fired >= kMaxShots || hpNow < hpBefore) return false;
         return nowMs - lastShotMs >= kShotGapMs;
+    }
+
+    // The burst is fired with an SMG: in the rig FIRE_PED_WEAPON with the pistol the Host starts
+    // with (and with melee / thrown weapons) did 0 damage, the SMG always hurts.
+    static constexpr uint32_t kSmgSlot = 4;
+    static bool NeedsGun(uint32_t weapon, uint32_t ammo) {
+        return weapon == 0 || ammo == 0 || WeaponSyncPolicy::SlotForWeapon(weapon) != kSmgSlot;
+    }
+
+    // A ped sitting in a car is shielded by the glass and body: shots from the street do no damage,
+    // so it is not a target. A ped that took a whole burst unhurt (invincible actor, cover in the
+    // way) is set aside so the next press picks somebody else.
+    static bool Targetable(bool sittingInCar) { return !sittingInCar; }
+    static constexpr uint32_t kSetAsideMs = 60000;
+    static bool BurstWasUseless(int fired, uint32_t hpBefore, uint32_t hpAfter, bool gone) {
+        return !gone && fired >= kMaxShots && hpAfter >= hpBefore;
     }
 
     // Arena: how many enemies one press adds, given how many are still alive.

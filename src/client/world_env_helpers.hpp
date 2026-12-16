@@ -274,6 +274,39 @@ public:
         state_.heading = heading;
     }
 
+    // Keep a just-warped car still until the street under it exists, then stand it on the ground.
+    void BeginSettle(iv::Vehicle car, float x, float y, float z, uint32_t nowMs) {
+        ReleaseSettle();
+        settle_ = {car, x, y, z, nowMs, 0, true};
+        iv::FreezeCarPosition(car, true);
+    }
+
+    void TickSettle(uint32_t nowMs) {
+        using P = policy::MissionWarpPolicy;
+        if (!settle_.active) return;
+        if (!iv::DoesVehicleExist(settle_.car)) { settle_.active = false; return; }
+        if (nowMs - settle_.nextMs < P::kSettleStepMs) return;
+        settle_.nextMs = nowMs;
+        iv::RequestCollisionAtPosn(settle_.x, settle_.y, settle_.z);
+        const float probeZ = settle_.z + P::kProbeAbove;
+        float groundZ = 0.0f;
+        const bool found = iv::GetGroundZFor3dCoord(settle_.x, settle_.y, probeZ, &groundZ);
+        const auto act = P::SettleStep(found, groundZ, probeZ, nowMs - settle_.startMs);
+        if (act == P::SettleAction::Wait) return;
+        if (act == P::SettleAction::Place) {
+            iv::SetCarCoordinates(settle_.car, settle_.x, settle_.y, groundZ + P::kCarCentreAboveGround);
+            iv::SetCarOnGroundProperly(settle_.car);
+        }
+        GCIV_LOG("FadeRegroup: car %s (ground z %.1f, target z %.1f)",
+                 act == P::SettleAction::Place ? "placed on the ground" : "settle gave up", found ? groundZ : 0.0f, settle_.z);
+        ReleaseSettle();
+    }
+
+    void ReleaseSettle() {
+        if (settle_.active && iv::DoesVehicleExist(settle_.car)) iv::FreezeCarPosition(settle_.car, false);
+        settle_.active = false;
+    }
+
     void Tick(uint32_t nowMs, iv::Ped localPed, const VehicleLookup& lookup,
               const SeatPicker& pickSeat = nullptr) {
         if (!state_.active) return;
@@ -308,6 +341,7 @@ public:
                         iv::SetCarCoordinates(own, state_.x, state_.y, state_.z);
                         iv::SetCarHeading(own, state_.heading);
                         iv::SetCarOnGroundProperly(own);
+                        BeginSettle(own, state_.x, state_.y, state_.z, nowMs);
                         seated = true;
                     }
                 }
@@ -343,6 +377,7 @@ public:
                         iv::SetCarCoordinates(own, px, py, state_.z);
                         iv::SetCarHeading(own, hd);
                         iv::SetCarOnGroundProperly(own);
+                        BeginSettle(own, px, py, state_.z, nowMs);
                         seated = true;
                         GCIV_LOG("FadeRegroup: no seat in Host car, moved own car with the Partner to (%.0f, %.0f)", px, py);
                     }
@@ -384,10 +419,17 @@ public:
 
     bool Active() const { return state_.active; }
     void SetActive(bool active) { state_.active = active; }
-    void Reset() { state_ = State{}; }
+    void Reset() { ReleaseSettle(); state_ = State{}; }
 
 private:
+    struct Settle {
+        iv::Vehicle car = 0;
+        float x = 0, y = 0, z = 0;
+        uint32_t startMs = 0, nextMs = 0;
+        bool active = false;
+    };
     State state_{};
+    Settle settle_{};
 };
 
 // ---------------------------------------------------------------------------

@@ -30,4 +30,11 @@ int main() {
     assert(!P::ShouldEscalateKill(true, 1000, 1000, 1050));      // lethal already sent
     assert(!P::ShouldEscalateKill(true, 1000, 0, 1000 + P::kKillFollowMs)); // crossfire later
     assert(P::ShouldEscalateKill(true, 1000, 10, 1050));        // old lethal stamp, new kill
+
+    // Telemetry limiter: a replica taking environment damage every frame logs once per 2 s.
+    assert(P::ShouldLogUnattributed(0, 5000));
+    assert(!P::ShouldLogUnattributed(5000, 5025));
+    assert(!P::ShouldLogUnattributed(5000, 5000 + P::kUnattributedLogMs - 1));
+    assert(P::ShouldLogUnattributed(5000, 5000 + P::kUnattributedLogMs));
+    assert(P::WantCollisionProof(true) && !P::WantCollisionProof(false));
 }

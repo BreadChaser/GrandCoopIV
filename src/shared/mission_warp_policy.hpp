@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 
 namespace gciv::policy {
 
@@ -49,6 +50,23 @@ struct MissionWarpPolicy {
         *oz = snap ? nz : bz;
         *oheading = (nodeFound && d <= kMaxNodeHeadingDist) ? nodeHeading : carHeading;
         if (usedNode) *usedNode = snap;
+    }
+
+
+    // A car warped to a blip: the blip height is only a guess and the street under it has no collision
+    // yet, so the car hung in the air for ~9 s (Partner: for ever). It is held still until the ground
+    // under the target is known, then put on it.
+    static constexpr float kProbeAbove = 2.0f;        // the ground is searched from this far above the target
+    static constexpr float kMaxDrop = 40.0f;          // ground farther below than this is not the street
+    static constexpr float kCarCentreAboveGround = 0.8f;
+    static constexpr uint32_t kSettleStepMs = 50;
+    static constexpr uint32_t kSettleMaxMs = 8000;    // give up (and let go of the car) after this
+
+    enum class SettleAction { Wait, Place, GiveUp };
+
+    static SettleAction SettleStep(bool groundFound, float groundZ, float probeZ, uint32_t elapsedMs) {
+        if (groundFound && groundZ <= probeZ + 0.5f && groundZ >= probeZ - kMaxDrop) return SettleAction::Place;
+        return elapsedMs >= kSettleMaxMs ? SettleAction::GiveUp : SettleAction::Wait;
     }
 
     // Partner side of a Host car warp / regroup: he wanted a seat in the Host's car but it is full and he

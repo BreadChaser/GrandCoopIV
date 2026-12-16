@@ -107,9 +107,11 @@ public:
             GCIV_LOG("Playtest: aimshot no target");
             return;
         }
-        if (iv::IsCharInAnyCar(me)) { // FIRE_PED_WEAPON does nothing from the driver seat
-            GCIV_LOG("Playtest: aimshot no target (Host is in a car)");
-            toast("Playtest: aimshot needs the Host on foot.");
+        // The LOCAL player, whichever role. Only a player actually seated counts: IsCharInAnyCar is
+        // also true while getting in or out, and FIRE_PED_WEAPON does nothing from a seat.
+        if (iv::IsCharSittingInAnyCar(me)) {
+            GCIV_LOG("Playtest: aimshot no target (local player sits in a car)");
+            toast("Playtest: aimshot needs you on foot.");
             return;
         }
         float mx = 0, my = 0, mz = 0, mh = 0;
@@ -122,6 +124,7 @@ public:
         for (iv::Ped p : all) {
             if (p == me || iv::IsCharDead(p)) continue;
             if (std::find(remotePeds.begin(), remotePeds.end(), p) != remotePeds.end()) continue;
+            if (IsSetAside(p, nowMs) || !P::Targetable(iv::IsCharSittingInAnyCar(p))) continue;
             if (!iv::HasCharSpottedChar(me, p)) { ++blocked; continue; } // behind a wall / out of sight
             float x = 0, y = 0, z = 0;
             iv::GetCharCoordinates(p, &x, &y, &z);
@@ -141,7 +144,7 @@ public:
         uint32_t wep = 0, ammo = 0;
         iv::GetCurrentCharWeapon(me, &wep);
         iv::GetAmmoInCharWeapon(me, wep, &ammo);
-        if (wep == 0 || ammo == 0) { // unarmed (e.g. after a respawn): shots would do nothing
+        if (P::NeedsGun(wep, ammo)) { // unarmed, melee or empty (e.g. after a respawn): shots would do nothing
             iv::GiveWeaponToChar(me, 13u, 240u, false);
             iv::SetCurrentCharWeapon(me, 13u, true);
             wep = 13u;
@@ -234,6 +237,14 @@ public:
     }
 
 private:
+    struct SetAside { iv::Ped ped; uint32_t untilMs; };
+    std::vector<SetAside> setAside_;
+    bool IsSetAside(iv::Ped p, uint32_t nowMs) {
+        setAside_.erase(std::remove_if(setAside_.begin(), setAside_.end(),
+            [nowMs](const SetAside& a) { return static_cast<int32_t>(nowMs - a.untilMs) >= 0; }), setAside_.end());
+        for (const auto& a : setAside_) if (a.ped == p) return true;
+        return false;
+    }
     struct PendingShot { iv::Ped ped; uint32_t hpBefore; uint32_t shotMs; int fired; };
 
     // Head position of a ped (bone), else chest height above its coordinates.
@@ -282,6 +293,7 @@ private:
                 continue;
             }
             if (!P::ResultDue(s.shotMs, nowMs)) { ++i; continue; }
+            if (P::BurstWasUseless(s.fired, s.hpBefore, after, dead)) setAside_.push_back({s.ped, nowMs + P::kSetAsideMs});
             GCIV_LOG("Playtest: aimshot result ped %d hp %u->%u dead=%d shots=%d", static_cast<int>(s.ped),
                      s.hpBefore, after, dead ? 1 : 0, s.fired);
             shots_.erase(shots_.begin() + static_cast<std::ptrdiff_t>(i));
