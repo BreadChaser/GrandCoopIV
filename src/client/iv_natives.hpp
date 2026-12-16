@@ -996,6 +996,12 @@ inline int32_t GetCurrentScriptedConversationLine() {
 inline bool CanPhoneBeSeenOnScreen() {
     return Call<bool>(0x5C9863F6u);
 }
+// Script streaming (playtest mission launcher).
+inline void RequestScript(const char* name) { Call<void>(0x6FFE0DFDu, name); }
+inline bool HasScriptLoaded(const char* name) { return Call<bool>(0x2A171915u, name); }
+inline int32_t StartNewScript(const char* name, int32_t stack) { return Call<int32_t>(0x4E2260B9u, name, stack); }
+inline void MarkScriptAsNoLongerNeeded(const char* name) { Call<void>(0x09E405DBu, name); }
+inline int32_t GetNumberOfInstancesOfStreamedScript(const char* name) { return Call<int32_t>(0x5A1C52C7u, name); }
 inline bool IsMobilePhoneCallOngoing() {
     return Call<bool>(0x698F6172u);
 }

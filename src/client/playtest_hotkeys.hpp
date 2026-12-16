@@ -6,13 +6,17 @@
 #include "iv_natives.hpp"
 #include "world_env_helpers.hpp"
 #include "iv_hooks.hpp"
+#include "playtest_script_launch.hpp"
 #include "../shared/playtest_aim_policy.hpp"
 #include "../shared/playtest_jump_policy.hpp"
 #include "../shared/playtest_drive_policy.hpp"
+#include "../shared/playtest_script_policy.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <sstream>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -257,6 +261,31 @@ public:
         toast("Playtest: arena cleared.");
     }
 
+    // Ctrl+F2 (Host): start the story mission script named in playtest-script.txt next to the
+    // plugin (e.g. "brucie1"), so a scene can be tested without playing up to it.
+    void StartMissionScript(uint32_t nowMs, const ToastFn& toast) {
+        using P = policy::PlaytestScriptPolicy;
+        if (!PlaytestScriptLaunch::Instance().Ready()) { toast("Playtest: script launch hook missing"); return; }
+        if (!scriptName_.empty() || PlaytestScriptLaunch::Instance().Pending()) {
+            toast("Playtest: still starting a script");
+            return;
+        }
+        std::ifstream in(Logger::Instance().GetAsiDir() + "playtest-script.txt");
+        std::stringstream text;
+        text << in.rdbuf();
+        const std::string name = P::ParseName(text.str());
+        if (name.empty()) { toast("Playtest: put a script name in plugins/playtest-script.txt"); return; }
+        if (iv::GetNumberOfInstancesOfStreamedScript(name.c_str()) > 0) {
+            toast("Playtest: script " + name + " is already running");
+            return;
+        }
+        scriptName_ = name;
+        scriptReqMs_ = nowMs ? nowMs : 1u;
+        iv::RequestScript(scriptName_.c_str());
+        GCIV_LOG("Playtest: requesting script %s", scriptName_.c_str());
+        toast("Playtest: loading script " + scriptName_);
+    }
+
     void Tick(uint32_t nowMs, const ToastFn& toast) {
         SampleCombat(nowMs);
         TickAimResults(nowMs);
@@ -266,9 +295,27 @@ public:
         TickJumpStance(nowMs);
         TickAutoEnter(nowMs, toast);
         TickAutoDrive(nowMs, toast);
+        TickScript(nowMs, toast);
     }
 
 private:
+    void TickScript(uint32_t nowMs, const ToastFn& toast) {
+        if (scriptName_.empty()) return;
+        const char* name = scriptName_.c_str();
+        if (iv::HasScriptLoaded(name)) {
+            PlaytestScriptLaunch::Instance().Queue(scriptName_);
+            toast("Playtest: starting " + scriptName_);
+        } else if (policy::PlaytestScriptPolicy::TimedOut(scriptReqMs_, nowMs)) {
+            iv::MarkScriptAsNoLongerNeeded(name);
+            GCIV_LOG("Playtest: script %s did not load", name);
+            toast("Playtest: no script named " + scriptName_);
+        } else {
+            return;
+        }
+        scriptName_.clear();
+        scriptReqMs_ = 0;
+    }
+
     // Remember which scripted peds were in combat lately (4 Hz): enemies in cover flicker out of it.
     void SampleCombat(uint32_t nowMs) {
         if (nowMs - lastCombatSampleMs_ < 250u) return;
@@ -666,6 +713,8 @@ private:
     size_t                   arenaModelIdx_ = 0;
     size_t                   arenaTurn_     = 0;
     uint32_t                 arenaReqMs_    = 0;
+    std::string              scriptName_;
+    uint32_t                 scriptReqMs_   = 0;
 };
 
 } // namespace gciv

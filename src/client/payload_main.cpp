@@ -70,6 +70,9 @@ public:
         StoryMissionGuard::Instance().Install();
         PlayerDamageFilter::Instance().Install();
         MissionCombatObjectives::Instance().Install();
+#ifdef GCIV_PLAYTEST
+        PlaytestScriptLaunch::Instance().Install();
+#endif
         MissionVehicleSeats::Instance().Install([this](iv::Vehicle vehicle, uint16_t claims) {
             world_.YieldRemoteMissionSeats(vehicle, claims);
         }, [this](iv::Ped ped) {
@@ -226,6 +229,9 @@ public:
         }
 
         // Restore hooked native-table slots and vectored handler FIRST before any teardown/unload.
+#ifdef GCIV_PLAYTEST
+        PlaytestScriptLaunch::Instance().Uninstall();
+#endif
         MissionCombatObjectives::Instance().Uninstall();
         MissionVehicleSeats::Instance().Uninstall();
         PlayerDamageFilter::Instance().Uninstall();
@@ -615,6 +621,9 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
     } else if (ulReason == DLL_PROCESS_DETACH) {
         // Safety net: if the DLL is unmapped without GCIV_Shutdown, never
         // leave a dangling vectored handler pointer behind.
+#ifdef GCIV_PLAYTEST
+        gciv::PlaytestScriptLaunch::Instance().Uninstall();
+#endif
         gciv::MissionCombatObjectives::Instance().Uninstall();
         gciv::MissionVehicleSeats::Instance().Uninstall();
         gciv::PlayerDamageFilter::Instance().Uninstall();
