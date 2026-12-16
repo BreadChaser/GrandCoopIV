@@ -587,6 +587,11 @@ public:
                 char msg[65] = {};
                 std::memcpy(msg, cmd.text, 64);
                 if (std::strncmp(msg, "@SYS:", 5) == 0) {
+                    uint32_t roomKey = 0;
+                    if (policy::RoomSharePolicy::Parse(msg + 5, roomKey)) {
+                        world.OnRemoteRoom(senderId, roomKey);
+                        break;
+                    }
                     world.OnSysSyncCmd(msg + 5, cmd, net.IsHost());
                     break;
                 }

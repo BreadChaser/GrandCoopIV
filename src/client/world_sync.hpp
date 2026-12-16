@@ -2,6 +2,7 @@
 
 #include "../shared/low_health_report_policy.hpp"
 #include "anim_audit.hpp"
+#include "room_share.hpp"
 #include "bug_report.hpp"
 #include "char_studio.hpp"
 #include "combat_coop_helper.hpp"
@@ -707,6 +708,7 @@ public:
                 float ax = 0, ay = 0, az = 0;
                 iv::GetCharCoordinates(localPed, &ax, &ay, &az);
                 animAudit_.Tick(nowMs, net, remoteSync_.Players(), ax, ay, az);
+                roomShare_.Tick(nowMs, net, localPed, remoteSync_.Players());
             }
 
             // 5. Explosion relay + shared vehicle radio sync (Host and Partner)
@@ -900,6 +902,8 @@ public:
     void ClearWantedAll(NetClient& net, uint32_t nowMs) {
         ext::BroadcastClearWanted(net, nowMs, wantedGuard_);
     }
+
+    void OnRemoteRoom(uint32_t senderId, uint32_t key) { roomShare_.OnRoom(senderId, key); }
 
     void OnSysSyncCmd(const char* sysPayload, const CoopCmdPayload& cmd, bool isHost) {
         if (isHost) return;
@@ -1231,6 +1235,7 @@ private:
     FadeRegroupController  fadeRegroup_;
     RemotePlayerSync       remoteSync_;
     AnimAudit              animAudit_;
+    RoomShare              roomShare_;
     reload::Handoff        incoming_{};
     MissionBlipSync        missionBlips_;
     AmbientWorldPruner     ambientPruner_;

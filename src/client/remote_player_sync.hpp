@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../shared/remote_catchup_policy.hpp"
 #include "../shared/car_entry_policy.hpp"
 #include "../shared/remote_anim_policy.hpp"
 #include "../shared/remote_fall_policy.hpp"
@@ -86,6 +87,9 @@ struct RemotePlayer {
     float              lastWalkGoalX       = 0.0f;
     float              lastWalkGoalY       = 0.0f;
     float              lastWalkGoalZ       = 0.0f;
+    float              moveMult            = 1.0f;  // stride speed applied to catch up
+    uint32_t           snapCount           = 0;     // teleport corrections (read by AnimAudit)
+    float              lastSnapDist        = 0.0f;
     uint32_t           spawnMs             = 0;
     bool               physicsWoken        = false;
     uint32_t           lastVertSnapMs      = 0;
@@ -860,7 +864,12 @@ private:
         const bool lift = !inAir && policy::RemoteFallPolicy::IsSunk(cz, target.posZ) &&
             policy::PedVerticalSyncPolicy::CanApplyVerticalSnap(rp.lastVertSnapMs, nowMs);
         const bool snap = policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
-            cz - target.posZ, rp.poses.teleportSnapDist) || d > 7.5f || dz > 2.5f;
+            cz - target.posZ, rp.poses.teleportSnapDist) ||
+            d > policy::RemoteCatchupPolicy::SnapDistance(speed) || dz > 2.5f;
+        if (snap) {
+            ++rp.snapCount;
+            rp.lastSnapDist = d;
+        }
         if (lift || snap) {
             if (lift) {
                 rp.lastVertSnapMs = nowMs ? nowMs : 1u;
@@ -961,6 +970,7 @@ private:
                     UpdateWalk(rp, nowMs, target, speed, d);
                     return {true, cx, cy};
                 }
+                SetMoveMult(rp, 1.0f);
                 if (task == Anim::FootTask::Stand) iv::TaskStandStill(rp.ped, -1);
                 if (task == Anim::FootTask::Clear) iv::ClearCharTasks(rp.ped);
                 rp.lastWalkTaskMs = 0;
@@ -977,11 +987,13 @@ private:
         float gx = target.posX + rp.state.velX * lead;
         float gy = target.posY + rp.state.velY * lead;
         float gz = target.posZ;
-        float goalDelta = Math::Dist3D(gx, gy, gz, rp.lastWalkGoalX, rp.lastWalkGoalY, rp.lastWalkGoalZ);
-        bool needTask = (rp.lastWalkTaskMs == 0) ||
-                        (moveMode != rp.lastWalkMode) ||
-                        (goalDelta > 1.6f && (nowMs - rp.lastWalkTaskMs) >= 350u) ||
-                        ((nowMs - rp.lastWalkTaskMs) >= 1100u);
+        float px = 0, py = 0, pz = 0;
+        iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
+        using Catchup = policy::RemoteCatchupPolicy;
+        SetMoveMult(rp, Catchup::SpeedMultiplier(
+            Catchup::AlongError(px, py, target.posX, target.posY, rp.state.velX, rp.state.velY), speed));
+        const bool needTask = Catchup::NeedsRetask(rp.lastWalkTaskMs == 0, moveMode != rp.lastWalkMode,
+            nowMs - rp.lastWalkTaskMs, rp.lastWalkGoalX - px, rp.lastWalkGoalY - py, gx - px, gy - py);
         if (needTask) {
             rp.lastWalkTaskMs = nowMs;
             rp.lastWalkMode   = moveMode;
@@ -990,6 +1002,12 @@ private:
             rp.lastWalkGoalZ  = gz;
             iv::TaskGoStraightToCoord(rp.ped, gx, gy, gz, moveMode, 3200u);
         }
+    }
+
+    static void SetMoveMult(RemotePlayer& rp, float mult) {
+        if (!policy::RemoteCatchupPolicy::ShouldApply(rp.moveMult, mult) && !(mult == 1.0f && rp.moveMult != 1.0f)) return;
+        rp.moveMult = mult;
+        iv::SetCharMoveAnimSpeedMultiplier(rp.ped, mult);
     }
 
     static bool UpdateRagdoll(RemotePlayer& rp, uint32_t nowMs) {

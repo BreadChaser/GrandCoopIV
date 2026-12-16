@@ -177,6 +177,7 @@ inline void GetCharVelocity(Ped ped, float* vx, float* vy, float* vz) {
     }
     Call<void>(0x3B977FD4u, ped, vx, vy, vz);
 }
+inline void SetCharMoveAnimSpeedMultiplier(Ped ped, float mult) { Call<void>(0x5DC456DEu, ped, mult); }
 inline void SetCharVelocity(Ped ped, float vx, float vy, float vz) {
     Call<void>(0x07C76803u, ped, vx, vy, vz);
 }

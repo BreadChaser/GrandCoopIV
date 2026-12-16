@@ -33,7 +33,16 @@ public:
             if (st.flags & PF_IN_CUTSCENE) continue;
             if (std::hypot(st.posX - lx, st.posY - ly) > 80.0f) continue;
             Entry& e = audits_[kv.first];
-            if (e.ped != rp.ped) e = Entry{rp.ped};
+            if (e.ped != rp.ped) e = Entry{rp.ped, {}, rp.snapCount};
+            // A teleport correction is exactly what players see as a jump forward.
+            if (rp.snapCount != e.snaps && nowMs - e.snapReportMs >= 2000u) {
+                telem::EmitEvent(net, lx, ly, lz, "ANIM id=%u snap x%u %.1fm", kv.first,
+                                 rp.snapCount - e.snaps, rp.lastSnapDist);
+                GCIV_LOG("AnimAudit: id=%u teleported %u time(s), last %.1f m off", kv.first,
+                         rp.snapCount - e.snaps, rp.lastSnapDist);
+                e.snaps = rp.snapCount;
+                e.snapReportMs = nowMs ? nowMs : 1u;
+            }
 
             float vx = 0, vy = 0, vz = 0;
             iv::GetCharVelocity(rp.ped, &vx, &vy, &vz);
@@ -64,6 +73,8 @@ private:
     struct Entry {
         iv::Ped ped = 0;
         policy::AnimAuditPolicy::State state{};
+        uint32_t snaps = 0;
+        uint32_t snapReportMs = 0;
     };
     std::unordered_map<uint32_t, Entry> audits_;
     uint32_t lastMs_ = 0;

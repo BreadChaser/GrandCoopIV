@@ -24,6 +24,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     seat/aim/roster policies). Must stay compilable by plain Linux g++.
   - `car_entry_policy.hpp` — extra PlayerState flag bits (no wire change) announcing a car entry/exit while it animates, so the copy animates in step (`test_car_entry.cpp`).
   - `anim_audit_policy.hpp` — what a remote player's copy must be doing given their flags (moving, in car, crouch, air, cover, ragdoll, dead, wheels on the road) and mismatch timing (`test_anim_audit.cpp`).
+  - `remote_catchup_policy.hpp` — keeps a running remote copy with the player by stride speed instead of teleports; snap only beyond 14 m while moving (`test_remote_catchup.cpp`).
+  - `room_share_policy.hpp` — `@SYS:ROOM:` room-key announcements, binding remote copies to the player's room and repairing the own player after a teleport into an interior (`test_room_share.cpp`).
   - `exe_sites.hpp` — patched code addresses per supported game build (1.2.0.59 Steam first, then 1.2.0.43); users still check the bytes, so an unknown build leaves the feature off (`test_exe_sites.cpp`).
   - `low_health_report_policy.hpp` — Host low-health telemetry reports new lows only (`test_low_health_report.cpp`).
   - `weapon_loadout_policy.hpp` — `@SYS:WPL:` Host loadout re-announce format and the Partner ledger of missing weapons (`test_weapon_loadout.cpp`).
@@ -89,6 +91,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `ce_player_factory.hpp` — CE player factory signatures, pool and mode checks, construction, group setup and placement.
   - `remote_protagonist.hpp` — CE player-slot creation, validation, parking and reload recovery. See `docs/archive/niko-remote-model.md`.
   - `anim_audit.hpp` — compares each remote copy with what the real player does and reports `ANIM` events (server log) and `AnimAudit:` lines (plugin log); `RemoteSeat:` lines say why a copy could not take its car seat.
+  - `room_share.hpp` — sends the local room key and binds copies / own player to interior rooms (`RoomShare:` log lines).
   - `remote_player_sync.hpp` — remote player spawning, pose interpolation,
     smooth car enter/exit, jump/climb animations, collision relax & floating nametags.
   - `weapon_anim_sync.hpp` — outgoing reload detection and incoming weapon animation playback.
