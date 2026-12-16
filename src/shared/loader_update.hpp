@@ -73,8 +73,15 @@ inline std::optional<uint32_t> LoaderVersion(const Bytes& b) {
     if (version) return version;
 
     // Recognize the pre-stamp 1.0.10/11 ASI only as an installed upgrade source.
-    constexpr char legacy[] = "Grand Coop IV Loader initializing (GTA IV CE, ABI v%u)...";
-    if (std::search(b.begin(), b.end(), legacy, legacy + sizeof(legacy)) != b.end()) return 0;
+    // Loaders before the version stamp: v1.0.9-v1.0.11, and v1.0.1-v1.0.8 (which named CE 1.2.0.59).
+    static constexpr const char* kLegacy[] = {
+        "Grand Coop IV Loader initializing (GTA IV CE, ABI v%u)...",
+        "Grand Coop IV Loader initializing (GTA IV CE 1.2.0.59, ABI v%u)...",
+    };
+    for (const char* legacy : kLegacy) {
+        const size_t n = std::strlen(legacy) + 1;
+        if (std::search(b.begin(), b.end(), legacy, legacy + n) != b.end()) return 0;
+    }
     return {};
 }
 

@@ -44,6 +44,15 @@ int main(int argc, char** argv) {
     auto m = asi.Manifest(LoaderId);
     assert(ShouldFetch(m, 1) && !ShouldFetch(m, asi.hash));
     assert(LoaderVersion(Image(0)) == 0);
+    {   // v1.0.1-v1.0.8 loaders named CE 1.2.0.59 in their banner (regression: Partner never upgraded).
+        auto old = Image(0);
+        constexpr char banner[] = "Grand Coop IV Loader initializing (GTA IV CE 1.2.0.59, ABI v%u)...";
+        std::memset(&old[512], 0, 80);
+        std::memcpy(&old[512], banner, sizeof(banner));
+        assert(LoaderVersion(old) == 0);
+        std::memset(&old[512], 0, 80);
+        assert(!LoaderVersion(old));
+    }
     assert(VerifyUpgrade(m, asi.bytes, 1, 0));
     assert(VerifyUpgrade(m, asi.bytes, 1, 1));
     assert(!VerifyUpgrade(m, asi.bytes, 1, 2) && !VerifyUpgrade(m, asi.bytes, 1, 3));
