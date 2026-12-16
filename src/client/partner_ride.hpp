@@ -365,14 +365,17 @@ public:
                 Notify(P::RefuseText());
                 return;
             case P::Plan::Vehicle: {
-                float nx = 0, ny = 0, nz = 0, nh = 0, dx, dy, dz;
+                float nx = 0, ny = 0, nz = 0, nh = 0, dx, dy, dz, hd, carHd = 0;
                 bool used = false;
                 const bool found = iv::GetClosestCarNodeWithHeading(best->x, best->y, best->z, &nx, &ny, &nz, &nh);
-                P::Destination(best->x, best->y, best->z, found, nx, ny, nz, &dx, &dy, &dz, &used);
-                float hd = 0;
-                if (used) hd = nh; else iv::GetCarHeading(car, &hd);
+                iv::GetCarHeading(car, &carHd);
+                P::Destination(best->x, best->y, best->z, found, nx, ny, nz, nh, carHd, &dx, &dy, &dz, &hd, &used);
                 GCIV_LOG("WarpToMissionObjective: vehicle to (%.0f, %.0f, %.0f) node=%d", dx, dy, dz, used ? 1 : 0);
                 world.BeginVehicleWarp(dx, dy, dz + 0.5f, hd, nowMs);
+#ifdef GCIV_PLAYTEST
+                warpTraceUntilMs_ = nowMs + 12000u;
+                warpTraceNextMs_ = nowMs;
+#endif
                 Notify("Warping vehicle to mission objective...");
                 return;
             }
@@ -622,6 +625,9 @@ public:
         }
         if (!net.IsConnected()) return;
 
+#ifdef GCIV_PLAYTEST
+        TickWarpTrace(nowMs);
+#endif
         TickDeferredPassengerEntry();
 
         if (net.IsHost()) {
@@ -634,6 +640,42 @@ public:
     }
 
 private:
+#ifdef GCIV_PLAYTEST
+    // Rig diagnostics: once a second for 12 s after an F7 vehicle warp, log the car and every
+    // companion (group member) so a stalled mission can be compared with a real drive.
+    uint32_t warpTraceUntilMs_ = 0, warpTraceNextMs_ = 0;
+    void TickWarpTrace(uint32_t nowMs) {
+        if (warpTraceUntilMs_ == 0) return;
+        if (nowMs > warpTraceUntilMs_) { warpTraceUntilMs_ = 0; return; }
+        if (nowMs < warpTraceNextMs_) return;
+        warpTraceNextMs_ = nowMs + 1000u;
+        iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me)) return;
+        iv::Vehicle car = 0;
+        if (iv::IsCharInAnyCar(me)) iv::StoreCarCharIsInNoSave(me, &car);
+        float cx = 0, cy = 0, cz = 0, sp = 0, hd = 0;
+        if (iv::DoesVehicleExist(car)) {
+            iv::GetCarCoordinates(car, &cx, &cy, &cz);
+            iv::GetCarSpeed(car, &sp);
+            iv::GetCarHeading(car, &hd);
+        } else {
+            iv::GetCharCoordinates(me, &cx, &cy, &cz);
+        }
+        GCIV_LOG("WarpTrace: inCar=%d pos=(%.1f,%.1f,%.1f) speed=%.1f heading=%.0f", car != 0 ? 1 : 0, cx, cy, cz, sp, hd);
+        uint32_t group = 0;
+        iv::GetPlayerGroup(iv::GetPlayerId(), &group);
+        std::vector<iv::Ped> all;
+        iv::GetAllPedHandles(all);
+        for (iv::Ped p : all) {
+            if (p == me || !iv::DoesCharExist(p) || !iv::IsGroupMember(p, group)) continue;
+            float x = 0, y = 0, z = 0;
+            iv::GetCharCoordinates(p, &x, &y, &z);
+            GCIV_LOG("WarpTrace:   companion ped=%d inCar=%d dead=%d pos=(%.1f,%.1f,%.1f)", static_cast<int>(p),
+                     car != 0 && iv::IsCharInCar(p, car) ? 1 : 0, iv::IsCharDead(p) ? 1 : 0, x, y, z);
+        }
+    }
+#endif
+
     struct PendingWingmanSpawn {
         uint32_t requesterId = 0;
         uint32_t modelHash   = 0;

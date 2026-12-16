@@ -27,4 +27,13 @@ int main() {
     assert(P::InSettleWindow(0, 1000, 1000 + P::kSettleMs));
     assert(!P::InSettleWindow(0, 1000, 1001 + P::kSettleMs));
     assert(!P::InSettleWindow(0, 0, 5000));
+
+    // Regression: a Ctrl+F12 press with no blips opens the settle window too (stance restored), but
+    // never forces control/unfreeze because the Host did not move.
+    const uint32_t stamp = P::SettleStart(7000);
+    assert(stamp == 7000 && P::SettleStart(0) == 1);
+    assert(P::InSettleWindow(0, stamp, 7000 + P::kSettleMs));
+    assert(!P::InSettleWindow(0, stamp, 7001 + P::kSettleMs));
+    assert(!P::RestoresControl(false));
+    assert(P::RestoresControl(true));
 }

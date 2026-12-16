@@ -36,6 +36,13 @@ struct PlaytestJumpPolicy {
     // frozen or without control. Keep restoring his stance from the warp until this long after landing.
     static constexpr uint32_t kSettleMs = 2500;
 
+    // Stamp that opens the settle window now (never 0, which means "no landing").
+    static uint32_t SettleStart(uint32_t nowMs) { return nowMs ? nowMs : 1u; }
+
+    // A press that finds nothing to jump to still ran with Ctrl held, so the Host may be crouched:
+    // only his stance is restored then. Control and freeze are touched after a real jump only.
+    static constexpr bool RestoresControl(bool jumped) { return jumped; }
+
     static bool InSettleWindow(uint32_t pendingStartMs, uint32_t landedMs, uint32_t nowMs) {
         if (pendingStartMs != 0) return true;
         return landedMs != 0 && nowMs - landedMs <= kSettleMs;

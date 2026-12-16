@@ -13,7 +13,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `deferred_gameplay_packets.hpp` — reliable gameplay events held while the game is loading or recovering.
   - `scripted_camera_policy.hpp` — scripted-camera pose bounds and partner viewing limits.
   - `mission_ped_outfit.hpp` — accumulates mission NPC clothing samples from PedBatch and reapplies them on respawn.
-  - `mission_warp_policy.hpp` — F7 "Warp To Mission Objective": foot / vehicle-with-passengers / refuse (companion would be left behind) and road-node destination (`test_mission_warp.cpp`).
+  - `mission_warp_policy.hpp` — F7 "Warp To Mission Objective": foot / vehicle-with-passengers / refuse (companion would be left behind), car lands on the blip itself (a road node 5 m off never triggers the drop-off locate), and a Partner driving a Wingman car keeps it beside the Host after a regroup (`test_mission_warp.cpp`).
   - `ride_along_policy.hpp` — F8 ride-along: "truly seated" check, press outcome, pending-ride wait for the Host car replica (`test_ride_along.cpp`).
   - `cutscene_policy.hpp` — HUD/hotkey cutscene gate (`test_hud_cutscene.cpp`), cutscene transitions, names, room selection, Partner ped prepare/restore rules and Wingman F8 feedback rules (`test_partner_freeze.cpp`).
   - `sync_policies.hpp` / `conversation_policy.hpp` / `remote_roster_policy.hpp` — pure,

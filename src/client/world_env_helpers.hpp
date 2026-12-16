@@ -7,6 +7,7 @@
 
 #include "../shared/protocol.hpp"
 #include "../shared/mission_blip_policy.hpp"
+#include "../shared/mission_warp_policy.hpp"
 #include "../shared/sync_policies.hpp"
 #include "../shared/vehicle_cleanup_policy.hpp"
 #include "iv_hooks.hpp"
@@ -322,6 +323,28 @@ public:
                                 seated = iv::IsCharInCar(localPed, v);
                             }
                         }
+                    }
+                }
+                if (!seated && state_.vehNetId != 0 && iv::IsCharInAnyCar(localPed)) {
+                    // No seat in the Host car (full, or not streamed in yet 600 m away): take my own
+                    // (Wingman) car along instead of leaving him on foot next to nothing.
+                    iv::Vehicle own = 0;
+                    iv::Ped drv = 0;
+                    iv::StoreCarCharIsInNoSave(localPed, &own);
+                    if (iv::DoesVehicleExist(own)) iv::GetDriverOfCar(own, &drv);
+                    if (policy::MissionWarpPolicy::KeepOwnCar(true, false, drv == localPed)) {
+                        float nx = 0, ny = 0, nz = 0, nh = 0, px = state_.x, py = state_.y;
+                        float hd = 0;
+                        iv::GetCarHeading(own, &hd);
+                        if (iv::GetClosestCarNodeWithHeading(state_.x, state_.y, state_.z, &nx, &ny, &nz, &nh)) {
+                            hd = nh;
+                            policy::MissionWarpPolicy::BesideHost(state_.x, state_.y, nh, &px, &py);
+                        }
+                        iv::SetCarCoordinates(own, px, py, state_.z);
+                        iv::SetCarHeading(own, hd);
+                        iv::SetCarOnGroundProperly(own);
+                        seated = true;
+                        GCIV_LOG("FadeRegroup: no seat in Host car, moved own car with the Partner to (%.0f, %.0f)", px, py);
                     }
                 }
                 if (!seated) {

@@ -142,6 +142,7 @@ public:
             const bool kF3 = chord(0, VK_F3), kF4 = chord(1, VK_F4), kF5 = chord(2, VK_F5),
                        kF6 = chord(3, VK_F6), kF7 = chord(4, VK_F7), kF8 = chord(5, VK_F8),
                        kF10 = chord(6, VK_F10), kF11 = chord(7, VK_F11), kF12 = chord(8, VK_F12);
+            if (kF3 || kF4 || kF5 || kF6 || kF7 || kF8 || kF10 || kF11 || kF12) PlaytestHotkeys::Instance().NoteChord(nowMs);
             if (kF3) {
                 if (net.IsHost()) PlaytestHotkeys::Instance().OpenSaveMenu(playtestToast);
             } else if (kF4) {

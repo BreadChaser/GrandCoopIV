@@ -1,5 +1,6 @@
 #include "../src/shared/mission_warp_policy.hpp"
 
+#include <cmath>
 #include <cstdio>
 
 using gciv::policy::MissionWarpPolicy;
@@ -25,13 +26,29 @@ int main() {
     CHECK(MissionWarpPolicy::Decide({false, true, true, 0}) == Plan::Foot);
     CHECK(MissionWarpPolicy::Decide({false, true, false, 3}) == Plan::Foot);
 
-    float x, y, z; bool used;
-    MissionWarpPolicy::Destination(100, 100, 5, true, 110, 100, 4, &x, &y, &z, &used);
-    CHECK(used && x == 110 && z == 4);
-    MissionWarpPolicy::Destination(100, 100, 5, true, 500, 100, 4, &x, &y, &z, &used);
-    CHECK(!used && x == 100 && y == 100 && z == 5);
-    MissionWarpPolicy::Destination(100, 100, 5, false, 0, 0, 0, &x, &y, &z, &used);
-    CHECK(!used && x == 100);
+    float x, y, z, h; bool used;
+    // Regression: the car must land on the blip, not on a road node 5.5 m away (stalled Little Jacob drop-off).
+    MissionWarpPolicy::Destination(1815, 508, 28, true, 1809.5f, 507.9f, 28.2f, 90, 10, &x, &y, &z, &h, &used);
+    CHECK(!used && x == 1815 && y == 508 && z == 28 && h == 90);
+    // A node practically on the blip is fine.
+    MissionWarpPolicy::Destination(100, 100, 5, true, 101, 100, 4, 45, 10, &x, &y, &z, &h, &used);
+    CHECK(used && x == 101 && z == 4 && h == 45);
+    // Far node: blip position, keep the car's heading.
+    MissionWarpPolicy::Destination(100, 100, 5, true, 500, 100, 4, 45, 10, &x, &y, &z, &h, &used);
+    CHECK(!used && x == 100 && y == 100 && z == 5 && h == 10);
+    MissionWarpPolicy::Destination(100, 100, 5, false, 0, 0, 0, 45, 10, &x, &y, &z, &h, &used);
+    CHECK(!used && x == 100 && h == 10);
+
+    // Partner whose Host car is full but who drives his own Wingman car keeps it (moved beside the Host).
+    CHECK(MissionWarpPolicy::KeepOwnCar(true, false, true));
+    CHECK(!MissionWarpPolicy::KeepOwnCar(true, true, true));    // got a seat in the Host car
+    CHECK(!MissionWarpPolicy::KeepOwnCar(true, false, false));  // on foot / passenger: old behaviour
+    CHECK(!MissionWarpPolicy::KeepOwnCar(false, false, true));  // plain position regroup
+    float bx, by;
+    MissionWarpPolicy::BesideHost(100, 200, 0, &bx, &by);       // heading north: gap lies to the south
+    CHECK(std::fabs(bx - 100) < 0.01f && std::fabs(by - 193) < 0.01f);
+    MissionWarpPolicy::BesideHost(100, 200, 90, &bx, &by);      // heading west: gap lies to the east
+    CHECK(std::fabs(bx - 107) < 0.01f && std::fabs(by - 200) < 0.01f);
 
     if (g_fail) return 1;
     std::printf("test_mission_warp: ALL PASS\n");

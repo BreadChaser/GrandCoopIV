@@ -36,12 +36,23 @@ public:
         toast("Playtest: spawning car...");
     }
 
+    // Any Ctrl chord: its Ctrl crouches the Host, so stand him up again for a moment afterwards.
+    // (A real jump overrides this with its own, longer settle that also restores control.)
+    void NoteChord(uint32_t nowMs) {
+        if (jump_.startMs != 0) return;
+        jumpLandedMs_ = policy::PlaytestJumpPolicy::SettleStart(nowMs);
+        jumpMoved_ = false;
+    }
+
     // Ctrl+F12: jump to the next story contact or objective blip.
     void JumpToNextMissionBlip(uint32_t nowMs, const ToastFn& toast, const std::vector<iv::Blip>& playerBlips) {
         using P = policy::PlaytestJumpPolicy;
         std::vector<P::Target> targets = CollectTargets(playerBlips);
         if (targets.empty()) {
             toast("Playtest: no contact or objective blips.");
+            // The chord's Ctrl may have crouched him: restore the stance only, the Host did not move.
+            jumpLandedMs_ = P::SettleStart(nowMs);
+            jumpMoved_ = false;
             return;
         }
         const size_t i = P::NextIndex(jumpPresses_++, targets.size());
@@ -49,7 +60,8 @@ public:
         // Dead centre on contact markers and objectives alike: the mission script's locate check
         // only fires once the Host stands on the exact centre. Contacts also get a heading toward
         // open road, so he does not end up facing a wall.
-        jump_ = {t.x, t.y, t.z, nowMs ? nowMs : 1u};
+        jump_ = {t.x, t.y, t.z, P::SettleStart(nowMs)};
+        jumpMoved_ = true;
         jumpFaceRoad_ = policy::MissionBlipPolicy::IsContact(t.sprite);
         WarpLocal(jump_.x, jump_.y, jump_.z + 1.0f);
         char msg[96];
@@ -513,6 +525,7 @@ private:
         if (!iv::DoesCharExist(me) || iv::IsCharInAnyCar(me)) return;
         if (iv::IsCharDucking(me)) iv::SetCharDucking(me, false);
         const iv::Player pid = iv::GetPlayerId();
+        if (!policy::PlaytestJumpPolicy::RestoresControl(jumpMoved_)) return;
         if (!iv::IsPlayerControlOn(pid)) iv::SetPlayerControl(pid, true);
         iv::SetCameraControlsDisabledWithPlayerControls(false);
         iv::FreezeCharPosition(me, false);
@@ -566,6 +579,7 @@ private:
     uint32_t    carRequestedMs_ = 0;
     size_t      jumpPresses_    = 0;
     bool        jumpFaceRoad_   = false;
+    bool        jumpMoved_      = false;
     bool        autoDriving_    = false;
     bool        enterWanted_    = false;
     uint32_t    enterMs_        = 0;
