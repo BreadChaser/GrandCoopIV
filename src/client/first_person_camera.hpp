@@ -65,6 +65,7 @@ public:
 
         switch (Policy::Evaluate(signals, cam_ != 0)) {
             case Policy::Action::Inactive:
+                LogBlocked(signals);
                 return;
             case Policy::Action::ReleaseRestoreGameCam:
                 ReleaseCamera(false);
@@ -110,6 +111,28 @@ private:
         return iv::DoesCamExist(draw) ? draw : 0;
     }
 
+    // Diagnostics: say which suspend signals keep an enabled first-person view off.
+    void LogBlocked(const Policy::SuspendSignals& s) {
+        if (!s.enabled) return;
+        const uint32_t now = GetTickCount();
+        if (lastBlockLogMs_ != 0 && now - lastBlockLogMs_ < 4000u) return;
+        lastBlockLogMs_ = now ? now : 1u;
+        GCIV_LOG("FirstPerson: blocked conn=%d ped=%d gcam=%d cs=%d rg=%d coop=%d fs=%d ph=%d pm=%d fd=%d dead=%d rag=%d st=%d ctl=%d zoom=%d",
+                 s.connected, s.pedValid, s.gameCamValid, s.cutsceneActive, s.regrouping,
+                 s.coopScriptCamActive, s.foreignScriptCam, s.phoneActive, s.pauseMenuActive,
+                 s.screenFaded, s.deadOrArrested, s.ragdoll, s.charStudioOpen, s.playerControlOff,
+                 s.zoomedScope);
+    }
+    void LogOnce(uint32_t bit, const char* msg) {
+        const uint32_t now = GetTickCount();
+        if ((loggedBits_ & bit) && now - lastBlockLogMs_ < 4000u) return;
+        loggedBits_ |= bit;
+        lastBlockLogMs_ = now ? now : 1u;
+        GCIV_LOG("%s", msg);
+    }
+    uint32_t lastBlockLogMs_ = 0;
+    uint32_t loggedBits_ = 0;
+
     void UpdateCamera(iv::Ped ped, iv::Camera gameCam, float gameFov, bool scriptBranch) {
         Policy::PoseInput in{};
         iv::GetCharCoordinates(ped, &in.pedX, &in.pedY, &in.pedZ);
@@ -126,6 +149,7 @@ private:
 
         Policy::CameraPose pose{};
         if (!Policy::ComputePose(in, pose)) {
+            LogOnce(1, "FirstPerson: blocked (head pose invalid)");
             ReleaseCamera(false);
             return;
         }
@@ -135,6 +159,7 @@ private:
             cam_ = 0;
             iv::CreateScriptedCam(&cam_);
             if (!iv::DoesCamExist(cam_)) {
+                LogOnce(2, "FirstPerson: blocked (could not create script camera)");
                 ClearHandleOnly();
                 return;
             }
