@@ -53,7 +53,8 @@ public:
         signals.regrouping          = regrouping;
         signals.coopScriptCamActive = coopScriptCamActive;
         signals.foreignScriptCam    = foreignScriptCam;
-        signals.phoneActive         = iv::CanPhoneBeSeenOnScreen() || iv::IsMobilePhoneCallOngoing();
+        // CAN_PHONE_BE_SEEN_ON_SCREEN reads true whenever the phone may be shown, not when it is out.
+        signals.phoneActive         = iv::IsMobilePhoneCallOngoing();
         signals.pauseMenuActive     = pauseMenuOpen;
         signals.screenFaded         = !iv::IsScreenFadedIn() || iv::IsScreenFadedOut();
         signals.deadOrArrested      = !pedValid || iv::IsPlayerDead(pid) || iv::IsCharDead(ped) ||
