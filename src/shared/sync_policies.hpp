@@ -1105,6 +1105,20 @@ struct VehicleWheelDrivePolicy {
         outLatErr   = nx * dy - ny * dx; // 2D cross
     }
 
+    // Vertical error below this is left to the suspension: writing the driver's
+    // centre Z into a car resting on its own springs holds it above the road
+    // (or presses it in) and every write resets tyre contact, leaving skid marks.
+    static constexpr float kZSnap = 1.5f;
+
+    static bool NeedsGroundSnap(float currentZ, float targetZ) {
+        return std::fabs(targetZ - currentZ) >= kZSnap;
+    }
+
+    // Z to hand to a coordinate write that only means to correct X/Y.
+    static float ReplicaZ(float currentZ, float targetZ) {
+        return NeedsGroundSnap(currentZ, targetZ) ? targetZ : currentZ;
+    }
+
     // Rolling in either direction keeps the wheels spinning. During a slide
     // a scalar speed along the nose cannot reproduce the lateral velocity.
     static bool ShouldUseVelocityDrive(float horizSpeed, float fwdDotVel,
@@ -1114,7 +1128,7 @@ struct VehicleWheelDrivePolicy {
         const float alignment = correcting ? 0.995f : 0.98f;
         const float lateralLimit = correcting ? 0.25f : 0.55f;
         return horizSpeed >= 0.8f && std::fabs(fwdDotVel) >= std::max(0.8f, horizSpeed * alignment) &&
-               dist < 2.6f && std::fabs(latErr) < lateralLimit && absDz < 0.7f;
+               dist < 2.6f && std::fabs(latErr) < lateralLimit && absDz < kZSnap;
     }
 
     // Project the correction along travel, then restore the gear's sign.

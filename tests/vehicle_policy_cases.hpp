@@ -191,7 +191,7 @@ inline void TestVehicleWheelDrivePolicy(void (*Check)(bool, const char*), void (
     Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 0.3f, 1.0f, 0.5f, 0.3f), "wheel.rejectSidewaysDrift");
     Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 5.0f, 5.0f, 0.5f, 0.3f), "wheel.rejectFar");
     Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 5.0f, 1.0f, 2.0f, 0.3f), "wheel.rejectLateral");
-    Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 5.0f, 1.0f, 0.5f, 1.0f), "wheel.rejectDz");
+    Check(!VehicleWheelDrivePolicy::ShouldUseVelocityDrive(5.0f, 5.0f, 1.0f, 0.5f, 2.0f), "wheel.rejectDz");
 
     // ComputeCorrectedForwardSpeed: clamp to [0, 55], floor at 0.2 when fwdSpeed >= 0.8
     CheckNear(VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(5.0f, 0.0f), 5.0f, "wheel.speedNeutral", 0.01f);

@@ -58,13 +58,16 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
     } else if (speed < 0.35f) {
         iv::SetVehicleSteerBias(e.handle, 0.f);
         float a = 1.0f - std::exp(-10.0f * dt);
-        if (dist > 0.03f) {
+        if (dist > 0.15f) {
             const float xy = policy::VehicleMotion::PositionBlend(
                 std::hypot(target.posX - cx, target.posY - cy), dt, 10.f);
             iv::SetCarCoordinatesNoOffset(e.handle,
                                           Math::Lerp(cx, target.posX, xy),
                                           Math::Lerp(cy, target.posY, xy),
-                                          Math::Lerp(cz, target.posZ, a));
+                                          policy::VehicleWheelDrivePolicy::ReplicaZ(cz, target.posZ));
+            if (policy::VehicleWheelDrivePolicy::NeedsGroundSnap(cz, target.posZ)) {
+                iv::SetCarOnGroundProperly(e.handle);
+            }
         }
         float nqx, nqy, nqz, nqw;
         Math::QuatSlerp(cqx, cqy, cqz, cqw, tqx, tqy, tqz, tqw, a, nqx, nqy, nqz, nqw);
@@ -105,11 +108,12 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
             e.correctingSlide = true;
             const float sideways = fwdX * target.velY - fwdY * target.velX;
             const float aPos = policy::VehicleMotion::PositionBlend(std::hypot(dx, dy), dt, 16.f, sideways);
-            const float aZ = 1.f - std::exp(-16.f * dt);
             float nx = Math::Lerp(cx, target.posX, aPos);
             float ny = Math::Lerp(cy, target.posY, aPos);
-            float nz = (absDz < 1.5f) ? Math::Lerp(cz, target.posZ, aZ) : target.posZ;
-            iv::SetCarCoordinatesNoOffset(e.handle, nx, ny, nz);
+            const bool groundSnap = policy::VehicleWheelDrivePolicy::NeedsGroundSnap(cz, target.posZ);
+            iv::SetCarCoordinatesNoOffset(e.handle, nx, ny,
+                policy::VehicleWheelDrivePolicy::ReplicaZ(cz, target.posZ));
+            if (groundSnap) iv::SetCarOnGroundProperly(e.handle);
             iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
             iv::SetCarForwardSpeed(e.handle, policy::VehicleAuthority::ForwardSpeed(
                 nqx, nqy, nqz, nqw, target.velX, target.velY));

@@ -126,7 +126,23 @@ static void TestRecovery() {
     }
 }
 
+static void TestGrounded() {
+    using P = VehicleWheelDrivePolicy;
+    // Small vertical error: keep the car's own Z so it rests on its suspension.
+    Near(P::ReplicaZ(10.f, 10.9f), 10.f);
+    Near(P::ReplicaZ(10.f, 9.2f), 10.f);
+    assert(!P::NeedsGroundSnap(10.f, 11.4f));
+    // Large error: take the driver's Z, then the caller grounds the car.
+    Near(P::ReplicaZ(10.f, 12.f), 12.f);
+    assert(P::NeedsGroundSnap(10.f, 8.f));
+    // A Z offset the suspension cannot close must not pin the car in slide
+    // correction (position write every frame); keep wheel drive.
+    assert(P::ShouldUseVelocityDrive(15.f, 15.f, 1.f, 0.1f, 1.0f));
+    assert(!P::ShouldUseVelocityDrive(15.f, 15.f, 1.f, 0.1f, 2.0f));
+}
+
 int main() {
+    TestGrounded();
     TestRecovery();
     for (int fps : {30, 60, 120}) {
         TestTurn(12.f, fps);
