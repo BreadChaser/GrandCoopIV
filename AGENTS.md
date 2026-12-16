@@ -42,6 +42,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `vehicle_seat_policy.hpp` — validates NPC seat claims against current occupancy and snapshot age.
 - `tests/check_package.py` — checks packaged files against the clean release manifest.
 - `src/server/main.cpp` — standalone relay server (Linux + 32-bit Windows builds). `client_file.hpp` watches and serves the DLL and sibling ASI.
+  `server_config.hpp` handles settings and profiles. `client_session.hpp` owns session state and sync diagnostics.
 - `src/client/` — game-side code, all headers are include-once-per-TU style:
   - `loader_main.cpp` — **GrandCoopIV.asi** (permanent loader): pattern-scans GTAIV.exe,
     hooks `CGameProcess`, resolves the native table/pools, loads & hot-reloads the
@@ -124,7 +125,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `net_client.hpp` — UDP client (connect, reliable sends, ping).
   - `config.hpp` — `GrandCoopIV.ini` load/save.
 - `tests/` — standalone `test_*.cpp` programs gate the build except the network peer. Suites include `session_policy_cases.hpp`,
-  `vehicle_policy_cases.hpp` (seat, driving, and vehicle snapshots), `test_peer.cpp` (protocol test peer).
+  `vehicle_policy_cases.hpp` (seat, driving, and vehicle snapshots), `test_peer.cpp` with `udp_peer.hpp` (protocol test peer).
 
 ## Build & test
 
