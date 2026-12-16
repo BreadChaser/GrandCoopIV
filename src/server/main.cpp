@@ -230,6 +230,7 @@ public:
     void shutdown() {
         if (sock_ != INVALID_SOCK) {
             for (auto& kv : clients_) {
+                if (kv.second.reload.until) continue;
                 sendUnreliableRaw(kv.second.addr, gciv::MsgType::Disconnect, 0, 0, nullptr, 0);
             }
             clients_.clear();
@@ -361,6 +362,8 @@ private:
         if (sizeof(gciv::PacketHeader) + payloadLen > static_cast<size_t>(gciv::MAX_PACKET_BYTES)) {
             return;
         }
+        if (client.reload.until && (!gciv::reload::KeepDuringReload(type) ||
+                                   client.pendingReliable.size() >= 512)) return;
         uint32_t seq = client.nextServerSeq++;
         std::vector<uint8_t> packet(sizeof(gciv::PacketHeader) + payloadLen);
 
@@ -377,7 +380,7 @@ private:
             std::memcpy(packet.data() + sizeof(hdr), payload, payloadLen);
         }
 
-        sendRawBytes(client.addr, packet.data(), packet.size());
+        if (!client.reload.until) sendRawBytes(client.addr, packet.data(), packet.size());
 
         PendingReliable pending;
         pending.seq = seq;
@@ -389,6 +392,7 @@ private:
 
     void sendUnreliable(ClientSession& client, gciv::MsgType type, uint32_t senderId,
                         const void* payload, size_t payloadLen) {
+        if (client.reload.until) return;
         sendUnreliableRaw(client.addr, type, client.nextServerSeq++, senderId, payload, payloadLen);
     }
 
@@ -466,7 +470,7 @@ private:
         EndpointKey ep = it->second.endpoint;
         bool wasHost = (clientId == hostPlayerId_);
 
-        endpointToId_.erase(ep);
+        if (!it->second.reload.until) endpointToId_.erase(ep);
         clients_.erase(it);
 
         std::printf("[GrandCoopIV] Player left: '%s' (id=%u, %s:%u) [%s]\n",
@@ -518,48 +522,19 @@ private:
 
         auto epIt = endpointToId_.find(ep);
 
-        if (msgType == gciv::MsgType::ClientManifestReq) {
-            if (isReliable) {
-                sendAck(from, hdr.seq);
-            }
-            if (epIt != endpointToId_.end()) {
-                auto cIt = clients_.find(epIt->second);
-                if (cIt != clients_.end()) {
-                    cIt->second.lastSeenMs = nowMs();
-                }
-            }
-            handleClientManifestReq(from, payload, payloadLen);
-            return;
-        }
-
-        if (msgType == gciv::MsgType::ClientChunkReq) {
-            if (isReliable) {
-                sendAck(from, hdr.seq);
-            }
-            if (epIt != endpointToId_.end()) {
-                auto cIt = clients_.find(epIt->second);
-                if (cIt != clients_.end()) {
-                    cIt->second.lastSeenMs = nowMs();
-                }
-            }
-            handleClientChunkReq(from, payload, payloadLen);
+        if (msgType == gciv::MsgType::ClientManifestReq || msgType == gciv::MsgType::ClientChunkReq) {
+            if (isReliable) sendAck(from, hdr.seq);
+            if (epIt != endpointToId_.end()) clients_.at(epIt->second).lastSeenMs = nowMs();
+            if (msgType == gciv::MsgType::ClientManifestReq) handleClientManifestReq(from, payload, payloadLen);
+            else handleClientChunkReq(from, payload, payloadLen);
             return;
         }
 
         if (msgType == gciv::MsgType::Hello) {
-            if (isReliable) {
-                sendAck(from, hdr.seq);
-            }
-            if (epIt != endpointToId_.end()) {
-                auto cIt = clients_.find(epIt->second);
-                if (cIt != clients_.end()) {
-                    if (isReliable && !cIt->second.recordReliableSeq(hdr.seq)) {
-                        return; // Duplicate Hello retry
-                    }
-                    removeClient(cIt->first, "reconnected");
-                }
-            }
-            handleHello(from, ep, hdr, isReliable, payload, payloadLen);
+            if (payloadLen < sizeof(gciv::HelloPayload)) return;
+            gciv::HelloPayload hello{};
+            std::memcpy(&hello, payload, sizeof(hello));
+            handleHello(from, ep, hdr, isReliable, hello);
             return;
         }
 
@@ -574,6 +549,9 @@ private:
         }
 
         ClientSession& client = cIt->second;
+        // A port can be reused. Delayed datagrams (including duplicate
+        // disconnects) from the previous DLL must not enter this stream.
+        if (client.resumed && static_cast<int32_t>(hdr.seq - client.helloSeq) <= 0) return;
         client.lastSeenMs = nowMs();
 
         if (msgType == gciv::MsgType::Ack) {
@@ -601,7 +579,13 @@ private:
                 handlePing(client, payload, payloadLen);
                 break;
             case gciv::MsgType::Disconnect:
-                removeClient(client.id, "client disconnect");
+                if (hdr.senderId == client.id && gciv::reload::IsReload(payload, payloadLen)) {
+                    client.reload.Begin(client.lastSeenMs, hdr.seq);
+                    endpointToId_.erase(ep);
+                    client.pendingReliable.clear();
+                } else {
+                    removeClient(client.id, "client disconnect");
+                }
                 break;
             case gciv::MsgType::HostSwapReq:
                 handleHostSwapReq(client, payload, payloadLen);
@@ -650,12 +634,71 @@ private:
         }
     }
 
-    void handleHello(const sockaddr_in& from, const EndpointKey& ep,
-                     const gciv::PacketHeader& hdr, bool isReliable,
-                     const uint8_t* payload, size_t payloadLen) {
-        if (payloadLen < sizeof(gciv::HelloPayload)) {
-            return;
+    void resumeClient(ClientSession& client, const sockaddr_in& from, const EndpointKey& ep,
+                      uint8_t episode, uint32_t seq) {
+        auto held = std::move(client.pendingReliable);
+        client.pendingReliable.clear();
+        client.reload = {};
+        client.resumed = true;
+        client.helloSeq = seq;
+        client.endpoint = ep;
+        client.addr = from;
+        client.episode = episode;
+        client.lastSeenMs = nowMs();
+        client.loadoutAsm.Reset();
+        client.recordReliableSeq(seq);
+        endpointToId_[ep] = client.id;
+        std::printf("[GrandCoopIV] Player resumed: '%s' (id=%u, role=%s, %s:%u)\n",
+                    client.username.c_str(), client.id, client.id == hostPlayerId_ ? "HOST" : "PARTNER",
+                    formatIp(ep.ip).c_str(), static_cast<unsigned>(ep.port));
+        welcomeClient(client, false);
+        // Assign fresh server sequences after Welcome (the authority boundary).
+        for (const auto& packet : held) {
+            gciv::PacketHeader h{};
+            std::memcpy(&h, packet.bytes.data(), sizeof(h));
+            sendReliable(client, static_cast<gciv::MsgType>(h.type), h.senderId,
+                         packet.bytes.data() + sizeof(h), packet.bytes.size() - sizeof(h));
         }
+    }
+
+    void handleHello(const sockaddr_in& from, const EndpointKey& ep,
+                     const gciv::PacketHeader& hdr, bool isReliable, const gciv::HelloPayload& hello) {
+        std::string name = sanitizeDisplayText(readFixedString(hello.username));
+        const auto endpoint = endpointToId_.find(ep);
+        const bool marked = isReliable && gciv::reload::Marked(hello);
+        if (endpoint != endpointToId_.end()) {
+            auto& existing = clients_.at(endpoint->second);
+            if (isReliable && (existing.helloSeq == hdr.seq || existing.seenSeqSet.count(hdr.seq))) {
+                sendAck(from, hdr.seq);
+                return;
+            }
+            if (marked) return; // Wait for the disconnect if Hello overtook it.
+            removeClient(existing.id, "reconnected");
+        }
+        const auto now = nowMs();
+        bool stillActive = false;
+        for (auto& entry : clients_) {
+            auto& client = entry.second;
+            if (client.endpoint.ip != ep.ip || client.username != name) continue;
+            if (!client.reload.until) {
+                stillActive = true;
+                continue;
+            }
+            if (marked && client.reload.Matches(now, hdr.seq, client.endpoint.ip, ep.ip, client.username, name)) {
+                sendAck(from, hdr.seq);
+                resumeClient(client, from, ep, hello.episode, hdr.seq);
+                return;
+            }
+            if (!marked || now >= client.reload.until) {
+                // A downgrade has no resume marker. Free the reserved seat
+                // even on a full server and let it perform an ordinary join.
+                if (isReliable && client.endpoint == ep && hdr.seq == client.helloSeq) return;
+                removeClient(client.id, "fresh connection during reload");
+                break;
+            }
+        }
+        if (marked && stillActive) return; // Retry after a reordered Disconnect.
+        if (isReliable) sendAck(from, hdr.seq);
 
         if (clients_.size() >= static_cast<size_t>(config_.maxPlayers)) {
             std::printf("[GrandCoopIV] Rejected %s:%u (server full)\n",
@@ -665,17 +708,14 @@ private:
             return;
         }
 
-        gciv::HelloPayload hello{};
-        std::memcpy(&hello, payload, sizeof(hello));
-
         uint32_t newId = nextPlayerId_++;
-        std::string name = sanitizeDisplayText(readFixedString(hello.username));
         if (name.empty()) {
             name = "Player" + std::to_string(newId);
         }
 
         ClientSession session;
         session.id = newId;
+        session.helloSeq = hdr.seq;
         session.endpoint = ep;
         session.addr = from;
         session.username = name;
@@ -728,12 +768,17 @@ private:
                     formatIp(ep.ip).c_str(), static_cast<unsigned>(ep.port));
         std::fflush(stdout);
 
-        // Send Welcome to new client
+        welcomeClient(newClient, shouldBecomeHost);
+    }
+
+    void welcomeClient(ClientSession& newClient, bool shouldBecomeHost) {
         gciv::WelcomePayload welcome{};
         welcome.playerId = newClient.id;
         welcome.hostPlayerId = hostPlayerId_;
         welcome.isHost = (newClient.id == hostPlayerId_) ? 1 : 0;
         welcome.maxPlayers = config_.maxPlayers;
+        welcome.reserved = gciv::reload::Support;
+        if (newClient.resumed) welcome.reserved |= gciv::reload::Resumed;
         if (config_.friendlyFire) welcome.reserved |= gciv::SF_PLAYER_DAMAGE;
         copyFixedString(welcome.serverName, config_.serverName);
         sendReliable(newClient, gciv::MsgType::Welcome, 0, &welcome, sizeof(welcome));
@@ -750,13 +795,23 @@ private:
             ClientSession& peer = kv.second;
 
             gciv::PlayerJoinPayload joinPeer{};
+            if (newClient.resumed) joinPeer.reserved = gciv::reload::Snapshot;
             joinPeer.playerId = peer.id;
             joinPeer.isHost = (peer.id == hostPlayerId_) ? 1 : 0;
             joinPeer.episode = peer.episode;
             copyFixedString(joinPeer.username, peer.username);
             sendReliable(newClient, gciv::MsgType::PlayerJoin, 0, &joinPeer, sizeof(joinPeer));
 
-            sendReliable(peer, gciv::MsgType::PlayerJoin, 0, &joinNew, sizeof(joinNew));
+            if (!newClient.resumed) {
+                sendReliable(peer, gciv::MsgType::PlayerJoin, 0, &joinNew, sizeof(joinNew));
+            } else if (peer.id == hostPlayerId_) {
+                // Refresh the Partner's script state without triggering join logic.
+                gciv::CoopCmdPayload replay{};
+                replay.kind = static_cast<uint8_t>(gciv::CoopCmdKind::NotifyToast);
+                replay.targetPlayerId = newClient.id;
+                copyFixedString(replay.text, "@SYS:REPLAY");
+                sendReliable(peer, gciv::MsgType::CoopCmd, 0, &replay, sizeof(replay));
+            }
         }
 
         if (shouldBecomeHost) {
@@ -1226,7 +1281,7 @@ private:
                 sendReliable(client, gciv::MsgType::CharProfileData, kv.first,
                              &peerProfile, sizeof(peerProfile));
             }
-            if (client.hasActiveProfile) {
+            if (!client.resumed && client.hasActiveProfile) {
                 gciv::CharProfilePayload ownForPeer = client.activeProfile;
                 ownForPeer.playerId = client.id;
                 sendReliable(kv.second, gciv::MsgType::CharProfileData, client.id,
@@ -1314,6 +1369,10 @@ private:
         }
         for (const auto& kv : clients_) {
             const ClientSession& client = kv.second;
+            if (client.reload.until) {
+                due = std::min(due, client.reload.until);
+                continue;
+            }
             due = std::min(due, client.lastSeenMs + HEARTBEAT_TIMEOUT_MS);
             for (const auto& p : client.pendingReliable) {
                 due = std::min(due, p.lastSentMs + RELIABLE_RETRY_MS);
@@ -1337,6 +1396,10 @@ private:
         for (auto& kv : clients_) {
             ClientSession& client = kv.second;
 
+            if (client.reload.until) {
+                if (now >= client.reload.until) timedOut.push_back(kv.first);
+                continue;
+            }
             if (now - client.lastSeenMs >= HEARTBEAT_TIMEOUT_MS) {
                 timedOut.push_back(kv.first);
                 continue;
@@ -1360,6 +1423,10 @@ private:
         for (uint32_t id : timedOut) {
             auto it = clients_.find(id);
             if (it != clients_.end()) {
+                if (it->second.reload.until) {
+                    removeClient(id, "reload timeout");
+                    continue;
+                }
                 sendUnreliableRaw(it->second.addr, gciv::MsgType::Disconnect, 0, 0, nullptr, 0);
                 removeClient(id, "heartbeat timeout");
             }

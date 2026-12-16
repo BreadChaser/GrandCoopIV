@@ -8,6 +8,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
 - `src/shared/` — wire & platform-neutral code (no game headers):
   - `protocol.hpp` — packet structs (`PacketHeader`, `PlayerStatePayload`, ...). **Wire
     format is frozen; never break compatibility.**
+  - `reload_policy.hpp` — v1 hot-reload markers, five-second resume eligibility, queued event policy and mission interiors (`test_reload.cpp`).
   - `loader_update.hpp` — file IDs, loader PE/version checks and chunk assembly (host test `test_loader_update.cpp`, also run against both compiled binaries).
   - `manifest_attempts.hpp` — loader retry timing and local UDP send diagnostics.
   - `loader_api.hpp` — `LoaderHostApi` C ABI bridge + payload entry-point typedefs.
@@ -57,6 +58,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `ui_theme.hpp` — per-episode UI color tokens (`EpisodeTheme`, `GetEpisodeTheme`).
   - `world_sync.hpp` / `world_sync_ext.hpp` — world-sync orchestration (roles, world
     state, blips, telemetry) and its pose-ring/explosion/radio helpers.
+  - `reload_handoff.hpp` — optional ASI-owned handoff for session sequence, remote NPC avatars and mission interiors. Older ASIs use a one-shot session handoff without game handles.
   - `reload_ride_handoff.hpp` — hot-reload ride handoff: saving/restoring the local
     ride across payload reloads via `GCIV_HOTRELOAD_RIDE`, plus role-change ride
     retention. Free functions taking references; `WorldSync` keeps thin delegates.
@@ -126,6 +128,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `config.hpp` — `GrandCoopIV.ini` load/save.
 - `tests/` — standalone `test_*.cpp` programs gate the build except the network peer. Suites include `session_policy_cases.hpp`,
   `vehicle_policy_cases.hpp` (seat, driving, and vehicle snapshots), `test_peer.cpp` with `udp_peer.hpp` (protocol test peer).
+  Run `dist/tests/test_peer --reload PORT` against an empty, disposable local relay with
+  `MaxPlayers=2` for the resume scenarios in `reload_peer_cases.hpp`.
 
 ## Build & test
 

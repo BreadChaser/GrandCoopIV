@@ -1,6 +1,6 @@
 #pragma once
 
-#include "shared/protocol.hpp"
+#include "shared/reload_policy.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -121,10 +121,21 @@ public:
 
     void clearInbox() { inbox_.clear(); }
 
-    void sendHello(uint8_t episode = 0) {
+    uint32_t beginReload() {
+        auto seq = sendUnreliable(gciv::MsgType::Disconnect, gciv::reload::Reason, sizeof(gciv::reload::Reason));
+        return seq + 1u;
+    }
+
+    uint32_t nextSeq() const { return nextSeq_; }
+
+    void sendHello(uint8_t episode = 0, uint32_t resumeSeq = 0) {
         gciv::HelloPayload hello{};
         copyFixedString(hello.username, username_);
         hello.episode = episode;
+        if (resumeSeq) {
+            gciv::reload::Mark(hello);
+            nextSeq_ = resumeSeq;
+        }
         sendReliable(gciv::MsgType::Hello, &hello, sizeof(hello));
     }
 

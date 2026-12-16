@@ -1,6 +1,7 @@
 #pragma once
 
 #include "iv_hooks.hpp"
+#include "reload_handoff.hpp"
 #include "../shared/deferred_gameplay_packets.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
@@ -47,15 +48,30 @@ public:
         return true;
     }
 
-    void Shutdown() {
-        Disconnect(true);
+    bool CanResume() const { return IsConnected() && (features_ & reload::Support); }
+    bool Resumed() const { return IsConnected() && (features_ & reload::Resumed); }
+
+    // Called after the keepalive thread stops. A single sequence for every
+    // copy lets a reused UDP port reject delayed duplicates after resume.
+    void PrepareReload(reload::Handoff& handoff) const {
+        handoff.playerId = localPlayerId_;
+        handoff.helloSeq = nextSeq_.load() + 1u;
+        handoff.savedMs = GetTickCount();
+    }
+
+    void Shutdown(bool reloadSession = false) {
+        if (reloadSession && CanResume()) {
+            SendUnreliable(MsgType::Disconnect, reload::Reason, sizeof(reload::Reason), 3);
+        }
+        Disconnect(!reloadSession);
         if (wsaReady_) {
             WSACleanup();
             wsaReady_ = false;
         }
     }
 
-    bool Connect(const std::string& ip, uint16_t port, const std::string& username, uint8_t episode) {
+    bool Connect(const std::string& ip, uint16_t port, const std::string& username, uint8_t episode,
+                 const reload::Handoff* handoff = nullptr) {
         if (!InitWinsock()) {
             lastStatus_ = "Winsock init failed";
             return false;
@@ -102,7 +118,8 @@ public:
         state_           = NetState::Connecting;
         localPlayerId_   = 0;
         serverName_.clear();
-        nextSeq_         = 1;
+        resuming_ = handoff && handoff->playerId;
+        nextSeq_         = resuming_ ? handoff->helloSeq : 1u;
         pendingReliable_.clear();
         deferredGameplay_.Clear();
         seenReliableSet_.clear();
@@ -120,6 +137,7 @@ public:
         HelloPayload hello{};
         std::strncpy(hello.username, username.c_str(), sizeof(hello.username) - 1);
         hello.episode = episode;
+        if (resuming_) reload::Mark(hello);
         SendReliable(MsgType::Hello, &hello, sizeof(hello));
 
         GCIV_LOG("NetClient: Connecting to %s:%u as '%s' (ep=%u)", ip.c_str(), port, username.c_str(), episode);
@@ -143,6 +161,7 @@ public:
         bool wasActive = (state_ != NetState::Disconnected);
         state_          = NetState::Disconnected;
         localPlayerId_     = 0;
+        features_          = 0;
         hostRole_          = {};
         pendingReliable_.clear();
         seenReliableSet_.clear();
@@ -186,7 +205,7 @@ public:
         SendUnreliable(type, &payload, sizeof(T));
     }
 
-    void SendUnreliable(MsgType type, const void* data, size_t len) {
+    void SendUnreliable(MsgType type, const void* data, size_t len, int copies = 1) {
         if (sock_ == INVALID_SOCKET || state_ == NetState::Disconnected) return;
         if (sizeof(PacketHeader) + len > static_cast<size_t>(MAX_PACKET_BYTES)) return;
 
@@ -203,7 +222,7 @@ public:
         if (data && len > 0) {
             std::memcpy(buf + sizeof(hdr), data, len);
         }
-        SendRaw(buf, sizeof(hdr) + len);
+        for (int i = 0; i < copies; ++i) SendRaw(buf, sizeof(hdr) + len);
     }
 
     template <typename T>
@@ -289,6 +308,12 @@ public:
                 continue;
             }
 
+            // A reliable event can overtake Welcome on the new socket.
+            // Leave it unacknowledged until authority is known, then the
+            // relay retry can apply it against the resumed roster.
+            if (resuming_ && IsConnecting() && type != MsgType::Welcome &&
+                type != MsgType::RoleUpdate && type != MsgType::Disconnect) continue;
+
             if ((hdr.flags & FLAG_RELIABLE) != 0) {
                 SendAck(hdr.seq);
                 if (IsDuplicateReliable(hdr.seq)) {
@@ -315,6 +340,7 @@ public:
                 EnterCriticalSection(&sendCs_);
                 hostRole_.NormalizeWelcome(hdr.seq, w);
                 localPlayerId_ = w.playerId;
+                features_ = w.reserved;
                 state_ = NetState::Connected;
                 LeaveCriticalSection(&sendCs_);
                 char nameBuf[49] = {};
@@ -464,6 +490,8 @@ private:
 
     NetState    state_           = NetState::Disconnected;
     uint32_t    localPlayerId_   = 0;
+    uint16_t    features_        = 0;
+    bool        resuming_        = false;
     policy::HostRoleAuthority hostRole_;
     std::atomic<uint32_t> nextSeq_{1};
     DeferredGameplayPackets deferredGameplay_;

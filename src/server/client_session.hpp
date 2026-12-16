@@ -13,6 +13,7 @@
 
 #include "server_config.hpp"
 #include "shared/sync_policies.hpp"
+#include "shared/reload_policy.hpp"
 
 namespace {
 
@@ -57,6 +58,9 @@ struct ClientSession {
     std::string username;
     uint8_t episode = 0;
     uint64_t lastSeenMs = 0;
+    gciv::reload::Window reload;
+    uint32_t helloSeq = 0;
+    bool resumed = false;
     uint32_t nextServerSeq = 1;
     uint64_t playerStateMs = 0;
     gciv::policy::LatestSequence playerStateSequence;

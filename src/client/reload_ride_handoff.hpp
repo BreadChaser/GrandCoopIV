@@ -19,7 +19,7 @@
 namespace gciv {
 namespace reloadride {
 
-inline void SaveReloadRideHandoff(bool isHotReload, bool isHost,
+inline void SaveReloadRideHandoff(bool isHotReload, bool isHost, bool resume,
                                   VehicleSyncHelper& vehicleSync,
                                   const RemotePlayer* host, uint32_t& nextNetId) {
     if (!isHotReload) {
@@ -60,7 +60,7 @@ inline void SaveReloadRideHandoff(bool isHotReload, bool isHost,
                 }
             }
             // Gently halt a passenger car during the ~1s hot-reload gap (never FreezeCarPosition)
-            if (!isHost && seatIdx >= 0) {
+            if (!resume && !isHost && seatIdx >= 0) {
                 iv::SetCarForwardSpeed(localVeh, 0.0f);
             }
         }

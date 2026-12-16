@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "udp_peer.hpp"
+#include "reload_peer_cases.hpp"
 
 namespace {
 
@@ -1280,15 +1281,22 @@ void printUsage(const char* argv0) {
                  "Usage:\n"
                  "  %s --auto-suite <port> [payloadFilePath | --payload-file <path>]\n"
                  "  %s --preferred-host-join <port>  (HostUsername=PeerHost, automatic assignment off)\n"
+                 "  %s --reload <port> (empty server, MaxPlayers=2)\n"
                  "  %s --fuzz <port>\n"
                  "  %s --interactive <ip> <port> <username>\n",
-                 argv0, argv0, argv0, argv0);
+                 argv0, argv0, argv0, argv0, argv0);
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+
+    if (argc == 3 && std::string(argv[1]) == "--reload") {
+        const long port = std::strtol(argv[2], nullptr, 10);
+        if (port < 1 || port > 65535) return 1;
+        return testReload(static_cast<uint16_t>(port));
+    }
 
     if (argc == 3 && std::string(argv[1]) == "--preferred-host-join") {
         const long port = std::strtol(argv[2], nullptr, 10);

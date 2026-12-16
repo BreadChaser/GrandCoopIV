@@ -2,6 +2,7 @@
 #include "ce_remote_pad.hpp"
 #include "iv_natives.hpp"
 #include "config.hpp"
+#include "reload_handoff.hpp"
 #include "client_file_io.hpp"
 #include "../shared/loader_update.hpp"
 #include "ui_theme.hpp"
@@ -24,7 +25,7 @@ namespace gciv {
 
 // Increase for each new loader release. Unmarked 1.0.10/11 loaders are revision 0.
 extern "C" __declspec(dllexport) const update::LoaderStamp GCIV_LoaderStamp
-    __attribute__((section(".gciv"))) = {{'G','C','I','V','A','S','I','1'}, 1, LOADER_ABI_VERSION};
+    __attribute__((section(".gciv"))) = {{'G','C','I','V','A','S','I','1'}, 2, LOADER_ABI_VERSION};
 
 
 namespace {
@@ -799,6 +800,7 @@ private:
         std::string newPath = pendingDllPath_;
         uint64_t newHash    = pendingDllHash_;
 
+        reload::SwapScope handoff(wasUpdate && isServerPush_);
         // 1. Cleanly unload previous payload DLL
         if (hPayload_) {
             UnloadPayload(true);
@@ -873,9 +875,7 @@ private:
         PruneOldCacheDlls(loadedDllPath_, "");
 
         statusText_ = "Connecting...";
-        if (wasUpdate) {
-            PushToast("Updated & hot-reloaded! Reconnecting...");
-        } else {
+        if (!wasUpdate) {
             PushToast("Grand Coop IV loaded & connecting!");
         }
         GCIV_LOG("Loader: Payload hot-loaded cleanly (base=0x%08X hash=%08X%08X)",

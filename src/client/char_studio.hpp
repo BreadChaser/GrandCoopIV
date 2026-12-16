@@ -217,11 +217,13 @@ public:
         }
     }
 
-    void OnProfileData(const CharProfilePayload& payload, uint32_t localPlayerId, bool isHost) {
+    void OnProfileData(const CharProfilePayload& payload, uint32_t localPlayerId, bool isHost, bool resumed) {
         if (payload.playerId == 0 || payload.playerId == localPlayerId) {
             localProfile_ = payload;
             localProfile_.playerId = 0;
-            if (!isHost && localProfile_.enabled) {
+            // The live Partner is still wearing this outfit. The regular
+            // audit below repairs an actual model mismatch when safe.
+            if (!isHost && !resumed && localProfile_.enabled) {
                 int32_t ep = IVHooks::Instance().GetCurrentEpisodeMemory();
                 QueueLocalModelChange(ModelHashForProfile(localProfile_, ep), true);
                 // Re-broadcast our loaded profile so already-connected Host/peers immediately

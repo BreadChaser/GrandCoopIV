@@ -171,13 +171,56 @@ public:
 
     void SetToastCallback(ToastFn fn) { toastFn_ = std::move(fn); }
 
-    void SaveReloadRideHandoff(bool isHotReload, bool isHost) {
-        reloadride::SaveReloadRideHandoff(isHotReload, isHost, vehicleSync_,
+    void SaveReloadRideHandoff(bool isHotReload, bool isHost, bool resume) {
+        reloadride::SaveReloadRideHandoff(isHotReload, isHost, resume, vehicleSync_,
                                           GetHostRemotePlayer(), nextNetId_);
     }
 
     void LoadReloadRideHandoff(const ClientConfig& cfg) {
         reloadride::LoadReloadRideHandoff(cfg, reloadRide_, nextNetId_);
+    }
+
+    reload::Handoff& IncomingReload() { return incoming_; }
+
+    void SaveReloadAvatars(reload::Handoff& handoff) {
+        size_t index = 0;
+        for (auto& entry : remoteSync_.Players()) {
+            auto& rp = entry.second;
+            // The real player slot has its own verified reservation. Never
+            // retain a passenger in a replica that ResetAll will delete.
+            if (!rp.ped || rp.spawnedModel == iv::Models::PLAYER_NIKO || index >= 32) continue;
+            reload::Avatar avatar{rp.playerId, rp.ped, rp.blip,
+                reinterpret_cast<uintptr_t>(IVHooks::Instance().PedAddress(rp.ped)),
+                rp.spawnedModel, rp.loadCollisionActive, rp.fallbackToMp};
+            if (!avatar.Valid() || iv::IsCharDead(rp.ped)) continue;
+            if (!localIsHost_ && iv::IsCharInAnyCar(rp.ped)) {
+                iv::Vehicle vehicle = 0;
+                iv::StoreCarCharIsInNoSave(rp.ped, &vehicle);
+                if (!vehicle || !iv::IsCharInCar(iv::GetLocalPlayerPed(), vehicle)) continue;
+            }
+            handoff.avatars[index++] = avatar;
+            rp.ped = rp.blip = 0;
+        }
+    }
+
+    void RestoreAvatar(RemotePlayer& rp) {
+        if (!incoming_.playerId || rp.ped) return;
+        for (auto& avatar : incoming_.avatars) {
+            if (avatar.id != rp.playerId) continue;
+            if (!avatar.Valid()) {
+                avatar.Release();
+                return;
+            }
+            rp.ped = avatar.ped;
+            rp.blip = avatar.blip;
+            rp.spawnedModel = avatar.model;
+            rp.loadCollisionActive = avatar.collisionPinned;
+            rp.fallbackToMp = avatar.fallback;
+            rp.spawnMs = GetTickCount();
+            rp.physicsWoken = true;
+            avatar = {};
+            return;
+        }
     }
 
     void ReplayWeaponsToPartner(NetClient& net, uint32_t targetPlayerId) {
@@ -189,6 +232,7 @@ public:
 
     void ResetAll(ResetReason reason = ResetReason::Disconnect) {
         const bool isHotReload = reason == ResetReason::HotReload;
+        incoming_.Clear();
         remoteSync_.Cleanup();
         MissionVehicleSeats::Instance().Clear();
         MissionCombatObjectives::Instance().Reset();
@@ -235,6 +279,7 @@ public:
     }
 
     void OnWelcome(uint32_t hostPlayerId, uint32_t localId, uint16_t features) {
+        if (!(features & reload::Resumed) || incoming_.playerId != localId) incoming_.Clear();
         hostPlayerId_ = hostPlayerId;
         localIsHost_  = (localId != 0u && hostPlayerId == localId);
         remoteSync_.SetHostPlayerId(hostPlayerId_);
@@ -265,7 +310,8 @@ public:
         rp.username = newName;
         rp.isHost   = policy::RemoteRosterPolicy::ResolveIsHost(p.playerId, hostPlayerId_, p.isHost != 0);
         rp.episode  = p.episode;
-        Notify(rp.username + " joined the co-op session.");
+        if (p.reserved & reload::Snapshot) RestoreAvatar(rp);
+        else Notify(rp.username + " joined the co-op session.");
         GCIV_LOG("WorldSync: PlayerJoin id=%u name='%s' host=%d", rp.playerId, rp.username.c_str(), rp.isHost ? 1 : 0);
     }
 
@@ -340,6 +386,7 @@ public:
                 rp.state, sp, rp.poses.teleportSnapDist)) {
             rp.poses.Clear();
         }
+        if (localId && incoming_.playerId == localId) RestoreAvatar(rp);
         rp.state       = sp;
         rp.hasState    = true;
         rp.lastStateMs = nowMs;
@@ -588,6 +635,8 @@ public:
     }
 
     void Tick(uint32_t nowMs, float dt, NetClient& net, CharStudio& studio, const ClientConfig& cfg) {
+        if (incoming_.playerId && (net.GetState() == NetState::Disconnected ||
+                                   nowMs - incoming_.savedMs >= reload::GraceMs)) incoming_.Clear();
         remoteSync_.RecoverProtagonist();
         const bool connected = net.IsConnected();
         if (!connected && !cutscene_.PartnerIn()) return;
@@ -1177,6 +1226,7 @@ private:
     CutsceneSyncController cutscene_;
     FadeRegroupController  fadeRegroup_;
     RemotePlayerSync       remoteSync_;
+    reload::Handoff        incoming_{};
     MissionBlipSync        missionBlips_;
     AmbientWorldPruner     ambientPruner_;
 

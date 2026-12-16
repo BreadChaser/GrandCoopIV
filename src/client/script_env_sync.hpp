@@ -161,6 +161,22 @@ public:
         installed_ = false;
     }
 
+    void SaveReloadInteriors(reload::Interiors& saved, bool host) {
+        saved.host = host;
+        auto& names = host ? activeHostIpls_ : partnerLoadedIpls_;
+        for (auto it = names.begin(); it != names.end();) {
+            if ((host || !pendingPartnerIplRemovals_.count(*it)) && saved.Add(*it)) it = names.erase(it);
+            else ++it; // normal cleanup still owns any names that did not fit
+        }
+    }
+
+    void RestoreReloadInteriors(reload::Interiors& saved, bool host) {
+        if (saved.host != host) return;
+        auto& names = host ? activeHostIpls_ : partnerLoadedIpls_;
+        for (uint32_t i = 0; i < saved.count; ++i) names.insert(saved.names[i]);
+        saved.count = 0;
+    }
+
     void ResetSession(bool deferPartnerIplRemoval) {
         qHead_.store(0);
         qTail_.store(0);

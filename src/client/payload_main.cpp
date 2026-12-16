@@ -94,12 +94,15 @@ public:
         initialized_ = true;
         world_.LoadReloadRideHandoff(cfg_);
 
-        keepaliveStop_.store(false);
-        keepaliveThread_ = CreateThread(nullptr, 0, &GrandCoopIVPayload::KeepaliveThreadProc, this, 0, nullptr);
+        keepaliveStop_ = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+        if (keepaliveStop_)
+            keepaliveThread_ = CreateThread(nullptr, 0, &GrandCoopIVPayload::KeepaliveThreadProc, this, 0, nullptr);
 
         if (hostApi_.autoConnectNow != 0) {
             uint8_t ep = static_cast<uint8_t>(IVHooks::Instance().GetCurrentEpisodeMemory());
-            if (!net_.Connect(cfg_.serverIp, cfg_.serverPort, cfg_.username, ep)) {
+            reload::Take(world_.IncomingReload());
+            if (!net_.Connect(cfg_.serverIp, cfg_.serverPort, cfg_.username, ep, &world_.IncomingReload())) {
+                world_.IncomingReload().Clear();
                 hud_.PushToast(net_.GetStatusText());
             }
         }
@@ -198,7 +201,7 @@ public:
         }
         if (canHotSwap_ && pendingClientHash_ != 0 && !hotReloadTriggered_) {
             hotReloadTriggered_ = true;
-            hud_.PushToast("Server updated Grand Coop IV - hot-reloading...");
+            if (!net_.CanResume()) hud_.PushToast("Server updated Grand Coop IV - hot-reloading...");
             if (hostApi_.requestHotReloadFn) {
                 hostApi_.requestHotReloadFn(pendingClientHash_, "Server pushed client update");
             }
@@ -211,11 +214,15 @@ public:
         GCIV_LOG("Payload: Shutting down cleanly for unload/hot-reload...");
 
         // Stop keepalive thread BEFORE closing socket or unloading DLL
-        keepaliveStop_.store(true);
+        if (keepaliveStop_) SetEvent(keepaliveStop_);
         if (keepaliveThread_) {
             WaitForSingleObject(keepaliveThread_, 2000);
             CloseHandle(keepaliveThread_);
             keepaliveThread_ = nullptr;
+        }
+        if (keepaliveStop_) {
+            CloseHandle(keepaliveStop_);
+            keepaliveStop_ = nullptr;
         }
 
         // Restore hooked native-table slots and vectored handler FIRST before any teardown/unload.
@@ -228,12 +235,29 @@ public:
 
         // Preserve local player's current vehicle across hot-reload BEFORE disconnecting/cleaning up
         const bool wasHost = net_.IsHost();
+        const auto access = reload::LoaderAccess();
+        auto* handoff = access ? access() : nullptr;
+        // Revision 2 distinguishes a completed push from F9 Disconnect
+        // after a cancelled download. Older ASIs only signal via the request.
+        if (access) hotReloadTriggered_ = handoff != nullptr;
+        bool resume = hotReloadTriggered_ && net_.CanResume();
+        if (resume) {
+            if (handoff) {
+                net_.PrepareReload(*handoff);
+                world_.SaveReloadAvatars(*handoff);
+                ScriptEnvSync::Instance().SaveReloadInteriors(handoff->interiors, wasHost);
+            } else {
+                reload::Handoff legacy;
+                net_.PrepareReload(legacy);
+                resume = reload::SaveLegacy(legacy);
+            }
+        }
         if (!IVHooks::Instance().IsLoadscreenShown()) {
-            world_.SaveReloadRideHandoff(hotReloadTriggered_, wasHost);
+            world_.SaveReloadRideHandoff(hotReloadTriggered_, wasHost, resume);
         }
 
         // Send Disconnect packet & close UDP socket cleanly
-        net_.Shutdown();
+        net_.Shutdown(resume);
 
         // Clean up game entities, blips, Clean World density multipliers, screen fades, and UI controls
         if (!IVHooks::Instance().IsLoadscreenShown()) {
@@ -311,12 +335,14 @@ private:
                 loaderUpdater_ = {};
                 WelcomePayload w{};
                 std::memcpy(&w, data, sizeof(w));
-                char srv[49] = {};
-                std::memcpy(srv, w.serverName, 48);
-                std::string role = (w.isHost != 0 || w.playerId == w.hostPlayerId) ? "Mission Host" : "Co-op Partner";
-                hud_.PushToast(std::string("Connected to ") + (srv[0] ? srv : "Grand Coop IV") + " as " + role);
+                if (!net_.Resumed()) {
+                    const auto& server = net_.GetServerName();
+                    hud_.PushToast("Connected to " + (server.empty() ? "Grand Coop IV" : server) +
+                                   (isHost ? " as Mission Host" : " as Co-op Partner"));
+                }
                 ScriptEnvSync::Instance().OnAuthority(net_, nowMs);
                 world_.OnWelcome(w.hostPlayerId, w.playerId, w.reserved);
+                ScriptEnvSync::Instance().RestoreReloadInteriors(world_.IncomingReload().interiors, isHost);
                 studio_.OnConnected(net_);
                 break;
             }
@@ -325,7 +351,7 @@ private:
                 PlayerJoinPayload p{};
                 std::memcpy(&p, data, sizeof(p));
                 world_.OnPlayerJoin(p, localId);
-                if (p.playerId != localId) {
+                if (p.playerId != localId && !(p.reserved & reload::Snapshot)) {
                     studio_.OnPeerJoined(net_.IsHost());
                     if (net_.IsHost()) {
                         ScriptEnvSync::Instance().ReplayToPartners(net_, p.playerId);
@@ -424,6 +450,14 @@ private:
                 if (len < sizeof(CoopCmdPayload)) break;
                 CoopCmdPayload cmd{};
                 std::memcpy(&cmd, data, sizeof(cmd));
+                if (isHost && hdr.senderId == 0 && cmd.targetPlayerId && cmd.targetPlayerId != localId &&
+                    cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
+                    std::memcmp(cmd.text, "@SYS:REPLAY", sizeof("@SYS:REPLAY")) == 0) {
+                    studio_.OnPeerJoined(true);
+                    ScriptEnvSync::Instance().ReplayToPartners(net_, cmd.targetPlayerId);
+                    world_.ReplayWeaponsToPartner(net_, cmd.targetPlayerId);
+                    break;
+                }
                 if (cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
                     std::memcmp(cmd.text, "@SYS:WANT", sizeof("@SYS:WANT")) == 0) {
                     if (isHost && hdr.senderId && hdr.senderId != localId && cmd.targetPlayerId == localId &&
@@ -477,7 +511,7 @@ private:
                 if (len < sizeof(CharProfilePayload)) break;
                 CharProfilePayload cp{};
                 std::memcpy(&cp, data, sizeof(cp));
-                studio_.OnProfileData(cp, localId, isHost);
+                studio_.OnProfileData(cp, localId, isHost, net_.Resumed());
                 break;
             }
             case MsgType::ClientUpdateNotify: {
@@ -513,9 +547,9 @@ private:
 
     static DWORD WINAPI KeepaliveThreadProc(LPVOID param) {
         auto* self = static_cast<GrandCoopIVPayload*>(param);
-        while (self && !self->keepaliveStop_.load() && !self->shuttingDown_.load()) {
+        while (self && !self->shuttingDown_.load()) {
             self->net_.SendKeepaliveFromThread(GetTickCount());
-            Sleep(250);
+            if (WaitForSingleObject(self->keepaliveStop_, 250) != WAIT_TIMEOUT) break;
         }
         return 0;
     }
@@ -523,7 +557,7 @@ private:
     LoaderHostApi     hostApi_{};
     bool              initialized_        = false;
     std::atomic<bool> shuttingDown_{ false };
-    std::atomic<bool> keepaliveStop_{ false };
+    HANDLE            keepaliveStop_      = nullptr;
     HANDLE            keepaliveThread_    = nullptr;
     std::atomic<bool> inTick_{ false };
     bool              wasConnected_       = false;
