@@ -26,7 +26,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `mission_fade_policy.hpp` — measures continuous gameplay fades outside native scenes.
   - `remote_protagonist_policy.hpp` — Host eligibility, player slot ownership, pad routing and ordered HWRD outfits (`test_remote_protagonist.cpp`).
   - `remote_anim_policy.hpp` — player pose, vehicle entry, climb, cover, and ragdoll rules.
-  - `ped_combat_policy.hpp` — partner hit attribution, kill follow-up, host damage, and NPC retaliation bounds.
+  - `ped_combat_policy.hpp` — partner hit attribution, kill follow-up, host damage, NPC retaliation bounds, and when a replica is collision-proof (seated in a car, ragdolling).
   - `player_damage_policy.hpp` — friendly-fire relay, respawn and damage-source rules.
   - `wanted_policy.hpp` — share new partner wanted levels and reconcile host reductions.
   - `landmark_interior.hpp` — shared landmark locations and partner interior activation.
@@ -108,8 +108,9 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `mission_vehicle_seats.hpp` / `src/shared/mission_seat_policy.hpp` — story seat claims and partner seat changes.
   - `char_studio.hpp` — partner character profile editor & sync, plus the worn-outfit watcher that saves clothes changed outside the studio.
   - `loadout_persist.hpp` — Partner weapons saved per username on the server: reports the loadout (`@SYS:LDO:`), receives the saved one (`@SYS:LDS:`) and restores it through `WeaponSyncHelper::SetSavedLoadout`.
-  - `playtest_hotkeys.hpp` / `src/shared/playtest_jump_policy.hpp` / `src/shared/playtest_aim_policy.hpp` / `src/shared/playtest_drive_policy.hpp` — rig-only hotkeys (`GCIV_PLAYTEST`): Ctrl+F4 aim shot (either role, on foot; head-bone burst of up to 3 shots at visible peds; Partner prefers synced replica peds; result logged 0.6 s after the last shot; target choice, burst rule, key latch and arena sizing in the aim policy), Ctrl+F7/F8 Host enemy arena spawn/clear, Ctrl+F5 give an SMG, Ctrl+F6 autodrive to objective (enters the nearest car first; left-car rule in the drive policy), Ctrl+F11 car, Ctrl+F12 jump onto the exact centre of the next mission blip.
-  - `hud_menu.hpp` — F7 co-op menu, F6 studio menu, top status pill, toasts.
+  - `playtest_hotkeys.hpp` / `src/shared/playtest_jump_policy.hpp` / `src/shared/playtest_aim_policy.hpp` / `src/shared/playtest_drive_policy.hpp` — rig-only hotkeys (`GCIV_PLAYTEST`): Ctrl+F4 aim shot (either role, on foot; head-bone burst of up to 3 shots at visible peds; Partner prefers synced replica peds; peds fighting now or within 30 s beat idle ones; group members and story-buddy models are never targets; result logged 0.6 s after the last shot; target choice, burst rule, key latch and arena sizing in the aim policy), Ctrl+F7/F8 Host enemy arena spawn/clear, Ctrl+F5 give an SMG, Ctrl+F6 autodrive to objective (enters the nearest car first; left-car rule in the drive policy), Ctrl+F11 car, Ctrl+F12 jump onto the exact centre of the next mission blip.
+  - `hud_menu.hpp` — F7 co-op menu, F6 studio menu, top status pill, toasts, F10 bug-report panel (opens idle and never captures input; Enter starts typing, Enter sends, F10/Esc close; rules in `src/shared/bug_report_input_policy.hpp`, `test_bug_report_input.cpp`).
+  - `mission_end_trace.hpp` — dev telemetry only: logs the Host's last group/scripted-ped snapshot when the mission flag drops (why did the mission end).
   - `net_client.hpp` — UDP client (connect, reliable sends, ping).
   - `config.hpp` — `GrandCoopIV.ini` load/save.
 - `tests/` — standalone `test_*.cpp` programs gate the build except the network peer. Suites include `session_policy_cases.hpp`,

@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace gciv {
@@ -99,8 +100,11 @@ public:
     // arm the player if he has no gun, and fire up to 3 real bullets at its head bone, so the game's own damage path runs and the Partner-kill sync gets tested.
     // isReplica: Partner only, true for a synced copy of a Host ped; those are preferred over
     // local ambient peds (ambient peds are not shared, so a kill on one proves nothing).
+    // Friendlies (the player's group, story buddies, idle scripted peds) are never shot, and peds
+    // already fighting are preferred.
     void AimShot(uint32_t nowMs, const ToastFn& toast, const std::vector<iv::Ped>& remotePeds,
-                 const std::function<bool(iv::Ped)>& isReplica) {
+                 const std::function<bool(iv::Ped)>& isReplica,
+                 const std::function<uint32_t(iv::Ped)>& replicaLastCombatMs) {
         using P = policy::PlaytestAimPolicy;
         iv::Ped me = iv::GetLocalPlayerPed();
         if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) {
@@ -120,19 +124,30 @@ public:
         std::vector<iv::Ped> all;
         iv::GetAllPedHandles(all);
         std::vector<P::Candidate> cands;
-        int blocked = 0;
+        int blocked = 0, friendly = 0;
+        uint32_t group = 0;
+        iv::GetPlayerGroup(iv::GetPlayerId(), &group);
         for (iv::Ped p : all) {
             if (p == me || iv::IsCharDead(p)) continue;
             if (std::find(remotePeds.begin(), remotePeds.end(), p) != remotePeds.end()) continue;
-            if (IsSetAside(p, nowMs) || !P::Targetable(iv::IsCharSittingInAnyCar(p))) continue;
+            if (IsSetAside(p, nowMs)) continue;
+            const bool replica = isReplica && isReplica(p);
+            P::PedFacts facts = FactsFor(p, group);
+            // A replica's own AI is quiet: whether it fights is what the Host reported.
+            if (replica) facts.inCombat = replicaLastCombatMs && P::FoughtRecently(replicaLastCombatMs(p), nowMs);
+            else facts.inCombat = facts.inCombat || P::FoughtRecently(LastCombat(p), nowMs);
+            if (P::IsFriendly(facts)) { ++friendly; continue; } // Jacob and anyone else on our side
+            if (!P::Targetable(iv::IsCharSittingInAnyCar(p), facts)) continue;
             if (!iv::HasCharSpottedChar(me, p)) { ++blocked; continue; } // behind a wall / out of sight
             float x = 0, y = 0, z = 0;
             iv::GetCharCoordinates(p, &x, &y, &z);
-            cands.push_back({p, x, y, z, isReplica && isReplica(p)});
+            P::Candidate c{p, x, y, z, replica};
+            c.fighting = facts.inCombat;
+            cands.push_back(c);
         }
         const int idx = P::Choose(mx, my, mz, mh, cands);
         if (idx < 0) {
-            GCIV_LOG("Playtest: aimshot no target (%d ped(s) without line of sight)", blocked);
+            GCIV_LOG("Playtest: aimshot no target (%d ped(s) without line of sight, %d friendly skipped)", blocked, friendly);
             toast("Playtest: aimshot found no visible ped within 40 m.");
             return;
         }
@@ -151,12 +166,28 @@ public:
             ammo = 240u;
         }
         FireAt(me, t.handle);
-        GCIV_LOG("Playtest: aimshot ped %d dist %.1f hp %u%s weapon=%u ammo=%u", static_cast<int>(t.handle),
-                 dist, hp, t.replica ? " replica" : "", wep, ammo);
+        uint32_t tModel = 0;
+        iv::GetCharModel(t.handle, &tModel);
+        GCIV_LOG("Playtest: aimshot ped %d model=0x%08X dist %.1f hp %u%s%s weapon=%u ammo=%u (%d friendly skipped)",
+                 static_cast<int>(t.handle), tModel, dist, hp, t.replica ? " replica" : "",
+                 t.fighting ? " fighting" : "", wep, ammo, friendly);
         shots_.push_back({t.handle, hp, nowMs ? nowMs : 1u, 1});
         char msg[96];
         std::snprintf(msg, sizeof(msg), "Playtest: aimshot ped %d (%.0f m)", static_cast<int>(t.handle), dist);
         toast(msg);
+    }
+
+    // Everything the rig can cheaply learn about whose side a ped is on (see PlaytestAimPolicy).
+    static policy::PlaytestAimPolicy::PedFacts FactsFor(iv::Ped p, uint32_t playerGroup) {
+        policy::PlaytestAimPolicy::PedFacts f;
+        f.inPlayerGroup = iv::IsGroupMember(p, playerGroup);
+        f.inCombat = iv::IsPedInCombat(p);
+        uint32_t model = 0;
+        iv::GetCharModel(p, &model);
+        for (const char* name : kBuddyModels) {
+            if (model == iv::Joaat(name)) { f.buddyModel = true; break; }
+        }
+        return f;
     }
 
     // Ctrl+F6: the game's own AI drives the Host's car to the first objective blip on real
@@ -227,6 +258,7 @@ public:
     }
 
     void Tick(uint32_t nowMs, const ToastFn& toast) {
+        SampleCombat(nowMs);
         TickAimResults(nowMs);
         TickArena(nowMs, toast);
         TickCar(nowMs, toast);
@@ -237,6 +269,30 @@ public:
     }
 
 private:
+    // Remember which scripted peds were in combat lately (4 Hz): enemies in cover flicker out of it.
+    void SampleCombat(uint32_t nowMs) {
+        if (nowMs - lastCombatSampleMs_ < 250u) return;
+        lastCombatSampleMs_ = nowMs;
+        std::vector<iv::Ped> all;
+        iv::GetAllPedHandles(all);
+        const uint32_t stamp = nowMs ? nowMs : 1u;
+        std::unordered_map<iv::Ped, uint32_t> next;
+        for (iv::Ped p : all) {
+            if (IVHooks::Instance().IsPedAmbient(p) || iv::IsCharDead(p)) continue;
+            auto it = lastCombat_.find(p);
+            uint32_t t = it != lastCombat_.end() ? it->second : 0u;
+            if (iv::IsPedInCombat(p)) t = stamp;
+            if (t) next[p] = t;
+        }
+        lastCombat_.swap(next);
+    }
+    uint32_t LastCombat(iv::Ped p) const {
+        auto it = lastCombat_.find(p);
+        return it == lastCombat_.end() ? 0u : it->second;
+    }
+    uint32_t lastCombatSampleMs_ = 0;
+    std::unordered_map<iv::Ped, uint32_t> lastCombat_;
+
     struct SetAside { iv::Ped ped; uint32_t untilMs; };
     std::vector<SetAside> setAside_;
     bool IsSetAside(iv::Ped p, uint32_t nowMs) {
@@ -268,6 +324,9 @@ private:
         iv::SetCharHeading(me, policy::PlaytestAimPolicy::HeadingTo(mx, my, x, y));
         iv::FirePedWeapon(me, x, y, z);
     }
+    // Story characters who fight beside the players in missions: never rig targets.
+    static constexpr const char* kBuddyModels[] = {"ig_lilJacob", "ig_roman", "ig_brucie", "ig_packie", "ig_kate",
+                                                   "ig_mallorie", "ig_michelle", "ig_bernie", "ig_vlad"};
     static constexpr uint32_t kBoneHead = 1205; // GTA IV BONE_HEAD (probed in the rig: ~0.66 m above the ped origin)
     static constexpr const char* kArenaModels[] = {"m_y_gmaf_hi_01", "m_y_gru2_lo_01", "m_y_gtri_lo_01", "m_m_business_02"};
     static constexpr size_t kArenaModelCount = sizeof(kArenaModels) / sizeof(kArenaModels[0]);

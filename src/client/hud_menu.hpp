@@ -8,6 +8,7 @@
 #include "playtest_hotkeys.hpp"
 #include "ui_theme.hpp"
 #include "world_sync.hpp"
+#include "../shared/bug_report_input_policy.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -74,7 +75,7 @@ public:
         //  - Block skip for Partners unless Host already skipped (so only Host controls cutscene skips)
         const bool inCutscene = world.IsCutsceneActive();
         const bool blockSkip =
-            (activeMenu_ == ActiveMenu::BugReport) ||
+            (activeMenu_ == ActiveMenu::BugReport && bugTyping_) ||
             (world.IsPartnerPlaybackActive() && !world.IsPartnerWaitingToSkipCutscene());
         ScriptEnvSync::Instance().SetCutsceneSkipBlocked(blockSkip);
 
@@ -121,8 +122,10 @@ public:
             PushToast("Hotkey ignored during the cutscene - press it again");
         }
 
-        // 1. Global hotkeys (only when game window is focused and not typing in a text field)
-        if (focused && editingField_ < 0 && activeMenu_ != ActiveMenu::BugReport) {
+        // 1. Global hotkeys (only when game window is focused and not typing in a text field;
+        //    an idle bug-report panel does not own the keyboard)
+        const bool bugIdle = activeMenu_ == ActiveMenu::BugReport && !bugTyping_;
+        if (focused && editingField_ < 0 && (activeMenu_ != ActiveMenu::BugReport || bugIdle)) {
             bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 #ifdef GCIV_PLAYTEST
             const bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -152,6 +155,8 @@ public:
                 }
                 PlaytestHotkeys::Instance().AimShot(nowMs, playtestToast, remotePeds, [&](iv::Ped p) {
                     return !net.IsHost() && world.IsSyncedPedReplica(p);
+                }, [&](iv::Ped p) {
+                    return world.SyncedPedLastCombatMs(p);
                 });
             } else if (kF5) {
                 PlaytestHotkeys::Instance().GiveTestWeapon(playtestToast);
@@ -194,7 +199,9 @@ public:
             } else if (WasKeyJustPressed(VK_F8)) {
                 ride.TriggerRideAlong(net, world, nowMs);
             } else if (WasKeyJustPressed(VK_F10)) {
-                if (shiftDown) {
+                if (activeMenu_ == ActiveMenu::BugReport) {
+                    CloseMenu();
+                } else if (shiftDown) {
                     ride.KillSelfForRetry();
                 } else {
                     OpenBugReportInput();
@@ -225,11 +232,13 @@ public:
         // 2. Manage game control lock & menu cursor cleanly:
         //    - BugReport / inline text edit: lock player controls so typing doesn't drive/walk.
         //    - F7 / F6 / F9 browsing: keep driving & walking active, show mouse + lock cursor inside window!
-        const bool typingModal = (activeMenu_ == ActiveMenu::BugReport) || (editingField_ >= 0);
+        const bool bugTypingNow = activeMenu_ == ActiveMenu::BugReport &&
+                                  policy::BugReportInputPolicy::CapturesInput(BugState());
+        const bool typingModal = bugTypingNow || (editingField_ >= 0);
         if (typingModal) {
             LockControls();
             ReleaseMenuCursorIfNeeded();
-        } else if (activeMenu_ != ActiveMenu::None) {
+        } else if (activeMenu_ != ActiveMenu::None && activeMenu_ != ActiveMenu::BugReport) {
             ReleaseControlsIfNeeded();
             EngageMenuCursor(focused);
         } else {
@@ -263,7 +272,7 @@ public:
         }
 
         // 5. Draw visible HUD cursor over open browsing menus (visible even when D3D9/Proton hides OS cursor)
-        if (!typingModal && activeMenu_ != ActiveMenu::None && focused) {
+        if (!typingModal && activeMenu_ != ActiveMenu::None && activeMenu_ != ActiveMenu::BugReport && focused) {
             float mx = -1.0f, my = -1.0f;
             if (GetNormalizedMouse(mx, my)) {
                 DrawMenuCursor(mx, my, theme);
@@ -1095,26 +1104,51 @@ private:
     }
 #endif // !GCIV_PAYLOAD_DLL
 
+    policy::BugReportInputPolicy::State BugState() const {
+        return bugTyping_ ? policy::BugReportInputPolicy::State::Typing
+                          : policy::BugReportInputPolicy::State::Idle;
+    }
+
+    // Opens idle: no key capture, no control lock. Enter starts typing; F10 / Escape close.
     void OpenBugReportInput() {
         activeMenu_   = ActiveMenu::BugReport;
         editingField_ = -1;
         bugNoteBuf_.clear();
+        bugTyping_    = false;
+        bugOpenedMs_  = GetTickCount();
         PollAllKeys();
     }
 
     void RenderBugReportBox(uint32_t nowMs, bool focused, ClientConfig& cfg,
                             NetClient& net, WorldSync& world, const EpisodeTheme& theme) {
+        using BP = policy::BugReportInputPolicy;
+        if (BP::IdleExpired(BugState(), bugOpenedMs_, GetTickCount())) {
+            CloseMenu();
+            return;
+        }
         if (focused) {
-            if (WasKeyJustPressed(VK_ESCAPE) || WasKeyJustPressed(VK_F10)) {
-                CloseMenu();
-                return;
+            BP::Keys keys;
+            keys.f10    = WasKeyJustPressed(VK_F10);
+            keys.escape = WasKeyJustPressed(VK_ESCAPE);
+            keys.enter  = WasKeyJustPressed(VK_RETURN);
+            switch (BP::OnKeys(BugState(), keys)) {
+                case BP::Action::Close:
+                    CloseMenu();
+                    return;
+                case BP::Action::BeginTyping:
+                    bugTyping_ = true;
+                    PollAllKeys(); // the Enter that opened the field must not type or send
+                    break;
+                case BP::Action::Send: {
+                    std::string note = bugNoteBuf_;
+                    CloseMenu();
+                    world.DumpBugReport(net, cfg, nowMs, note);
+                    return;
+                }
+                case BP::Action::None: break;
             }
-            if (WasKeyJustPressed(VK_RETURN)) {
-                std::string note = bugNoteBuf_;
-                CloseMenu();
-                world.DumpBugReport(net, cfg, nowMs, note);
-                return;
-            }
+        }
+        if (focused && bugTyping_) {
             if (WasKeyJustPressed(VK_BACK)) {
                 if (!bugNoteBuf_.empty()) bugNoteBuf_.pop_back();
             } else {
@@ -1161,7 +1195,8 @@ private:
 
         // Input box
         DrawRectTL(boxX + 0.012f, boxY + 0.048f, boxW - 0.024f, 0.058f, 16, 20, 28, 250);
-        std::string disp = bugNoteBuf_.empty() ? "Type what went wrong..." : (bugNoteBuf_ + "_");
+        std::string disp = bugNoteBuf_.empty() ? (bugTyping_ ? "_" : "Press ENTER to type a note...")
+                                               : (bugNoteBuf_ + (bugTyping_ ? "_" : ""));
         uint8_t tr = bugNoteBuf_.empty() ? theme.textMuted.r : theme.textPrimary.r;
         uint8_t tg = bugNoteBuf_.empty() ? theme.textMuted.g : theme.textPrimary.g;
         uint8_t tb = bugNoteBuf_.empty() ? theme.textMuted.b : theme.textPrimary.b;
@@ -1175,7 +1210,8 @@ private:
         DrawRectTL(boxX, boxY + boxH - 0.028f, boxW, 0.028f, theme.footerBg.r, theme.footerBg.g, theme.footerBg.b, 250);
         DrawTextLeft(boxX + 0.012f, boxY + boxH - 0.023f, 0.17f, 0.25f,
                      theme.textMuted.r, theme.textMuted.g, theme.textMuted.b, 255,
-                     "ENTER: Send report + live snapshot  |  ESC / F10: Cancel");
+                     bugTyping_ ? "ENTER: Send report + live snapshot  |  F10: Cancel"
+                                : "ENTER: Type a note  |  F10: Close");
     }
 
     ActiveMenu            activeMenu_     = ActiveMenu::None;
@@ -1190,6 +1226,8 @@ private:
     int                   editingField_   = -1;
     std::string           editBuf_;
     std::string           bugNoteBuf_;
+    bool                  bugTyping_      = false;
+    uint32_t              bugOpenedMs_    = 0;
 
     int                   selectedPreset_ = 0;
     int                   selectedComp_   = 0;

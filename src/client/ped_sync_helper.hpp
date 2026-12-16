@@ -43,8 +43,10 @@ struct SyncedPedEntry {
     uint32_t      nextSpawnTryMs = 0;
     uint32_t      lastWeapon = 0;
     uint32_t      lastKnownHealth = 200;
+    uint32_t      lastCombatMs = 0; // last PedBatch that reported this ped fighting
     uint32_t      lastUnattributedLogMs = 0;
     bool          collisionProof = false;
+    uint32_t      ragdollProofUntilMs = 0;
     uint32_t      lastTaskMs = 0;
     uint32_t      lastMoveTaskMs = 0;
     policy::IndoorWalkRetry walkRetry;
@@ -108,6 +110,7 @@ public:
             entry.netId      = pd.netId;
             entry.data       = pd;
             entry.lastRecvMs = nowMs;
+            if ((pd.flags & (NPF_IN_COMBAT | NPF_SHOOTING)) != 0) entry.lastCombatMs = nowMs ? nowMs : 1u;
             if ((pd.flags & NPF_MISSION_PED) != 0) entry.outfit.Observe(pd.modelHash, sequence, pd.reserved);
             PushPedPose(entry, pd, nowMs);
         }
@@ -837,7 +840,7 @@ public:
                 continue;
             }
             if (vehAction == policy::VehiclePedSeatPolicy::PartnerVehiclePedAction::KeepInVehicle) {
-                SetSeatedCollisionProof(e, true);
+                SetSeatedCollisionProof(e, true, false);
                 // In-vehicle NPC drive-by shooting (e.g. enemy chase cars)
                 using ASP = policy::AimShootAnimPolicy;
                 const bool npcShoot = (e.data.flags & NPF_SHOOTING) != 0;
@@ -865,7 +868,10 @@ public:
             }
 
             {
-                SetSeatedCollisionProof(e, false);
+                const bool ragdollNow = iv::IsPedRagdoll(e.handle);
+                if (ragdollNow) e.ragdollProofUntilMs = nowMs + policy::PedCombatPolicy::kRagdollProofTailMs;
+                SetSeatedCollisionProof(e, false,
+                    policy::PedCombatPolicy::RagdollProofActive(ragdollNow, e.ragdollProofUntilMs, nowMs));
                 if (iv::IsCharInAnyCar(e.handle)) {
                     iv::WarpCharFromCarToCoord(e.handle, e.data.posX, e.data.posY,
                         policy::PedVerticalSyncPolicy::CenterZToFeetZ(e.data.posZ));
@@ -1053,8 +1059,8 @@ public:
         }
     }
 
-    static void SetSeatedCollisionProof(SyncedPedEntry& e, bool seated) {
-        const bool want = policy::PedCombatPolicy::WantCollisionProof(seated);
+    static void SetSeatedCollisionProof(SyncedPedEntry& e, bool seated, bool ragdollOrTail) {
+        const bool want = policy::PedCombatPolicy::WantCollisionProof(seated, ragdollOrTail);
         if (e.collisionProof == want) return;
         e.collisionProof = want;
         iv::SetCharProofs(e.handle, false, false, false, want, false);
@@ -1072,8 +1078,11 @@ public:
         if (!localDamage && !e.lastKnownDead && (hp < e.lastKnownHealth || dead) &&
             policy::PedCombatPolicy::ShouldLogUnattributed(e.lastUnattributedLogMs, nowMs)) {
             e.lastUnattributedLogMs = nowMs ? nowMs : 1u;
-            GCIV_LOG("Combat: replica net=%u hp %u->%u dead=%d not attributed to local player",
-                     e.netId, e.lastKnownHealth, hp, dead ? 1 : 0);
+            GCIV_LOG("Combat: replica net=%u hp %u->%u dead=%d not attributed to local player "
+                     "(ragdoll=%d air=%d inCar=%d sinceLocalHit=%ums hostFlags=0x%X)",
+                     e.netId, e.lastKnownHealth, hp, dead ? 1 : 0, iv::IsPedRagdoll(e.handle) ? 1 : 0,
+                     iv::IsCharInAir(e.handle) ? 1 : 0, iv::IsCharInAnyCar(e.handle) ? 1 : 0,
+                     e.lastLocalHitMs ? nowMs - e.lastLocalHitMs : 0u, static_cast<unsigned>(e.data.flags));
         }
 #endif
         e.lastKnownHealth = hp;
@@ -1137,6 +1146,13 @@ public:
             if (kv.second.handle == ped) return true;
         }
         return false;
+    }
+    // Partner: when the Host last reported this replica as fighting (its own AI here is quiet); 0 = never.
+    uint32_t ReplicaLastCombatMs(iv::Ped ped) const {
+        for (const auto& kv : partnerPeds_) {
+            if (kv.second.handle == ped) return kv.second.lastCombatMs;
+        }
+        return 0;
     }
     const std::unordered_map<iv::Ped, uint32_t>& HostPedHandleToNet() const { return hostPedHandleToNet_; }
     const std::unordered_map<uint32_t, iv::Ped>& HostPedNetToHandle() const { return hostPedNetToHandle_; }

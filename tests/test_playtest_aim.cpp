@@ -28,6 +28,25 @@ int main() {
     assert(P::Choose(0, 0, 0, 0, {{1, 0, 5, 0}, {2, 0, 90, 0, true}}) == 0);
     assert(P::Choose(0, 0, 0, 0, {{1, 0, 5, 0, true}, {2, 0, -3, 0, true}, {3, 0, 20, 0}}) == 0); // front replica
 
+    // Friendlies are never targets: group members (even while fighting) and buddy models.
+    using F = P::PedFacts;
+    assert(!P::IsFriendly(F{}));                       // civilian or idle runner: a legal target
+    assert(!P::IsFriendly(F{false, false, true}));     // a ped in combat is an enemy
+    assert(P::IsFriendly(F{true, false, false}));
+    assert(P::IsFriendly(F{true, false, true}));
+    assert(P::IsFriendly(F{false, true, false}));
+    assert(P::Targetable(false, F{}) && !P::Targetable(true, F{}));
+    assert(!P::Targetable(false, F{true, false, false}) && !P::Targetable(false, F{false, true, false}));
+
+    assert(!P::FoughtRecently(0, 5000) && P::FoughtRecently(1000, 1000 + P::kRecentCombatMs - 1));
+    assert(!P::FoughtRecently(1000, 1000 + P::kRecentCombatMs));
+
+    // Peds already fighting win over nearer / in-front idle ones, replica or not.
+    assert(P::Choose(0, 0, 0, 0, {{1, 0, 5, 0}, {2, 0, 30, 0, false, true}}) == 1);
+    assert(P::Choose(0, 0, 0, 0, {{1, 0, 5, 0, true}, {2, 0, 30, 0, false, true}}) == 1);
+    assert(P::Choose(0, 0, 0, 0, {{1, 0, 5, 0, true}, {2, 0, -30, 0, true, true}, {3, 0, 20, 0, false, true}}) == 1);
+    assert(P::Choose(0, 0, 0, 0, {{1, 0, 5, 0}, {2, 0, 60, 0, false, true}}) == 0); // fighter out of range
+
     // Result delay.
     assert(!P::ResultDue(1000, 1599) && P::ResultDue(1000, 1600));
 
@@ -59,7 +78,7 @@ int main() {
     assert(P::NeedsGun(7, 533));  // pistol: 0 damage from FIRE_PED_WEAPON in the rig
     assert(!P::NeedsGun(13, 240) && !P::NeedsGun(12, 10));
     // Targets: car occupants are skipped; a ped that shrugged off a full burst is set aside.
-    assert(!P::Targetable(true) && P::Targetable(false));
+    assert(!P::Targetable(true, {}) && P::Targetable(false, {}));
     assert(P::BurstWasUseless(3, 200, 200, false));
     assert(!P::BurstWasUseless(2, 200, 200, false));
     assert(!P::BurstWasUseless(3, 200, 150, false));

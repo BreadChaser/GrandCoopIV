@@ -17,7 +17,26 @@ struct PlaytestAimPolicy {
         int32_t handle;
         float x, y, z;
         bool replica = false; // Partner: a synced copy of a Host ped (kills go through the sync path)
+        bool fighting = false; // in combat: actively fighting somebody (an enemy of the players)
     };
+
+    // What the rig knows about a ped before it may be shot. A friendly is never a target: anyone in
+    // the player's group (the story buddy, e.g. Little Jacob, while he follows the player) or a
+    // known story-buddy model. The game offers no "is this ped hostile to me" query, and an idle
+    // scripted ped is not necessarily a friend (Little Jacob's drug dealers are unarmed runners
+    // that are often not "in combat"), so nothing else is excluded; fighting peds are preferred.
+    struct PedFacts {
+        bool inPlayerGroup = false;
+        bool buddyModel = false;
+        bool inCombat = false; // fighting now or recently (see FoughtRecently)
+    };
+    // Enemies take cover and lose sight, so "in combat" flickers: a ped that fought within this
+    // window still counts as fighting (an idle story buddy never fought the players' enemies' side).
+    static constexpr uint32_t kRecentCombatMs = 30000;
+    static bool FoughtRecently(uint32_t lastCombatMs, uint32_t nowMs) {
+        return lastCombatMs != 0 && nowMs - lastCombatMs < kRecentCombatMs;
+    }
+    static bool IsFriendly(const PedFacts& f) { return f.inPlayerGroup || f.buddyModel; }
 
     static constexpr float kMaxDist = 40.0f;
     static constexpr float kFrontDot = 0.5f; // within ~60 degrees of the facing direction
@@ -32,9 +51,15 @@ struct PlaytestAimPolicy {
 
     // Index of the chosen candidate, or -1 when nobody is within kMaxDist. Synced replicas in
     // range always beat local ambient peds (those are not shared with the other player).
+    // Peds already fighting beat idle ones, whatever their distance (within kMaxDist).
     static int Choose(float px, float py, float pz, float headingDeg, const std::vector<Candidate>& peds) {
-        const int r = ChooseWhere(px, py, pz, headingDeg, peds, true);
-        return r >= 0 ? r : ChooseWhere(px, py, pz, headingDeg, peds, false);
+        for (int pass = 0; pass < 2; ++pass) {
+            const bool fightingOnly = pass == 0;
+            int r = ChooseWhere(px, py, pz, headingDeg, peds, true, fightingOnly);
+            if (r < 0) r = ChooseWhere(px, py, pz, headingDeg, peds, false, fightingOnly);
+            if (r >= 0) return r;
+        }
+        return -1;
     }
 
     // Delay between the shot and the result log line.
@@ -60,7 +85,7 @@ struct PlaytestAimPolicy {
     // A ped sitting in a car is shielded by the glass and body: shots from the street do no damage,
     // so it is not a target. A ped that took a whole burst unhurt (invincible actor, cover in the
     // way) is set aside so the next press picks somebody else.
-    static bool Targetable(bool sittingInCar) { return !sittingInCar; }
+    static bool Targetable(bool sittingInCar, const PedFacts& facts) { return !sittingInCar && !IsFriendly(facts); }
     static constexpr uint32_t kSetAsideMs = 60000;
     static bool BurstWasUseless(int fired, uint32_t hpBefore, uint32_t hpAfter, bool gone) {
         return !gone && fired >= kMaxShots && hpAfter >= hpBefore;
@@ -80,13 +105,14 @@ struct PlaytestAimPolicy {
     }
 
 private:
-    static int ChooseWhere(float px, float py, float pz, float headingDeg, const std::vector<Candidate>& peds, bool replicaOnly) {
+    static int ChooseWhere(float px, float py, float pz, float headingDeg, const std::vector<Candidate>& peds, bool replicaOnly, bool fightingOnly) {
         const float rad = headingDeg * 0.01745329252f;
         const float fwdX = -std::sin(rad), fwdY = std::cos(rad);
         int bestFront = -1, bestAny = -1;
         float dFront = 0.0f, dAny = 0.0f;
         for (size_t i = 0; i < peds.size(); ++i) {
             if (replicaOnly && !peds[i].replica) continue;
+            if (fightingOnly && !peds[i].fighting) continue;
             const float dx = peds[i].x - px, dy = peds[i].y - py, dz = peds[i].z - pz;
             const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
             if (d > kMaxDist) continue;

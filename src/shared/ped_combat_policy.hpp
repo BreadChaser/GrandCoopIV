@@ -91,7 +91,18 @@ struct PedCombatPolicy {
     // lands or is nudged by the interpolation: the occupant lost ~27 hp on every frame, the Host
     // value was written back every frame, and the log filled with "not attributed" lines. Seated
     // replicas ignore collision damage; the Host owns their health and vehicle damage syncs apart.
-    static constexpr bool WantCollisionProof(bool seatedInVehicleReplica) { return seatedInVehicleReplica; }
+    //
+    // A replica that is ragdolling (a replayed Host knockdown, or the game's own hit reaction) is
+    // likewise hurt by the fall and the ground: 1-4 hp that the Host never lost, logged as damage
+    // "not attributed to the local player". Ragdoll plus a short tail is collision-proof too;
+    // bullets still hurt (that is how the Partner's own hits are measured).
+    static constexpr uint32_t kRagdollProofTailMs = 500;
+    static constexpr bool WantCollisionProof(bool seatedInVehicleReplica, bool ragdollingOrTail = false) {
+        return seatedInVehicleReplica || ragdollingOrTail;
+    }
+    static bool RagdollProofActive(bool ragdollingNow, uint32_t untilMs, uint32_t nowMs) {
+        return ragdollingNow || (untilMs != 0 && static_cast<int32_t>(nowMs - untilMs) < 0);
+    }
 
     // At most one "damage not from the local player" telemetry line per replica per interval.
     static constexpr uint32_t kUnattributedLogMs = 2000;

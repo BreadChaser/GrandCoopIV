@@ -3,6 +3,7 @@
 #include "char_studio.hpp"
 #include "combat_coop_helper.hpp"
 #include "mission_combat_objectives.hpp"
+#include "mission_end_trace.hpp"
 #include "config.hpp"
 #include "cutscene_sync.hpp"
 #include "deep_telemetry.hpp"
@@ -891,6 +892,7 @@ public:
 
     const std::unordered_map<uint32_t, RemotePlayer>& GetRemotePlayers() const { return remoteSync_.Players(); }
     bool IsSyncedPedReplica(iv::Ped ped) const { return pedSync_.IsReplica(ped); }
+    uint32_t SyncedPedLastCombatMs(iv::Ped ped) const { return pedSync_.ReplicaLastCombatMs(ped); }
     WeaponSyncHelper& Weapons() { return weaponSync_; }
     const WorldStatePayload& GetLastWorldState() const { return lastWorldState_; }
     bool HasWorldState() const { return hasWorldState_; }
@@ -1258,8 +1260,18 @@ private:
         if (nowMs - lastHostEventCheckMs_ >= 500u) {
             lastHostEventCheckMs_ = nowMs;
             const bool curMission = iv::GetMissionFlag();
+#if defined(GCIV_DEV_TELEMETRY)
+            if (curMission) missionEndTrace_.Sample(nowMs, localPed, false);
+#endif
             if (curMission != lastHostMissionFlag_) {
                 lastHostMissionFlag_ = curMission;
+#if defined(GCIV_DEV_TELEMETRY)
+                if (!curMission) {
+                    uint32_t endHp = 200;
+                    iv::GetCharHealth(localPed, &endHp);
+                    missionEndTrace_.LogOnEnd(endHp, iv::IsCharDead(localPed));
+                }
+#endif
                 telem::EmitEvent(net, hlx, hly, hlz, curMission ? "MISS_START" : "MISS_END");
             }
             uint32_t curHp = 200;
@@ -1497,6 +1509,9 @@ private:
     uint32_t lastHostLowHpMs_      = 0;
     uint32_t lastHostCombatEvtMs_  = 0;
     bool     lastHostMissionFlag_  = false;
+#if defined(GCIV_DEV_TELEMETRY)
+    MissionEndTrace missionEndTrace_;
+#endif
     bool     lastHostDead_         = false;
     uint32_t hostPlayerId_         = 0;
     bool     localIsHost_          = false;

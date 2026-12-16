@@ -37,6 +37,9 @@ int main() {
     assert(!P::ShouldLogUnattributed(5000, 5000 + P::kUnattributedLogMs - 1));
     assert(P::ShouldLogUnattributed(5000, 5000 + P::kUnattributedLogMs));
     assert(P::WantCollisionProof(true) && !P::WantCollisionProof(false));
+    assert(P::WantCollisionProof(false, true) && P::WantCollisionProof(true, true));
+    assert(P::RagdollProofActive(true, 0, 5000) && !P::RagdollProofActive(false, 0, 5000));
+    assert(P::RagdollProofActive(false, 5500, 5499) && !P::RagdollProofActive(false, 5500, 5500));
 
     // Host side of a Partner hit: only a live, mapped original takes it; every other case is a
     // named drop (logged), so a lost partner kill always has a reason in the Host log.
