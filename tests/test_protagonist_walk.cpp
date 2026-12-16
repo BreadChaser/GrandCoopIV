@@ -20,6 +20,18 @@ int main() {
     assert(Anim::SelectFootTask(true, PF_JUMPING, 3, 2, true, false) == Task::Keep);
     assert(Anim::SelectFootTask(true, PF_RELOADING, 0, 0, true, true) == Task::Keep);
 
+    // A CE player is still animated at the shorter NPC cutoffs.
+    // Fast cars must still warp. Cross rollover during a slow transition.
+    const uint32_t start = 0xfffffc00u;
+    assert(!Anim::ShouldUseSmoothCarEnter(2, 1, start, start + 1800));
+    assert(Anim::ShouldUseSmoothCarEnter(2, 1, start, start + 2999, true));
+    assert(!Anim::ShouldUseSmoothCarEnter(2, 1, start, start + 3000, true));
+    assert(!Anim::ShouldUseSmoothCarEnter(2, 3, start, start + 200, true));
+    assert(!Anim::ShouldUseSmoothCarExit(1, start, start + 1400));
+    assert(Anim::ShouldUseSmoothCarExit(1, start, start + 2399, true));
+    assert(!Anim::ShouldUseSmoothCarExit(1, start, start + 2400, true));
+    assert(!Anim::ShouldUseSmoothCarExit(3, start, start + 200, true));
+
     // A frozen slot teleports every metre. No movement between corrections.
     // Cross the tick counter rollover, retry once and wait strictly over 2 s.
     Watch watch;
@@ -32,6 +44,28 @@ int main() {
         if (i % 10 == 0) x = host.posX;
         const auto result = watch.Observe(now, now, host, {true, before, 0}, x, 0, 10);
         assert(result == (i == 18 ? Action::Wake : i == 41 ? Action::Fallback : Action::None));
+    }
+
+    // Pinned against a car even with the collision wait flag clear.
+    // The recovery placement itself must not buy a second retry or
+    // postpone the original deadline. Real steps after it still count.
+    assert(!Watch::NeedsReposition(0.65f, 0));
+    assert(Watch::NeedsReposition(-0.5f, 0.5f));
+    for (bool freed : {false, true}) {
+        watch.Reset();
+        x = 0;
+        for (unsigned t = 0; t <= 2050; t += 50) {
+            host.posX = t * 0.004f;
+            if (freed && t > 900) x += 0.07f;
+            const auto result = watch.Observe(t, t, host, {true, x, 0}, x, 0, 5);
+            if (t == 900) {
+                assert(result == Action::Wake && Watch::NeedsReposition(host.posX - x, 0));
+                x = host.posX;
+                watch.Rebase(x, 0);
+            } else {
+                assert(result == (!freed && t == 2050 ? Action::Fallback : Action::None));
+            }
+        }
     }
 
     // Working on foot, including slow progress after the retry, with 20 Hz

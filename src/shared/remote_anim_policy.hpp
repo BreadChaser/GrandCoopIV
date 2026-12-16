@@ -20,6 +20,12 @@ struct RemoteAnimPolicy {
     static constexpr uint32_t kEnterTimeoutMs      = 1800u;
     static constexpr uint32_t kExitTimeoutMs       = 1400u;
 
+    // CE can still be lowering the player into the seat or swinging
+    // his feet out when the NPC timeout expires. A moving car still
+    // bypasses the animation, and the entry task itself expires at 3 s.
+    static constexpr uint32_t kPlayerEnterTimeoutMs = 3000u;
+    static constexpr uint32_t kPlayerExitTimeoutMs = 2400u;
+
     // Called after placement/correction, outside aim, melee and cover tasks.
     // A neutral pad cannot take over from a cleared script task. Restore
     // the player's idle once, without restarting it every stationary frame.
@@ -48,18 +54,18 @@ struct RemoteAnimPolicy {
     }
 
     static bool ShouldUseSmoothCarEnter(float pedToCarDistM, float carSpeedMps,
-                                        uint32_t animStartMs, uint32_t nowMs) {
+                                        uint32_t animStartMs, uint32_t nowMs, bool player = false) {
         if (!(pedToCarDistM <= kSmoothEnterMaxDistM && carSpeedMps <= kSmoothCarMaxSpeedMps)) {
             return false;
         }
         return animStartMs == 0 ||
-               TimeDiffMs(nowMs, animStartMs) < static_cast<int32_t>(kEnterTimeoutMs);
+               TimeDiffMs(nowMs, animStartMs) < static_cast<int32_t>(player ? kPlayerEnterTimeoutMs : kEnterTimeoutMs);
     }
 
-    static bool ShouldUseSmoothCarExit(float carSpeedMps, uint32_t animStartMs, uint32_t nowMs) {
+    static bool ShouldUseSmoothCarExit(float carSpeedMps, uint32_t animStartMs, uint32_t nowMs, bool player = false) {
         if (!(carSpeedMps <= kSmoothCarMaxSpeedMps)) return false;
         return animStartMs == 0 ||
-               TimeDiffMs(nowMs, animStartMs) < static_cast<int32_t>(kExitTimeoutMs);
+               TimeDiffMs(nowMs, animStartMs) < static_cast<int32_t>(player ? kPlayerExitTimeoutMs : kExitTimeoutMs);
     }
 
     static bool IsClimbing(uint32_t flags, float velZ, float horizSpeed) {

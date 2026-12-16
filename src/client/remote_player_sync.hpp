@@ -548,8 +548,8 @@ public:
                 }
                 rp.loadCollisionActive = pinColOnSpawn;
                 iv::SetCharCollision(ped, true);
-                WakePhysics(ped);
                 iv::SetCharCoordinatesNoOffset(ped, rp.state.posX, rp.state.posY, rp.state.posZ);
+                WakePhysics(ped);
 
                 if (player) {
                     // Reused players arrive frozen with their tasks cleared.
@@ -658,33 +658,10 @@ public:
             const bool reloading = rp.reload.Tick(rp.ped, rp.state);
             if (reloading) rp.lastAimMode = policy::AimShootAnimPolicy::Mode::Idle;
             WalkWatch::Sample walk;
-            if (!UpdateVehicle(rp, isHost, nowMs, desiredRemWep, wantRemAim, wantRemShoot)) {
-                bool smoothCarExit = false;
-                if (iv::IsCharInAnyCar(rp.ped)) {
-                    iv::Vehicle curV = 0;
-                    iv::StoreCarCharIsInNoSave(rp.ped, &curV);
-                    float carSpd = 0.0f;
-                    if (iv::DoesVehicleExist(curV)) iv::GetCarSpeed(curV, &carSpd);
-                    if (policy::RemoteAnimPolicy::ShouldUseSmoothCarExit(
-                            carSpd, rp.carExitAnimStartMs, nowMs)) {
-                        if (rp.carExitAnimStartMs == 0) {
-                            rp.carExitAnimStartMs = nowMs;
-                            iv::TaskLeaveAnyCar(rp.ped);
-                        }
-                        smoothCarExit = true;
-                    } else {
-                        rp.carExitAnimStartMs = 0;
-                        iv::WarpCharFromCarToCoord(rp.ped, rp.state.posX, rp.state.posY,
-                            policy::PedVerticalSyncPolicy::CenterZToFeetZ(rp.state.posZ));
-                    }
-                } else {
-                    rp.carExitAnimStartMs = 0;
-                }
-
-                if (!smoothCarExit) {
-                    walk = UpdateOnFoot(rp, nowMs, dt, desiredRemWep,
-                                        wantRemAim && !reloading, wantRemShoot && !reloading);
-                }
+            if (!UpdateVehicle(rp, isHost, nowMs, desiredRemWep, wantRemAim, wantRemShoot) &&
+                !LeavingVehicle(rp, nowMs)) {
+                walk = UpdateOnFoot(rp, nowMs, dt, desiredRemWep,
+                                    wantRemAim && !reloading, wantRemShoot && !reloading);
             }
 
             // Floating player nametag (within 80m) & dynamic collision-sector pin management
@@ -701,6 +678,7 @@ public:
                 if (!rp.loadCollisionActive && !cutsceneActive && !inAnyCar && distToLocal < 45.0f) {
                     iv::SetLoadCollisionForCharFlag(rp.ped, true);
                     rp.loadCollisionActive = true;
+                    if (rp.spawnedModel == iv::Models::PLAYER_NIKO) WakePhysics(rp.ped);
                 } else if (rp.loadCollisionActive &&
                            ((isHost && distToLocal > 60.0f) || cutsceneActive || inAnyCar)) {
                     iv::SetLoadCollisionForCharFlag(rp.ped, false);
@@ -758,6 +736,39 @@ private:
         return waiting;
     }
 
+    static bool LeavingVehicle(RemotePlayer& rp, uint32_t nowMs) {
+        const bool player = rp.spawnedModel == iv::Models::PLAYER_NIKO;
+        if (iv::IsCharInAnyCar(rp.ped)) {
+            iv::Vehicle car = 0;
+            iv::StoreCarCharIsInNoSave(rp.ped, &car);
+            float speed = 0;
+            if (iv::DoesVehicleExist(car)) iv::GetCarSpeed(car, &speed);
+            if (policy::RemoteAnimPolicy::ShouldUseSmoothCarExit(
+                    speed, rp.carExitAnimStartMs, nowMs, player)) {
+                if (!rp.carExitAnimStartMs) {
+                    rp.carExitAnimStartMs = nowMs ? nowMs : 1u;
+                    iv::TaskLeaveAnyCar(rp.ped);
+                }
+                return true;
+            }
+            iv::WarpCharFromCarToCoord(rp.ped, rp.state.posX, rp.state.posY,
+                policy::PedVerticalSyncPolicy::CenterZToFeetZ(rp.state.posZ));
+        } else if (!rp.carExitAnimStartMs) {
+            return false;
+        }
+
+        rp.carExitAnimStartMs = 0;
+        if (player) {
+            // WARP_CHAR_FROM_CAR_TO_COORD can leave CE waiting for collision
+            // indefinitely. Even idle and aim need physics before the next task.
+            WakePhysics(rp.ped);
+            rp.lastWalkTaskMs = 0;
+            rp.lastAimMode = policy::AimShootAnimPolicy::Mode::Idle;
+            iv::TaskStandStill(rp.ped, -1);
+        }
+        return false;
+    }
+
     bool CheckWalk(RemotePlayer& rp, uint32_t nowMs, bool canPlay, WalkWatch::Sample walk,
                    float x, float y, float distance) {
         // Network ticks can continue while the Partner has paused physics.
@@ -765,12 +776,24 @@ private:
             walk = {};
         const auto action = rp.walkWatch.Observe(nowMs, rp.lastStateMs, rp.state, walk, x, y, distance);
         if (action == WalkWatch::Action::Wake) {
-            // A collision pin can return after a car or fade, long after
-            // the one-shot spawn wake. Give the next goal a fresh task.
+            // Rebuild the on-foot task even when the collision bit was
+            // clear. Reissuing the old goal alone can leave a blocked ped
+            // pushing against the same obstacle until the fallback.
+            const auto target = SamplePose(rp, nowMs);
+            const bool move = WalkWatch::NeedsReposition(target.posX - x, target.posY - y);
+            iv::ClearCharTasksImmediately(rp.ped);
+            if (move) {
+                iv::SetCharCoordinatesNoOffset(rp.ped, target.posX, target.posY, target.posZ);
+                iv::SetCharHeading(rp.ped, target.heading);
+            }
             const bool waiting = WakePhysics(rp.ped);
             iv::SetCharKeepTask(rp.ped, true);
             rp.lastWalkTaskMs = 0;
-            GCIV_LOG("RemoteProtagonist: retry walk ped=%d waitingForCollision=%d", rp.ped, waiting);
+            UpdateWalk(rp, nowMs, target, std::hypot(rp.state.velX, rp.state.velY), 0);
+            float z = 0;
+            iv::GetCharCoordinates(rp.ped, &x, &y, &z);
+            rp.walkWatch.Rebase(x, y);
+            GCIV_LOG("RemoteProtagonist: retry walk ped=%d waitingForCollision=%d moved=%d", rp.ped, waiting, move);
         } else if (action == WalkWatch::Action::Fallback) {
             protagonist_.Fail("not animating");
             DestroyVisuals(rp); // parks the player, next tick selects the episode proxy
@@ -839,6 +862,7 @@ private:
                 rp.relaxBlockedUntilMs = nowMs + policy::RemoteFallPolicy::kRelaxBlockMs;
             }
             iv::SetCharCoordinatesNoOffset(rp.ped, snap ? target.posX : cx, snap ? target.posY : cy, target.posZ);
+            if (rp.spawnedModel == iv::Models::PLAYER_NIKO) WakePhysics(rp.ped);
             if (snap) iv::SetCharHeading(rp.ped, target.heading);
             d = snap ? 0.0f : std::hypot(cx - target.posX, cy - target.posY);
             rp.lastWalkTaskMs = 0;
@@ -1053,7 +1077,7 @@ private:
         iv::GetCarSpeed(v, &carSpeed);
         const float distance = Math::Dist3D(px, py, pz, vx, vy, vz);
         if (iv::IsCharInAnyCar(rp.ped) || !policy::RemoteAnimPolicy::ShouldUseSmoothCarEnter(
-                distance, carSpeed, rp.carEnterAnimStartMs, nowMs)) {
+                distance, carSpeed, rp.carEnterAnimStartMs, nowMs, rp.spawnedModel == iv::Models::PLAYER_NIKO)) {
             ClearCarEnter(rp, true);
             WarpIntoSeat(rp.ped, v, seat);
         } else if (rp.carEnterAnimStartMs == 0) {

@@ -161,6 +161,19 @@ public:
 
     void Reset() { *this = {}; }
 
+    // A straight-line task can keep steering into the same car or wall.
+    // Only relocate on the single Wake attempt, outside idle tolerance.
+    static bool NeedsReposition(float dx, float dy) {
+        return std::hypot(dx, dy) > 0.65f;
+    }
+
+    // The retry can place the player after Observe. Keep the original
+    // deadline and never count the correction as an animated step.
+    void Rebase(float x, float y) {
+        lastX_ = x;
+        lastY_ = y;
+    }
+
     Action Observe(uint32_t now, uint32_t received, const PlayerStatePayload& host,
                    Sample walk, float afterX, float afterY, float distance) {
         constexpr uint32_t interrupted = PF_IN_VEHICLE | PF_IN_CUTSCENE | PF_DEAD | PF_RAGDOLL |
@@ -186,8 +199,7 @@ public:
             if (step > 0.01f) lastTravelMs_ = now;
             travel_ += step;
         }
-        lastX_ = afterX;
-        lastY_ = afterY;
+        Rebase(afterX, afterY);
         hostX_ = host.posX;
         hostY_ = host.posY;
 
