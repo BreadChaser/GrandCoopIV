@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../shared/exe_sites.hpp"
 #include "iv_natives.hpp"
 #include "script_native_hook.hpp"
 #include "../shared/sync_policies.hpp"
@@ -16,14 +17,21 @@ public:
     void Install() {
         const uintptr_t exe = IVHooks::Instance().GetExeBase();
         if (!exe) return;
-        auto* native = reinterpret_cast<uint8_t*>(exe + 0x7B1410u);
-        // CE 1.2.0.59: CAN_PLAYER_START_MISSION pushes the player index and calls
-        // the game check at RVA 0x7B29B0. main.sco can cache the wrapper before
-        // the payload loads, so patch its call rather than the native table entry.
+        // CAN_PLAYER_START_MISSION pushes the player index and calls the game
+        // check. main.sco can cache the wrapper before the payload loads, so
+        // patch its call rather than the native table entry.
         constexpr uint8_t kPrefix[] = {0x56, 0x8B, 0x74, 0x24, 0x08, 0x8B, 0x46, 0x08, 0xFF, 0x30};
-        if (std::memcmp(native, kPrefix, sizeof(kPrefix)) != 0) return;
-        auto* stub = native_hook::InstallCallSite(native + sizeof(kPrefix), exe + 0x7B29B0u);
-        if (!stub) return;
+        native_hook::PersistentHookStub* stub = nullptr;
+        exe_sites::FirstAccepted([&](const exe_sites::Build& build) {
+            auto* native = reinterpret_cast<uint8_t*>(exe + build.missionNative);
+            if (std::memcmp(native, kPrefix, sizeof(kPrefix)) != 0) return false;
+            stub = native_hook::InstallCallSite(native + sizeof(kPrefix), exe + build.missionCheck);
+            return stub != nullptr;
+        });
+        if (!stub) {
+            GCIV_LOG("StoryMissionGuard: mission start check not found (unknown game build)");
+            return;
+        }
 
         currentThread_ = reinterpret_cast<const uintptr_t*>(exe + 0x17B54DCu);
         stub_ = stub;

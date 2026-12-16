@@ -126,7 +126,8 @@ inline void TestRemoteAvatarStreamingPolicy(void (*Check)(bool, const char*)) {
     using Avatar = gciv::policy::RemoteAvatarStreamingPolicy;
     const uint32_t safeMemory = Avatar::kSafeHostVirtualMB;
     Check(Avatar::CanUseExactHostAvatar(true, true, safeMemory), "remoteAvatar.missionUsesResidentModel");
-    Check(!Avatar::CanUseExactHostAvatar(true, false, safeMemory + 800u), "remoteAvatar.missionKeepsFallbackForUnloadedModel");
+    Check(!Avatar::CanUseExactHostAvatar(true, false, Avatar::kMissionStreamVirtualMB - 1u), "remoteAvatar.missionKeepsFallbackForUnloadedModel");
+    Check(Avatar::CanUseExactHostAvatar(true, false, Avatar::kMissionStreamVirtualMB), "remoteAvatar.missionStreamsRealCharacterWithHeadroom");
     Check(!Avatar::CanUseExactHostAvatar(true, true, safeMemory - 1u), "remoteAvatar.residentModelStillRequiresSafeMemory");
     Check(Avatar::CanUseExactHostAvatar(false, false, safeMemory), "remoteAvatar.freeRoamCanStreamModel");
     Check(!Avatar::CanUseExactHostAvatar(false, false, safeMemory - 1u), "remoteAvatar.freeRoamHonorsMemoryFloor");

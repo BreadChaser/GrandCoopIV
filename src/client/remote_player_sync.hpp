@@ -324,6 +324,8 @@ public:
                 hostMission, missionModelResident, telem::GetAvailVirtualMB());
             if (!rp.fallbackToMp && needsAvatar && multiplayerModel && !useExactModel) {
                 // Avoid streaming a new MP model in a mission or under address space pressure.
+                telem::EmitEvent(net, lx, ly, lz, "AVATAR_STANDIN id=%u vm=%u m=%d", rp.playerId,
+                                 telem::GetAvailVirtualMB(), hostMission ? 1 : 0);
                 rp.fallbackToMp    = true;
                 rp.fallbackUntilMs = nowMs + 15000u;
             }

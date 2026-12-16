@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../shared/low_health_report_policy.hpp"
 #include "bug_report.hpp"
 #include "char_studio.hpp"
 #include "combat_coop_helper.hpp"
@@ -1060,8 +1061,7 @@ private:
             }
             if (curDead && !lastHostDead_) {
                 telem::EmitEvent(net, hlx, hly, hlz, "HOST_DIED enemies=%u m=%d", combatNear, curMission ? 1 : 0);
-            } else if (!curDead && curHp <= 135u && (lastHostLowHpMs_ == 0 || nowMs - lastHostLowHpMs_ >= 4000u)) {
-                lastHostLowHpMs_ = nowMs;
+            } else if (!curDead && policy::LowHealthReportPolicy::ShouldReport(lowHp_, curHp, nowMs)) {
                 telem::EmitEvent(net, hlx, hly, hlz, "HOST_LOW_HP hp=%u enemies=%u m=%d", curHp, combatNear, curMission ? 1 : 0);
             } else if (combatNear >= 4u && (lastHostCombatEvtMs_ == 0 || nowMs - lastHostCombatEvtMs_ >= 5000u)) {
                 lastHostCombatEvtMs_ = nowMs;
@@ -1277,7 +1277,7 @@ private:
     float    lastHostPosX_         = 0.0f, lastHostPosY_ = 0.0f, lastHostPosZ_ = 0.0f;
     uint32_t lastAutoRegroupMs_    = 0;
     uint32_t lastHostEventCheckMs_ = 0;
-    uint32_t lastHostLowHpMs_      = 0;
+    policy::LowHealthReportPolicy::State lowHp_{};
     uint32_t lastHostCombatEvtMs_  = 0;
     bool     lastHostMissionFlag_  = false;
 #if defined(GCIV_DEV_TELEMETRY)

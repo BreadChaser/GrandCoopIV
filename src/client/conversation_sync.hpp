@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../shared/exe_sites.hpp"
 #include "deep_telemetry.hpp"
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
@@ -21,7 +22,7 @@ namespace gciv {
 // ALL GTA IV scripted conversations AND mobile phone calls (including scripts
 // like spcellphone.sco & main.sco loaded before native hooks are installed).
 //
-// All offsets below verified in GTAIV.exe 1.2.0.59 (ImageBase 0x00400000):
+// All offsets below verified in GTAIV.exe 1.2.0.43 and 1.2.0.59 (ImageBase 0x00400000):
 //   g_ScriptedConversation = exeBase + 0x00E84A60 (readable span 0x32C2)
 //   +0x0008  uint8_t   m_bActive
 //   +0x000A  uint8_t   m_bIsMobilePhone
@@ -517,12 +518,15 @@ private:
         }
         const uintptr_t exe = IVHooks::Instance().GetExeBase();
         if (partnerAsm_.convId != playbackOwner_.Id() || !partnerAsm_.hostPaced || exe == 0u) return;
-        // In CE 1.2.0.59 this comparison gates advancement after the
-        // current sound ends. Keep the queued clip and engine preloading
-        // intact. A short rolling deadline also expires if ticks stop.
+        // This comparison gates advancement after the current sound ends.
+        // Keep the queued clip and engine preloading intact. A short
+        // rolling deadline also expires if ticks stop.
         constexpr uint8_t kDeadlineCompare[] = {0x39, 0xB3, 0xD8, 0x2B, 0x00, 0x00, 0x72, 0x08};
-        const auto* code = reinterpret_cast<const uint8_t*>(exe + 0x5A772Eu);
-        if (std::memcmp(code, kDeadlineCompare, sizeof(kDeadlineCompare)) != 0) return;
+        const bool knownBuild = exe_sites::FirstAccepted([&](const exe_sites::Build& build) {
+            const auto* code = reinterpret_cast<const uint8_t*>(exe + build.convDeadline);
+            return std::memcmp(code, kDeadlineCompare, sizeof(kDeadlineCompare)) == 0;
+        }) != nullptr;
+        if (!knownBuild) return;
         auto* base = reinterpret_cast<uint8_t*>(exe + kConvStructRva);
         int16_t nativeLine = -1;
         uint32_t deadline = 0;

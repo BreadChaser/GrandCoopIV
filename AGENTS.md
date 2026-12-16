@@ -22,6 +22,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `sync_policies.hpp` / `conversation_policy.hpp` / `remote_roster_policy.hpp` — pure,
     portable sync rules (snapshot interpolation, dedupe, wanted/radio/crash/conversation/
     seat/aim/roster policies). Must stay compilable by plain Linux g++.
+  - `exe_sites.hpp` — patched code addresses per supported game build (1.2.0.59 Steam first, then 1.2.0.43); users still check the bytes, so an unknown build leaves the feature off (`test_exe_sites.cpp`).
+  - `low_health_report_policy.hpp` — Host low-health telemetry reports new lows only (`test_low_health_report.cpp`).
   - `weapon_loadout_policy.hpp` — `@SYS:WPL:` Host loadout re-announce format and the Partner ledger of missing weapons (`test_weapon_loadout.cpp`).
   - `loadout_codec.hpp` — Partner weapon loadout model, `@SYS:LDO:`/`@SYS:LDS:` text codec, assembler, server-side `ConsumeClientLoadoutMsg`, and the `[Weapons]` ini section.
   - `persist_policy.hpp` — debounce and "safe to report" rules for saving a Partner's loadout and worn outfit on the server (`test_loadout_persist.cpp`).

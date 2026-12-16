@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../shared/exe_sites.hpp"
 #include "../shared/player_damage_policy.hpp"
 #include "iv_natives.hpp"
 #include "script_native_hook.hpp"
@@ -22,10 +23,13 @@ public:
     void Install() {
         const auto base = IVHooks::Instance().GetExeBase();
         if (!base) return;
-        // CE 1.2.0.43/59 CPhysical damage eligibility, called by the ped
-        // damage response calculator and by the other physics damage paths.
+        // CPhysical damage eligibility, called by the ped damage response
+        // calculator and by the other physics damage paths.
         static constexpr uint8_t damageSignature[] = {0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x6C, 0x85, 0xC0, 0x74, 0x13};
-        stub_ = InstallEntry(reinterpret_cast<uint8_t*>(base + 0x723BF0), damageSignature);
+        exe_sites::FirstAccepted([&](const exe_sites::Build& build) {
+            stub_ = InstallEntry(reinterpret_cast<uint8_t*>(base + build.damageCheck), damageSignature);
+            return stub_ != nullptr;
+        });
         if (stub_) {
             original_ = reinterpret_cast<CanDamage>(stub_->origHandler);
             InterlockedExchange(reinterpret_cast<volatile LONG*>(&stub_->detourFn),
@@ -35,7 +39,10 @@ public:
         // CExplosion::AddExplosion, the function called by ADD_EXPLOSION
         // (0xBD1D08) and by native projectile and vehicle explosions.
         static constexpr uint8_t blastSignature[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x81, 0xEC, 0x98};
-        blastStub_ = InstallEntry(reinterpret_cast<uint8_t*>(base + 0x6666D0), blastSignature);
+        exe_sites::FirstAccepted([&](const exe_sites::Build& build) {
+            blastStub_ = InstallEntry(reinterpret_cast<uint8_t*>(base + build.addExplosion), blastSignature);
+            return blastStub_ != nullptr;
+        });
         if (blastStub_) {
             originalBlast_ = reinterpret_cast<AddExplosion>(blastStub_->origHandler);
             InterlockedExchange(reinterpret_cast<volatile LONG*>(&blastStub_->detourFn),
