@@ -32,9 +32,9 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `remote_fall_policy.hpp` — debounced/capped/rate-limited replay of the sender's ragdoll and sunk-replica detection (`test_remote_fall.cpp`).
   - `ped_combat_policy.hpp` — partner hit attribution, kill follow-up, host damage, NPC retaliation bounds, and when a replica is collision-proof (seated in a car, ragdolling).
   - `player_damage_policy.hpp` — friendly-fire relay, respawn and damage-source rules.
-  - `wanted_policy.hpp` — share new partner wanted levels and reconcile host reductions.
+  - `wanted_policy.hpp` — Partner keeps no local wanted level (Host police are not synced); a new local rise is forwarded to the Host, then cleared.
   - `landmark_interior.hpp` — shared landmark locations and partner interior activation.
-  - `reinforcement_policy.hpp` — outdoor enemy marker checks and mission-wide co-op spawn limits.
+  - `reinforcement_policy.hpp` — outdoor enemy marker checks and mission-wide co-op spawn limits (cap 10 created and alive, none while wanted).
   - `ped_regroup_policy.hpp` — room recovery after character swaps and regroup, plus model request cleanup.
   - `vehicle_cleanup_policy.hpp` — keep occupied vehicles out of traffic cleanup.
   - `vehicle_playback.hpp` — interpolate signed speed, steering and bounded coasting.

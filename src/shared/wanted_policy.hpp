@@ -4,11 +4,13 @@
 
 namespace gciv::policy {
 
-// Only a new local rise above a stable host baseline can start a shared chase.
-// A falling host level must never bounce back from the partner's old stars.
+// The Host's world is authoritative: police are not synced peds, so a Partner that
+// shows stars runs its own dispatch and sees cops the Host does not have. The Partner
+// therefore keeps no local wanted level. Only a new local rise above a stable host
+// baseline is forwarded to the Host (who then owns the chase), and is cleared locally.
 class WantedPolicy {
 public:
-    enum class Action { Ignore, Clear, Match, RequestRise };
+    enum class Action { Ignore, Clear, RequestRise };
     Action Observe(uint32_t stamp, uint8_t host, uint32_t local, bool suppressed) {
         if (host > 6 || local > 6 || (seen_ && TimeDiffMs(stamp, stamp_) <= 0))
             return Action::Ignore;
@@ -19,8 +21,7 @@ public:
         previousHost_ = host;
         previousLocal_ = local;
         if (rise) return Action::RequestRise;
-        if (host == local || (host && suppressed)) return Action::Ignore;
-        return host ? Action::Match : Action::Clear;
+        return local ? Action::Clear : Action::Ignore;
     }
 
     static bool AcceptRise(uint32_t now, uint32_t stamp, uint32_t current,

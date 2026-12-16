@@ -11,6 +11,7 @@ static int failures = 0;
 int main() {
     CHECK(LogRelayPolicy::ShouldRelay("RemoteProtagonist: fallback (neutral pad unavailable)"));
     CHECK(LogRelayPolicy::ShouldRelay("Loader update: ASI current"));
+    CHECK(LogRelayPolicy::ShouldRelay("Mission camera: host view not shown (paused)"));
     CHECK(!LogRelayPolicy::ShouldRelay("WorldSync: Spawned remote ped"));
     CHECK(!LogRelayPolicy::ShouldRelay(nullptr));
 

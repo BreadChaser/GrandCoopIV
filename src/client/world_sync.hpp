@@ -452,7 +452,7 @@ public:
             iv::SetTimeOfDay(ws.hour, ws.minute);
         }
 
-        // Apply wanted level when the local clear-wanted grace period permits it.
+        // Partner never keeps a local wanted level (see WantedPolicy): the Host's police are not synced.
         iv::Player pid = iv::GetPlayerId();
         uint32_t curWanted = 0;
         iv::StoreWantedLevel(pid, &curWanted);
@@ -468,11 +468,9 @@ public:
             cmd.flag = static_cast<uint8_t>(curWanted);
             std::memcpy(cmd.text, "@SYS:WANT", sizeof("@SYS:WANT"));
             net.SendReliable(MsgType::CoopCmd, cmd);
+            iv::ClearWantedLevel(pid); // Host owns the chase; no local dispatch here.
         } else if (action == Action::Clear) {
             iv::ClearWantedLevel(pid);
-        } else if (action == Action::Match) {
-            iv::AlterWantedLevel(pid, ws.wantedLevel);
-            iv::ApplyWantedLevelChangeNow(pid);
         }
 
         // Sync mission blips cleanly

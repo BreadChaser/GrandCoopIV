@@ -21,7 +21,7 @@ struct LogRelayPolicy {
     static bool ShouldRelay(const char* line) {
         if (!line) return false;
         static const char* const kPrefixes[] = {
-            "RemoteProtagonist", "Loader update", "FirstPerson", "Loader: Payload", "Payload: Grand Coop IV",
+            "RemoteProtagonist", "Loader update", "FirstPerson", "Loader: Payload", "Payload: Grand Coop IV", "Mission camera",
         };
         for (const char* p : kPrefixes) {
             if (std::strncmp(line, p, std::strlen(p)) == 0) return true;

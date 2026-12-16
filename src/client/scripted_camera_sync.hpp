@@ -107,7 +107,9 @@ private:
                      iv::Camera ignoredLocalCam) {
         const bool blocked = !enabled || scene.blocksPlayback || paused || !iv::IsScreenFadedIn() ||
                              remotePose_.episode != LocalEpisode();
+        const bool hadPose = remotePose_.active != 0;
         if (!Policy::KeepPose(remotePose_, nowMs - receivedMs_, blocked)) {
+            if (hadPose) LogWhy(blocked ? (!enabled ? 1 : scene.blocksPlayback ? 2 : paused ? 3 : 4) : 5);
             ReleaseCamera(scene.preservesNativeCamera);
             return;
         }
@@ -124,9 +126,11 @@ private:
                                    (camera_ == 0 || (draw != 0 && draw != camera_)) &&
                                    (ignoredLocalCam == 0 || draw != ignoredLocalCam);
         if (!Policy::CanView(remotePose_, nowMs - receivedMs_, x, y, z, false, foreignCamera)) {
+            LogWhy(foreignCamera ? 6 : 7);
             ReleaseCamera(false);
             return;
         }
+        whyLogged_ = 0;
 
         const bool starting = !iv::DoesCamExist(camera_);
         if (starting) {
@@ -152,6 +156,16 @@ private:
         }
     }
 
+    // Why a Host scripted view is not shown here (relayed to the server log, once per reason).
+    void LogWhy(int why) {
+        if (why == whyLogged_) return;
+        whyLogged_ = why;
+        static const char* const kText[] = {"", "disabled", "native scene or regroup", "paused",
+                                            "screen not faded in or other episode", "pose expired",
+                                            "local script camera active", "out of view range"};
+        GCIV_LOG("Mission camera: host view not shown (%s)", kText[why]);
+    }
+
     void ReleaseCamera(bool preserveLocalCamera) {
         const iv::Camera owned = camera_;
         camera_ = 0;
@@ -173,6 +187,7 @@ private:
     iv::Camera camera_ = 0;
     bool poseChanged_ = false;
     bool broadcasting_ = false;
+    int whyLogged_ = 0;
 };
 
 } // namespace gciv

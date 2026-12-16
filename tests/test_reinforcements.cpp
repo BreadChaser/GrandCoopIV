@@ -13,6 +13,10 @@ int main() {
     assert(!R::Allowance(20, 10, 20));
     assert(R::Allowance(5, 0, 69) == 1);
     assert(!R::Allowance(5, 0, 70));
+    assert(!R::Allowance(5, 0, 20, 0, 1));   // police chase: no clones
+    assert(!R::Allowance(15, 2, 20, 10));    // alive extras at the cap
+    assert(R::Allowance(15, 2, 20, 9) == 1); // never exceed 10 alive
+    assert(R::Allowance(15, 2, 20, 4) == 2);
     gciv::WorldStatePayload w{};
     w.timestampMs = 100;
     w.blipCount = 1;

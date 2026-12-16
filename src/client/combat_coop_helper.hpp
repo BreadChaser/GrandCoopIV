@@ -88,6 +88,19 @@ public:
         uint32_t interior = 0;
         iv::GetInteriorFromChar(localPed, &interior);
         if (interior) return;
+        uint32_t wanted = 0;
+        iv::StoreWantedLevel(iv::GetPlayerId(), &wanted);
+        if (wanted) return; // cops are not mission enemies; never clone them
+        // Forget extras that are gone so reused handles are not mistaken for clones.
+        hostReinforcementPeds_.erase(
+            std::remove_if(hostReinforcementPeds_.begin(), hostReinforcementPeds_.end(),
+                           [](iv::Ped p) {
+                if (!iv::DoesCharExist(p)) return true;
+                if (!iv::IsCharDead(p)) return false;
+                iv::MarkCharAsNoLongerNeeded(&p);
+                return true;
+            }),
+            hostReinforcementPeds_.end());
         float hx, hy, hz;
         iv::GetCharCoordinates(localPed, &hx, &hy, &hz);
         std::vector<iv::Ped> players;
@@ -119,7 +132,8 @@ public:
             if (policy::AimShootAnimPolicy::IsRangedFirearm(item)) originals.push_back(p);
         }
         size_t allowance = policy::Reinforcements::Allowance(
-            originals.size(), hostScaledEnemies_.size(), all.size());
+            originals.size(), hostScaledEnemies_.size(), all.size(),
+            hostReinforcementPeds_.size(), wanted);
         for (auto src : originals) {
             if (!allowance) break;
             if (!hostScaledEnemies_.count(src) && SpawnExtra(src, localPed)) {
