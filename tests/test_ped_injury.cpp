@@ -37,4 +37,15 @@ int main() {
     assert(!P::ShouldLogUnattributed(5000, 5000 + P::kUnattributedLogMs - 1));
     assert(P::ShouldLogUnattributed(5000, 5000 + P::kUnattributedLogMs));
     assert(P::WantCollisionProof(true) && !P::WantCollisionProof(false));
+
+    // Host side of a Partner hit: only a live, mapped original takes it; every other case is a
+    // named drop (logged), so a lost partner kill always has a reason in the Host log.
+    using H = P::HostHit;
+    assert(P::ClassifyHostHit(false, 22, true, true, false) == H::Apply);
+    assert(P::ClassifyHostHit(true, 22, true, true, false) == H::Ignore);
+    assert(P::ClassifyHostHit(false, 0, true, true, false) == H::Ignore);
+    assert(P::ClassifyHostHit(false, 22, false, false, false) == H::NotMapped);
+    assert(P::ClassifyHostHit(false, 22, true, false, false) == H::Gone);
+    assert(P::ClassifyHostHit(false, 22, true, true, true) == H::AlreadyDead);
+    assert(P::HostHitText(H::Gone)[0] != '\0');
 }

@@ -558,7 +558,15 @@ public:
     }
 
     void OnEntityDamage(const EntityDamagePayload& dmg, bool isHost) {
-        if (cutscene_.AnyActive() || !dmg.targetNetId || dmg.damage <= 0) return;
+#if defined(GCIV_DEV_TELEMETRY)
+        if (isHost && !dmg.isVehicle)
+            GCIV_LOG("Combat: Host received partner %u hit net=%u damage=%d", dmg.attackerPlayerId,
+                     dmg.targetNetId, static_cast<int>(dmg.damage));
+#endif
+        if (cutscene_.AnyActive() || !dmg.targetNetId || dmg.damage <= 0) {
+            LogDroppedHit(dmg, policy::PedCombatPolicy::HostHitText(policy::PedCombatPolicy::HostHit::Ignore));
+            return;
+        }
         if (!isHost && (!dmg.isVehicle || dmg.damage > 1000)) return;
         if (dmg.isVehicle) {
             iv::Vehicle v = GetLocalVehicleByNetId(dmg.targetNetId, isHost);
@@ -588,24 +596,38 @@ public:
                 }
             }
         } else {
+            using CP = policy::PedCombatPolicy;
             auto it = pedSync_.HostPedNetToHandle().find(dmg.targetNetId);
-            if (it != pedSync_.HostPedNetToHandle().end() && iv::DoesCharExist(it->second)) {
-                iv::Ped p = it->second;
-                if (!iv::IsCharDead(p)) {
-                    uint32_t hp = 0;
-                    iv::GetCharHealth(p, &hp);
-                    const uint32_t hitPoints = policy::PedCombatPolicy::DamageOnHost(dmg, hp);
-                    iv::DamageChar(p, hitPoints, false);
-#if defined(GCIV_DEV_TELEMETRY)
-                    uint32_t after = 0;
-                    iv::GetCharHealth(p, &after);
-                    GCIV_LOG("Combat: partner %u hit original net=%u hp=%u->%u damage=%u lethal=%u",
-                             dmg.attackerPlayerId, dmg.targetNetId, hp, after, hitPoints,
-                             static_cast<unsigned>(dmg.isHeadshot));
-#endif
-                }
+            const bool mapped = it != pedSync_.HostPedNetToHandle().end();
+            const iv::Ped p = mapped ? it->second : 0;
+            const bool exists = mapped && iv::DoesCharExist(p);
+            const auto verdict = CP::ClassifyHostHit(false, dmg.damage, mapped, exists,
+                                                     exists && iv::IsCharDead(p));
+            if (verdict != CP::HostHit::Apply) {
+                LogDroppedHit(dmg, CP::HostHitText(verdict));
+                return;
             }
+            uint32_t hp = 0;
+            iv::GetCharHealth(p, &hp);
+            const uint32_t hitPoints = CP::DamageOnHost(dmg, hp);
+            iv::DamageChar(p, hitPoints, false);
+#if defined(GCIV_DEV_TELEMETRY)
+            uint32_t after = 0;
+            iv::GetCharHealth(p, &after);
+            GCIV_LOG("Combat: partner %u hit original net=%u hp=%u->%u damage=%u lethal=%u",
+                     dmg.attackerPlayerId, dmg.targetNetId, hp, after, hitPoints,
+                     static_cast<unsigned>(dmg.isHeadshot));
+#endif
         }
+    }
+
+    static void LogDroppedHit(const EntityDamagePayload& dmg, const char* why) {
+#if defined(GCIV_DEV_TELEMETRY)
+        GCIV_LOG("Combat: partner %u hit on net=%u DROPPED on Host: %s (damage=%d)",
+                 dmg.attackerPlayerId, dmg.targetNetId, why, static_cast<int>(dmg.damage));
+#else
+        (void)dmg; (void)why;
+#endif
     }
 
     void OnPlayerHit(const PlayerHitPayload& hit, uint32_t senderId, uint32_t nowMs) {

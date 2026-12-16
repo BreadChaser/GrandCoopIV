@@ -59,6 +59,26 @@ struct PedCombatPolicy {
                !IsRecent(lethalHitMs, nowMs, kKillFollowMs);
     }
 
+    // What the Host does with a Partner hit on an original ped. Everything but Apply is a dropped
+    // hit and is logged with the reason (telemetry) so a lost kill is never silent.
+    enum class HostHit { Apply, Ignore, NotMapped, Gone, AlreadyDead };
+    static HostHit ClassifyHostHit(bool cutsceneActive, int damage, bool mapped, bool exists, bool dead) {
+        if (cutsceneActive || damage <= 0) return HostHit::Ignore;
+        if (!mapped) return HostHit::NotMapped;
+        if (!exists) return HostHit::Gone;
+        return dead ? HostHit::AlreadyDead : HostHit::Apply;
+    }
+    static constexpr const char* HostHitText(HostHit h) {
+        switch (h) {
+            case HostHit::Apply: return "applied";
+            case HostHit::Ignore: return "cutscene active or empty hit";
+            case HostHit::NotMapped: return "net id not mapped to an original ped";
+            case HostHit::Gone: return "original ped no longer exists";
+            case HostHit::AlreadyDead: return "original ped already dead";
+        }
+        return "";
+    }
+
     static uint32_t DamageOnHost(const EntityDamagePayload& hit, uint32_t hostHealth) {
         if (hit.damage <= 0) return 0;
         // Legacy clients use this bit for inferred headshots. It requests a
