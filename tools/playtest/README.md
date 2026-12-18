@@ -18,6 +18,22 @@ $R key MissionHost click 5         # mouse wheel: next weapon
 $R stop; $R clean
 ```
 
+## Fast autopilot (`autopilot.py`)
+
+Drives both clients at real-time speed and prints an audit summary (`ANIM` mismatches,
+copy teleports, `RemoteSeat:` warnings, `RoomShare:`, aimshot results, dropped hits,
+crashes/disconnects). Rig audio is muted by default (`GCIV_RIG_MUTE=1`; pass
+`GCIV_RIG_MUTE=0` to hear it).
+
+```bash
+# 90-second deterministic 2-client smoke suite (connect, walk, car/F8, seat swap, combat arena):
+python3 tools/playtest/autopilot.py --mode smoke
+
+# Vision-guided story mission runner (defaults to local llmaster Qwen4-35B vision, $0 quota;
+# pass --api-base / --model / --api-key for Gemini/GPT via CLIProxyAPI, or --no-vision):
+python3 tools/playtest/autopilot.py --mode mission --steps 20
+```
+
 - `GCIV_RIG` (default `/tmp/gciv-rig`) holds profiles (~1 GB), `raw/` logs and
   `captures/`. Run `clean` and delete it when finished: the disk is nearly full.
 - Logs: `raw/host-plugin.log`, `raw/partner-plugin.log`, `raw/server.log`.

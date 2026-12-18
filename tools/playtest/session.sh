@@ -50,8 +50,13 @@ launch() (
   printf '%s\n' "$XDG_RUNTIME_DIR" > "$TEST_PROFILE/runtime-dir"
   chmod 700 "$XDG_RUNTIME_DIR"
   export PATH="/usr/games:$PATH"; unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
-  export PULSE_SERVER=unix:/run/user/1000/pulse/native PULSE_PROP="application.name=$role"
-  export PIPEWIRE_REMOTE=/run/user/1000/pipewire-0
+  if [[ "${GCIV_RIG_MUTE:-1}" == "1" ]]; then
+    export PULSE_SERVER=/nonexistent SDL_AUDIODRIVER=dummy
+    unset PIPEWIRE_REMOTE
+  else
+    export PULSE_SERVER=unix:/run/user/1000/pulse/native PULSE_PROP="application.name=$role"
+    export PIPEWIRE_REMOTE=/run/user/1000/pipewire-0
+  fi
   exec nice -n 10 /usr/games/gamescope --backend headless -w 960 -h 600 -r 45 --force-windows-fullscreen -- "$here/play-role.sh"
 )
 launch MissionHost > "$root/raw/host-proton.log" 2>&1 & pids+=($!)
