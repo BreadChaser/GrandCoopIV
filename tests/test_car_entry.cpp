@@ -28,6 +28,10 @@ int main() {
     assert(!C::WantsCar(PF_ENTERING_CAR | PF_IN_CUTSCENE));
     assert(C::EntryOnly(PF_ENTERING_CAR));
     assert(!C::EntryOnly(PF_ENTERING_CAR | PF_IN_VEHICLE));
+    assert(C::WaitingForVehicle(PF_IN_VEHICLE, 350));
+    assert(!C::WaitingForVehicle(PF_IN_VEHICLE, 0));
+    assert(!C::WaitingForVehicle(PF_IN_VEHICLE | PF_EXITING_CAR, 350));
+    assert(!C::WaitingForVehicle(PF_ENTERING_CAR, 350));
     // The new bits stay clear of every bit protocol.hpp defines.
     assert((PF_ENTERING_CAR & (PF_RELOADING * 2 - 1)) == 0 && (PF_EXITING_CAR & (PF_RELOADING * 2 - 1)) == 0);
 

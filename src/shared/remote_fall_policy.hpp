@@ -22,6 +22,30 @@ struct RemoteFallPolicy {
     static constexpr float    kSunkBelowM  = 1.2f;
     // Collision relax is off for this long after a replica was found sunk.
     static constexpr uint32_t kRelaxBlockMs = 1500;
+    // Unwanted local Euphoria ragdoll (spawn overlap, passing traffic) when the sender is
+    // standing/walking normally: wait briefly, then stand the replica back up (rate-limited).
+    static constexpr uint32_t kUnwantedRagdollRecoverMs  = 450;
+    static constexpr uint32_t kUnwantedRagdollCooldownMs = 1200;
+
+    struct UnwantedRagdoll {
+        uint32_t sinceMs   = 0;
+        uint32_t lastFixMs = 0;
+
+        void Reset() { *this = {}; }
+
+        bool Update(bool pedRagdoll, bool allowRagdoll, uint32_t nowMs) {
+            if (!pedRagdoll || allowRagdoll) {
+                sinceMs = 0;
+                return false;
+            }
+            if (sinceMs == 0) sinceMs = nowMs ? nowMs : 1u;
+            if (TimeDiffMs(nowMs, sinceMs) < static_cast<int32_t>(kUnwantedRagdollRecoverMs)) return false;
+            if (lastFixMs != 0 && TimeDiffMs(nowMs, lastFixMs) < static_cast<int32_t>(kUnwantedRagdollCooldownMs)) return false;
+            lastFixMs = nowMs ? nowMs : 1u;
+            sinceMs   = 0;
+            return true;
+        }
+    };
 
     // Replays the sender's PF_RAGDOLL/PF_DEAD state: bounded, debounced, rate-limited.
     struct RagdollGate {

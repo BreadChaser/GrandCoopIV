@@ -55,5 +55,23 @@ int main() {
     assert(!F::RelaxBlocked(0, 1000));
     assert(F::RelaxBlocked(2500, 1000));
     assert(!F::RelaxBlocked(2500, 2500));
+
+    // Unwanted local ragdoll recovery: waits for threshold, respects cooldown, ignores allowed falls.
+    {
+        F::UnwantedRagdoll u;
+        assert(!u.Update(true, true, 1000));  // allowed ragdoll never triggers recovery
+        assert(!u.Update(true, true, 5000));
+        assert(!u.Update(true, false, 6000)); // starts timer
+        assert(!u.Update(true, false, 6000 + F::kUnwantedRagdollRecoverMs - 1));
+        assert(u.Update(true, false, 6000 + F::kUnwantedRagdollRecoverMs)); // recovers
+        // Immediately ragdolling again is held off by cooldown even past recover threshold
+        assert(!u.Update(true, false, 6000 + F::kUnwantedRagdollRecoverMs + 50));
+        assert(!u.Update(true, false, 6000 + F::kUnwantedRagdollRecoverMs + F::kUnwantedRagdollRecoverMs + 50));
+        assert(u.Update(true, false, 6000 + F::kUnwantedRagdollRecoverMs + F::kUnwantedRagdollCooldownMs));
+        // Standing back up resets the timer
+        assert(!u.Update(false, false, 9000));
+        assert(!u.Update(true, false, 9100));
+        assert(!u.Update(true, false, 9100 + F::kUnwantedRagdollRecoverMs - 10));
+    }
     return 0;
 }

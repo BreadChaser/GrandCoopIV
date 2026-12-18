@@ -50,15 +50,27 @@ launch() (
   printf '%s\n' "$XDG_RUNTIME_DIR" > "$TEST_PROFILE/runtime-dir"
   chmod 700 "$XDG_RUNTIME_DIR"
   export PATH="/usr/games:$PATH"; unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
-  if [[ "${GCIV_RIG_MUTE:-1}" == "1" ]]; then
-    export PULSE_SERVER=/nonexistent SDL_AUDIODRIVER=dummy
-    unset PIPEWIRE_REMOTE
-  else
-    export PULSE_SERVER=unix:/run/user/1000/pulse/native PULSE_PROP="application.name=$role"
-    export PIPEWIRE_REMOTE=/run/user/1000/pipewire-0
-  fi
+  export PULSE_SERVER=unix:/run/user/1000/pulse/native PULSE_PROP="application.name=$role"
+  export PIPEWIRE_REMOTE=/run/user/1000/pipewire-0
   exec nice -n 10 /usr/games/gamescope --backend headless -w 960 -h 600 -r 45 --force-windows-fullscreen -- "$here/play-role.sh"
 )
+if [[ "${GCIV_RIG_MUTE:-1}" == "1" ]] && command -v pactl >/dev/null 2>&1; then
+  (
+    export PULSE_SERVER=unix:/run/user/1000/pulse/native
+    while [[ ! -e "$root/stop" ]]; do
+      pactl list sink-inputs 2>/dev/null | awk '
+        /^Sink Input #/ { id = substr($3, 2); muted = 0; match_app = 0 }
+        /Mute: yes/ { muted = 1 }
+        /application\.name = "(Grand Theft Auto IV|MissionHost|MissionPartner)"/ { match_app = 1 }
+        /^$/ { if (match_app && !muted && id != "") print id; id = "" }
+        END { if (match_app && !muted && id != "") print id }
+      ' | while read -r sid; do
+        pactl set-sink-input-mute "$sid" 1 2>/dev/null || true
+      done
+      sleep 1
+    done
+  ) & pids+=($!)
+fi
 launch MissionHost > "$root/raw/host-proton.log" 2>&1 & pids+=($!)
 for _ in $(seq 1 40); do [[ -s "$root/MissionHost/display" ]] && break; sleep 0.25; done
 launch MissionPartner > "$root/raw/partner-proton.log" 2>&1 & pids+=($!)

@@ -39,6 +39,12 @@ struct CarEntryPolicy {
     static bool EntryOnly(uint32_t flags) {
         return (flags & PF_IN_VEHICLE) == 0 && (flags & PF_ENTERING_CAR) != 0;
     }
+
+    // Sender is seated in a synced vehicle that has not streamed in on this screen yet:
+    // keep the copy tracking the vehicle pose instead of sprinting on foot and snapping.
+    static bool WaitingForVehicle(uint32_t flags, uint32_t vehNetId) {
+        return (flags & PF_IN_VEHICLE) != 0 && (flags & PF_EXITING_CAR) == 0 && vehNetId != 0;
+    }
 };
 
 } // namespace gciv::policy

@@ -64,6 +64,7 @@ struct RemotePlayer {
     bool               loadCollisionActive = false;
     bool               loggedFirstState = false;
     uint32_t           seatMissNet = 0;   // car net id last reported missing on this screen
+    uint32_t           seatMissSinceMs = 0; // when the current missing car first went missing
     uint32_t           seatBlockNet = 0;  // car net id whose seat was last reported taken
     uint32_t           lastDiagLogMs = 0;
     uint32_t           appliedProfileVer = 0;
@@ -79,6 +80,7 @@ struct RemotePlayer {
     bool               lastClimbing        = false;
     uint32_t           ragdollTaskMs       = 0;
     policy::RemoteFallPolicy::RagdollGate ragdollGate;
+    policy::RemoteFallPolicy::UnwantedRagdoll unwantedRagdoll;
     uint32_t           relaxBlockedUntilMs = 0;
     uint32_t           coverTaskMs         = 0;
     policy::ProtagonistWalkWatch walkWatch;
@@ -572,6 +574,9 @@ public:
                 rp.lastWalkTaskMs    = 0;
                 rp.ragdollTaskMs     = 0;
                 rp.ragdollGate.Reset();
+                rp.unwantedRagdoll.Reset();
+                rp.seatMissNet       = 0;
+                rp.seatMissSinceMs   = 0;
                 rp.relaxBlockedUntilMs = 0;
                 rp.coverTaskMs       = 0;
                 rp.lastCollisionRelaxed = false;
@@ -624,6 +629,7 @@ public:
                 rp.walkWatch.Reset();
                 rp.ragdollTaskMs = 0;
                 rp.ragdollGate.Reset();
+                rp.unwantedRagdoll.Reset();
                 ClearCarEnter(rp, false);
                 rp.carExitAnimStartMs = 0;
                 const auto car = FindTargetVehicle(rp.state, isHost);
@@ -635,8 +641,10 @@ public:
                 }
                 continue;
             }
-            if (UpdateRagdoll(rp, nowMs) ||
-                (rp.playerHitReactionEnd != 0 && policy::TimeDiffMs(rp.playerHitReactionEnd, nowMs) > 0)) {
+            const bool hitReacting = rp.playerHitReactionEnd != 0 &&
+                policy::TimeDiffMs(rp.playerHitReactionEnd, nowMs) > 0;
+            if (hitReacting) rp.unwantedRagdoll.Reset();
+            if (UpdateRagdoll(rp, nowMs, hitReacting) || hitReacting) {
                 rp.walkWatch.Reset();
                 continue;
             }
@@ -1010,7 +1018,7 @@ private:
         iv::SetCharMoveAnimSpeedMultiplier(rp.ped, mult);
     }
 
-    static bool UpdateRagdoll(RemotePlayer& rp, uint32_t nowMs) {
+    static bool UpdateRagdoll(RemotePlayer& rp, uint32_t nowMs, bool hitReacting) {
         const uint32_t f = rp.state.flags;
         // The sender's ragdoll flag is debounced, capped per fall and rate-limited so a long or
         // flickering flag cannot loop fall / get-up on the replica.
@@ -1019,8 +1027,21 @@ private:
         if ((f & PF_IN_VEHICLE) != 0) rp.ragdollGate.Reset();
         if (!hold) {
             rp.ragdollTaskMs = 0;
+            const bool allowRagdoll = hitReacting || (f & (PF_IN_VEHICLE | PF_RAGDOLL | PF_DEAD)) != 0 ||
+                iv::IsCharInAnyCar(rp.ped);
+            if (rp.unwantedRagdoll.Update(iv::IsPedRagdoll(rp.ped), allowRagdoll, nowMs)) {
+                const auto target = SamplePose(rp, nowMs);
+                iv::ClearCharTasksImmediately(rp.ped);
+                iv::SetCharCoordinatesNoOffset(rp.ped, target.posX, target.posY, target.posZ);
+                iv::SetCharHeading(rp.ped, target.heading);
+                WakePhysics(rp.ped);
+                rp.lastWalkTaskMs = 0;
+                rp.coverTaskMs = 0;
+                rp.lastAimMode = policy::AimShootAnimPolicy::Mode::Idle;
+            }
             return false;
         }
+        rp.unwantedRagdoll.Reset();
 
         if (rp.ragdollTaskMs == 0) {
             ClearCarEnter(rp, false);
@@ -1069,14 +1090,32 @@ private:
             ClearCarEnter(rp, true);
         }
         if (v == 0) {
-            if (policy::CarEntryPolicy::WantsCar(rp.state.flags) && rp.state.vehNetId != rp.seatMissNet) {
-                rp.seatMissNet = rp.state.vehNetId;
-                GCIV_LOG("RemoteSeat: id=%u wants car net=%u seat=%d, which this screen does not have",
-                         rp.playerId, rp.state.vehNetId, seat);
+            if (policy::CarEntryPolicy::WantsCar(rp.state.flags)) {
+                if (rp.seatMissSinceMs == 0) rp.seatMissSinceMs = nowMs ? nowMs : 1u;
+                if (rp.state.vehNetId != rp.seatMissNet &&
+                    policy::TimeDiffMs(nowMs, rp.seatMissSinceMs) >= 1500) {
+                    rp.seatMissNet = rp.state.vehNetId;
+                    GCIV_LOG("RemoteSeat: id=%u wants car net=%u seat=%d, which this screen does not have",
+                             rp.playerId, rp.state.vehNetId, seat);
+                }
+            } else {
+                rp.seatMissSinceMs = 0;
+            }
+            if (policy::CarEntryPolicy::WaitingForVehicle(rp.state.flags, rp.state.vehNetId)) {
+                ClearCarEnter(rp, false);
+                rp.carExitAnimStartMs = 0;
+                rp.lastWalkTaskMs = 0;
+                rp.coverTaskMs = 0;
+                rp.lastAimMode = policy::AimShootAnimPolicy::Mode::Idle;
+                const auto target = SamplePose(rp, nowMs);
+                iv::SetCharCoordinatesNoOffset(rp.ped, target.posX, target.posY, target.posZ);
+                iv::SetCharHeading(rp.ped, target.heading);
+                return true;
             }
             return false;
         }
         rp.seatMissNet = 0;
+        rp.seatMissSinceMs = 0;
 
         if (rp.carExitAnimStartMs != 0) {
             iv::ClearCharTasks(rp.ped);
