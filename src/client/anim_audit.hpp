@@ -49,6 +49,19 @@ public:
             P::Observed seen{iv::IsCharInAnyCar(rp.ped), iv::IsCharDucking(rp.ped), iv::IsCharInAir(rp.ped),
                              iv::IsPedInCover(rp.ped), iv::IsPedRagdoll(rp.ped), iv::IsCharDead(rp.ped),
                              std::hypot(vx, vy)};
+#ifdef GCIV_PLAYTEST
+            float px = 0, py = 0, pz = 0;
+            iv::GetCharCoordinates(rp.ped, &px, &py, &pz);
+            float ph = 0;
+            iv::GetCharHeading(rp.ped, &ph);
+            const float real = std::hypot(st.velX, st.velY);
+            if (real > 0.3f || seen.speed > 0.3f || seen.ragdoll) {
+                GCIV_LOG("Motion: id=%u real=%.1f copy=%.1f off=%.2f mode=%u mult=%.2f rag=%d/%d hd=%.0f/%.0f orders=%u d=(%.1f,%.1f) f=%X", kv.first, real,
+                         seen.speed, std::hypot(px - st.posX, py - st.posY), rp.lastWalkMode, rp.moveMult,
+                         (st.flags & PF_RAGDOLL) ? 1 : 0, seen.ragdoll ? 1 : 0, st.heading, ph, rp.walkOrders,
+                         px - st.posX, py - st.posY, st.flags);
+            }
+#endif
             if (seen.inCar) {
                 iv::Vehicle car = 0;
                 iv::StoreCarCharIsInNoSave(rp.ped, &car);
