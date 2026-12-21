@@ -60,14 +60,19 @@ struct RemoteCatchupPolicy {
 
     // Player stopped with the copy a step or so off: slide it the rest of the way while its stop
     // animation plays. Ordered to walk there, it turned round and walked back after every sprint.
+    // Only for a moment: a copy blocked by a car or a wall otherwise kept shoving until it fell over.
+    static constexpr unsigned kSettleMs = 900;
     static constexpr float kSettleMinM = 0.12f;
     static constexpr float kSettleMaxM = 1.6f;
     static constexpr float kSettleGain = 5.0f;
     static constexpr float kSettleMaxMps = 2.5f;
-    static bool Settles(float speed, float distance) { return speed <= 0.35f && distance <= kSettleMaxM; }
-    static bool SettleVelocity(float speed, float errX, float errY, float& outX, float& outY) {
+    static bool Stopped(float speed) { return speed <= 0.35f; }
+    static bool Settles(float speed, float distance, unsigned sinceStopMs) {
+        return Stopped(speed) && distance <= kSettleMaxM && sinceStopMs < kSettleMs;
+    }
+    static bool SettleVelocity(float speed, float errX, float errY, unsigned sinceStopMs, float& outX, float& outY) {
         const float err = std::hypot(errX, errY);
-        if (!Settles(speed, err) || err < kSettleMinM) return false;
+        if (!Settles(speed, err, sinceStopMs) || err < kSettleMinM) return false;
         const float v = std::min(kSettleGain * err, kSettleMaxMps) / err;
         outX = errX * v;
         outY = errY * v;

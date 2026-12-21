@@ -83,6 +83,7 @@ struct RemotePlayer {
     uint32_t           coverTaskMs         = 0;
     uint32_t           walkStartMs         = 0; // waiting for the gait before the first go-to order
     uint32_t           walkOrders          = 0;
+    uint32_t           lastMovingMs        = 0; // the player last moved on foot
     policy::ProtagonistWalkWatch walkWatch;
     uint32_t           lastWalkTaskMs      = 0;
     uint32_t           lastWalkMode        = 0;
@@ -838,6 +839,7 @@ private:
         float d = Math::Dist3D(cx, cy, cz, target.posX, target.posY, target.posZ);
         float dz = std::fabs(cz - target.posZ);
         float speed = std::sqrt(rp.state.velX * rp.state.velX + rp.state.velY * rp.state.velY);
+        if (!policy::RemoteCatchupPolicy::Stopped(speed)) rp.lastMovingMs = nowMs;
         using ASP = policy::AimShootAnimPolicy;
         const auto wantAimMode = ASP::DesiredMode(false, wantRemAim, wantRemShoot, desiredRemWep);
         const bool gunCombat   = (wantAimMode != ASP::Mode::Idle);
@@ -923,7 +925,7 @@ private:
 
         if (gunCombat) {
             // The aim task holds the pose but never walks: move the copy along with the player.
-            if (!snap && !inAir && d <= 3.2f) CarryCopy(rp, target, speed, cx, cy);
+            if (!snap && !inAir && d <= 3.2f) CarryCopy(rp, nowMs, target, speed, cx, cy);
             if (aimAct == ASP::Action::IssueShoot) {
                 rp.lastTaskMs     = (nowMs != 0u) ? nowMs : 1u;
                 rp.lastWalkTaskMs = 0;
@@ -968,8 +970,8 @@ private:
                 }
             } else if (!climbingNow) {
                 using Anim = policy::RemoteAnimPolicy;
-                const bool settles = policy::RemoteCatchupPolicy::Settles(speed, d);
-                if (!snap && (inAir || settles)) CarryCopy(rp, target, speed, cx, cy);
+                const bool settles = policy::RemoteCatchupPolicy::Settles(speed, d, nowMs - rp.lastMovingMs);
+                if (!snap && (inAir || settles)) CarryCopy(rp, nowMs, target, speed, cx, cy);
                 const auto task = Anim::SelectFootTask(rp.spawnedModel == iv::Models::PLAYER_NIKO,
                     rp.state.flags, speed, settles ? 0.0f : d, lift || snap, rp.lastWalkTaskMs || aimAct == ASP::Action::ClearToIdle);
                 if (task == Anim::FootTask::Walk) {
@@ -1013,7 +1015,7 @@ private:
                 iv::SetCharHeading(rp.ped, Math::LerpAngleDeg(h, course, 1.0f - std::exp(-Catchup::kTurnRate * dt)));
             }
         }
-        CarryCopy(rp, target, speed, px, py);
+        CarryCopy(rp, nowMs, target, speed, px, py);
         if (needTask) {
             ++rp.walkOrders;
             rp.lastWalkTaskMs = nowMs;
@@ -1026,11 +1028,12 @@ private:
     }
 
     // Moves the copy with the player whatever its own animation does (see CarryVelocity).
-    static void CarryCopy(RemotePlayer& rp, const ext::RemotePlayerPose& target, float speed, float x, float y) {
+    static void CarryCopy(RemotePlayer& rp, uint32_t nowMs, const ext::RemotePlayerPose& target, float speed,
+                          float x, float y) {
         using Catchup = policy::RemoteCatchupPolicy;
         const float ex = target.posX - x, ey = target.posY - y;
         float vx = 0, vy = 0, vz = 0, nx = 0, ny = 0;
-        if (Catchup::SettleVelocity(speed, ex, ey, nx, ny) ||
+        if (Catchup::SettleVelocity(speed, ex, ey, nowMs - rp.lastMovingMs, nx, ny) ||
             Catchup::CarryVelocity(rp.state.velX, rp.state.velY, ex, ey, nx, ny)) {
             iv::GetCharVelocity(rp.ped, &vx, &vy, &vz);
             iv::SetCharVelocity(rp.ped, nx, ny, vz);

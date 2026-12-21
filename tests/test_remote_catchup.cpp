@@ -50,9 +50,10 @@ int main() {
     assert(!P::CarryVelocity(0.5f, 0, 1.0f, 0, vx, vy));
 
     // After a stop: slide in, do not walk back; far off it still walks.
-    assert(P::SettleVelocity(0.0f, -0.4f, 0, vx, vy) && std::fabs(vx + 2.0f) < 1e-4f);
-    assert(P::SettleVelocity(0.0f, 1.0f, 0, vx, vy) && vx == P::kSettleMaxMps);
-    assert(!P::SettleVelocity(0.0f, 0.05f, 0, vx, vy) && !P::SettleVelocity(0.0f, 3.0f, 0, vx, vy));
-    assert(!P::SettleVelocity(2.0f, 0.4f, 0, vx, vy));
+    assert(P::SettleVelocity(0.0f, -0.4f, 0, 100, vx, vy) && std::fabs(vx + 2.0f) < 1e-4f);
+    assert(P::SettleVelocity(0.0f, 1.0f, 0, 100, vx, vy) && vx == P::kSettleMaxMps);
+    assert(!P::SettleVelocity(0.0f, 0.05f, 0, 100, vx, vy) && !P::SettleVelocity(0.0f, 3.0f, 0, 100, vx, vy));
+    assert(!P::SettleVelocity(0.0f, 0.48f, 0, 1000, vx, vy)); // regression: blocked copy shoved until it fell
+    assert(!P::SettleVelocity(2.0f, 0.4f, 0, 100, vx, vy));
     return 0;
 }
