@@ -39,11 +39,31 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
     float tqx = target.qx, tqy = target.qy, tqz = target.qz, tqw = target.qw;
     Math::QuatNormalize(tqx, tqy, tqz, tqw);
 
+#ifdef GCIV_PLAYTEST
+    static uint32_t traceMs = 0;
+    iv::Ped driver = 0;
+    uint32_t driverModel = 0;
+    iv::GetDriverOfCar(e.handle, &driver);
+    if (iv::DoesCharExist(driver)) iv::GetCharModel(driver, &driverModel);
+    const bool playerDriven = isHost ? e.data.ownerPlayerId != 0 : driverModel == iv::Models::PLAYER_NIKO;
+    if (playerDriven && (speed > 0.5f || dist > 0.5f) && nowMs - traceMs >= 100u) {
+        traceMs = nowMs;
+        float copySpeed = 0;
+        iv::GetCarSpeed(e.handle, &copySpeed);
+        const float dot = std::fabs(cqx * tqx + cqy * tqy + cqz * tqz + cqw * tqw);
+        GCIV_LOG("CarMotion: net=%u real=%.1f copy=%.1f off=%.2f late=%.2f dz=%.2f turn=%.1f slide=%d wheels=%d",
+                 e.data.netId, speed, copySpeed, dist, std::hypot(cx - e.data.posX, cy - e.data.posY), cz - target.posZ,
+                 2.0f * std::acos(Math::Clamp(dot, 0.0f, 1.0f)) * 57.29578f, e.correctingSlide ? 1 : 0,
+                 iv::IsVehicleOnAllWheels(e.handle) ? 1 : 0);
+    }
+#endif
+
     if (isHost && e.loadCollisionPinned && distToLocal > 65.0f) {
         iv::SetLoadCollisionForCarFlag(e.handle, false);
         e.loadCollisionPinned = false;
     }
 
+    const bool onWheels = iv::IsVehicleOnAllWheels(e.handle);
     const bool wasCorrecting = e.correctingSlide;
     e.correctingSlide = false;
     if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
@@ -58,13 +78,13 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
     } else if (speed < 0.35f) {
         iv::SetVehicleSteerBias(e.handle, 0.f);
         float a = 1.0f - std::exp(-10.0f * dt);
-        if (dist > 0.15f) {
+        if (dist > 0.15f || policy::VehicleWheelDrivePolicy::NeedsFloatFix(cz, target.posZ, onWheels)) {
             const float xy = policy::VehicleMotion::PositionBlend(
                 std::hypot(target.posX - cx, target.posY - cy), dt, 10.f);
             iv::SetCarCoordinatesNoOffset(e.handle,
                                           Math::Lerp(cx, target.posX, xy),
                                           Math::Lerp(cy, target.posY, xy),
-                                          policy::VehicleWheelDrivePolicy::ReplicaZ(cz, target.posZ));
+                                          policy::VehicleWheelDrivePolicy::ReplicaZ(cz, target.posZ, onWheels, dt));
             if (policy::VehicleWheelDrivePolicy::NeedsGroundSnap(cz, target.posZ)) {
                 iv::SetCarOnGroundProperly(e.handle);
             }
@@ -100,6 +120,10 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
 
         if (policy::VehicleWheelDrivePolicy::ShouldUseVelocityDrive(
                 horizSpeed, fwdDotVel, dist, latErr, absDz, wasCorrecting)) {
+            if (policy::VehicleWheelDrivePolicy::NeedsFloatFix(cz, target.posZ, onWheels)) {
+                iv::SetCarCoordinatesNoOffset(e.handle, cx, cy,
+                    policy::VehicleWheelDrivePolicy::ReplicaZ(cz, target.posZ, onWheels, dt));
+            }
             iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
             iv::SetCarForwardSpeed(e.handle,
                 policy::VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(fwdDotVel, alongErr));
@@ -112,7 +136,7 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
             float ny = Math::Lerp(cy, target.posY, aPos);
             const bool groundSnap = policy::VehicleWheelDrivePolicy::NeedsGroundSnap(cz, target.posZ);
             iv::SetCarCoordinatesNoOffset(e.handle, nx, ny,
-                policy::VehicleWheelDrivePolicy::ReplicaZ(cz, target.posZ));
+                policy::VehicleWheelDrivePolicy::ReplicaZ(cz, target.posZ, onWheels, dt));
             if (groundSnap) iv::SetCarOnGroundProperly(e.handle);
             iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
             iv::SetCarForwardSpeed(e.handle, policy::VehicleAuthority::ForwardSpeed(

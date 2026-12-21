@@ -129,11 +129,16 @@ static void TestRecovery() {
 static void TestGrounded() {
     using P = VehicleWheelDrivePolicy;
     // Small vertical error: keep the car's own Z so it rests on its suspension.
-    Near(P::ReplicaZ(10.f, 10.9f), 10.f);
-    Near(P::ReplicaZ(10.f, 9.2f), 10.f);
+    Near(P::ReplicaZ(10.f, 10.9f, true, 0.016f), 10.f);
+    Near(P::ReplicaZ(10.f, 9.2f, true, 0.016f), 10.f);
     assert(!P::NeedsGroundSnap(10.f, 11.4f));
     // Large error: take the driver's Z, then the caller grounds the car.
-    Near(P::ReplicaZ(10.f, 12.f), 12.f);
+    Near(P::ReplicaZ(10.f, 12.f, true, 0.016f), 12.f);
+    // Regression: a replica that left the road hovered up to 1.4 m above it for the whole drive.
+    float z = 11.3f;
+    for (int i = 0; i < 30; ++i) z = P::ReplicaZ(z, 10.f, false, 0.016f);
+    assert(z < 10.11f && z >= 10.f);
+    Near(P::ReplicaZ(10.04f, 10.f, false, 0.016f), 10.04f); // close enough: the springs do the rest
     assert(P::NeedsGroundSnap(10.f, 8.f));
     // A Z offset the suspension cannot close must not pin the car in slide
     // correction (position write every frame); keep wheel drive.

@@ -1114,9 +1114,22 @@ struct VehicleWheelDrivePolicy {
         return std::fabs(targetZ - currentZ) >= kZSnap;
     }
 
+    // The speed and rotation written every frame cancel gravity, so a replica that left the road
+    // (kerb, slope, bump) stayed up there, up to kZSnap high, for the rest of the drive. While its
+    // wheels are off the road there is no tyre contact to protect: lower (or lift) it to the
+    // driver's height until the suspension takes over again.
+    static constexpr float kFloatM    = 0.05f;
+    static constexpr float kFloatRate = 12.0f; // per second, exponential
+
+    static bool NeedsFloatFix(float currentZ, float targetZ, bool onWheels) {
+        return !onWheels && std::fabs(targetZ - currentZ) > kFloatM;
+    }
+
     // Z to hand to a coordinate write that only means to correct X/Y.
-    static float ReplicaZ(float currentZ, float targetZ) {
-        return NeedsGroundSnap(currentZ, targetZ) ? targetZ : currentZ;
+    static float ReplicaZ(float currentZ, float targetZ, bool onWheels, float dt) {
+        if (NeedsGroundSnap(currentZ, targetZ)) return targetZ;
+        if (!NeedsFloatFix(currentZ, targetZ, onWheels)) return currentZ;
+        return currentZ + (targetZ - currentZ) * (1.0f - std::exp(-kFloatRate * std::max(dt, 0.0f)));
     }
 
     // Rolling in either direction keeps the wheels spinning. During a slide

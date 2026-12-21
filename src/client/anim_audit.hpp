@@ -20,6 +20,16 @@ public:
               float lx, float ly, float lz) {
         if (nowMs - lastMs_ < 100u) return;
         lastMs_ = nowMs;
+#ifdef GCIV_PLAYTEST
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        if (iv::DoesCharExist(me) && iv::IsCharSittingInAnyCar(me)) {
+            iv::Vehicle mine = 0;
+            iv::StoreCarCharIsInNoSave(me, &mine);
+            float speed = 0;
+            iv::GetCarSpeed(mine, &speed);
+            if (speed > 0.5f) GCIV_LOG("MyCar: speed=%.1f z=%.2f wheels=%d", speed, lz, iv::IsVehicleOnAllWheels(mine) ? 1 : 0);
+        }
+#endif
         using P = policy::AnimAuditPolicy;
         for (auto it = audits_.begin(); it != audits_.end();) {
             const auto rp = players.find(it->first);
