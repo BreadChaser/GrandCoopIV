@@ -24,8 +24,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     seat/aim/roster policies). Must stay compilable by plain Linux g++.
   - `car_entry_policy.hpp` — extra PlayerState flag bits (no wire change) announcing a car entry/exit while it animates, so the copy animates in step (`test_car_entry.cpp`).
   - `anim_audit_policy.hpp` — what a remote player's copy must be doing given their flags (moving, in car, crouch, air, cover, ragdoll, dead, wheels on the road) and mismatch timing (`test_anim_audit.cpp`).
-  - `remote_catchup_policy.hpp` — keeps a running remote copy with the player by stride speed instead of teleports; snap only beyond 14 m while moving (`test_remote_catchup.cpp`).
-  - `room_share_policy.hpp` — `@SYS:ROOM:` room-key announcements, binding remote copies to the player's room and repairing the own player after a teleport into an interior (`test_room_share.cpp`).
+  - `remote_catchup_policy.hpp` — moves a remote copy at the player's own speed while the go-to order only animates it (AI run-up takes ~1 s), one gait order per run-up, a short slide after a stop; snap only beyond 14 m while moving (`test_remote_catchup.cpp`).
+  - `room_share_policy.hpp` — `@SYS:ROOM:` room-key announcements, valid only near where they were announced; binds remote copies and repairs the own player right after a teleport beside a teammate (`test_room_share.cpp`).
   - `exe_sites.hpp` — patched code addresses per supported game build (1.2.0.59 Steam first, then 1.2.0.43); users still check the bytes, so an unknown build leaves the feature off (`test_exe_sites.cpp`).
   - `low_health_report_policy.hpp` — Host low-health telemetry reports new lows only (`test_low_health_report.cpp`).
   - `weapon_loadout_policy.hpp` — `@SYS:WPL:` Host loadout re-announce format and the Partner ledger of missing weapons (`test_weapon_loadout.cpp`).
@@ -76,7 +76,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     open-door & window polling, Partner synced-vehicle spawning/interpolation,
     damage/tyre/door/fire apply and Partner-driven upstream sync. Wired into
     `WorldSync` through small hooks (zero circular include).
-  - `vehicle_playback.hpp` — drive remote replicas after seat and authority checks.
+  - `vehicle_playback.hpp` — drive remote replicas after seat and authority checks; lowers a replica that hovers off its wheels (its per-frame speed writes cancel gravity).
   - `vehicle_damage_sync.hpp` — apply driver body and engine health, tyres, doors and fire to replicas.
   - `vehicle_sync_state.hpp` — tracked vehicle snapshots and occupied-car handoffs
     during role changes and payload reloads.

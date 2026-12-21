@@ -50,6 +50,18 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 | Ctrl+F2 | Host, rig build only: start the story mission script named on the first line of `$GCIV_RIG/runtime/upper/MissionHost/plugins/playtest-script.txt` (e.g. `brucie1`). Logs `Playtest: started script NAME (thread T, stack S)`. It skips the contact trigger and its intro cutscene, so a mission that waits for setup done by its trigger or phone call may show no objective (brucie1 did) |
 | Ctrl+F12 | Host, rig build only: jump onto the exact centre of the next contact marker or objective blip (repeat to cycle). On a contact he lands facing the nearest road, and the mission starts by itself within a few seconds. The Host lands standing with control on, and any Ctrl chord (also with no blip to jump to) stands him up again afterwards. Only the Host moves: press F11 on the Partner afterwards (`AutoFollowHost` only follows after a cutscene, not after a jump). Jumping skips the drive, so the mission may not count it; prefer driving the last stretch |
 
+## Measuring sync
+
+Rig builds log how far each copy is from the real player (`Motion:`) and from the real car
+(`CarMotion:`, player-driven cars only; `MyCar:` on the driver's side). With the rig running:
+
+- `measure-foot.sh TAG`: Host starts, turns and stops; prints the Partner's start/stop lag and distance.
+- `measure-actions.sh ROLE`: walk, aim-walk, crouch, jump, shoot; distance per action.
+- `measure-car.sh ROLE`: ROLE must be driving. Launch, turn, brake, reverse, handbrake; distance,
+  height error and time off the wheels. Use a street: the beach at 1150 -790 ends in the sea.
+
+Good values (2026-12-21): on foot within 0.55 m and 0.1 s late, cars within about 1 m and 0.25 m of height.
+
 ## Starting a story mission from a contact blip
 
 Example: Little Jacob (radar sprite 26, Hove Beach, 1332 115 31). The mission starts when the Host
