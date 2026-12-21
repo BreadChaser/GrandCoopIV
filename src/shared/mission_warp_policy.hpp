@@ -8,6 +8,10 @@ namespace gciv::policy {
 // F7 "Warp To Mission Objective": decides how the local player is moved so the warp cannot
 // strand a mission companion (Little Jacob) or the mission car in the old place.
 struct MissionWarpPolicy {
+    // Sideways step (x and y) from the teammate when regrouping on foot. Indoors a full step can end
+    // inside or behind a wall, and the player falls out of the map.
+    static constexpr float FootOffset(bool indoors) { return indoors ? 0.35f : 1.8f; }
+
     enum class Plan {
         Foot,     // move only the player (on foot, nobody to leave behind)
         Vehicle,  // move the player's vehicle with everyone seated in it

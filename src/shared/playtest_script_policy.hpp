@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 
 namespace gciv::policy {
@@ -27,6 +29,15 @@ struct PlaytestScriptPolicy {
             name.push_back(c);
         }
         return name;
+    }
+
+    // Ctrl+F1: "x y z" on the first line of playtest-goto.txt.
+    static bool ParseCoords(const std::string& text, float& x, float& y, float& z) {
+        float a = 0, b = 0, c = 0;
+        if (std::sscanf(text.c_str(), "%f %f %f", &a, &b, &c) != 3) return false;
+        if (!(std::fabs(a) < 5000.0f && std::fabs(b) < 5000.0f && std::fabs(c) < 1000.0f)) return false;
+        x = a; y = b; z = c;
+        return true;
     }
 
     static bool TimedOut(uint32_t requestMs, uint32_t nowMs) {

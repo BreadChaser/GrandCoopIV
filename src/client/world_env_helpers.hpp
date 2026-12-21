@@ -384,10 +384,13 @@ public:
                 }
                 if (!seated) {
                     const float feetZ = policy::PedVerticalSyncPolicy::CenterZToFeetZ(state_.z + 0.3f);
+                    uint32_t interior = 0;
+                    iv::GetInteriorAtCoords(state_.x, state_.y, state_.z, &interior);
+                    const float off = policy::MissionWarpPolicy::FootOffset(interior != 0);
                     if (iv::IsCharInAnyCar(localPed)) {
-                        iv::WarpCharFromCarToCoord(localPed, state_.x + 1.8f, state_.y + 1.8f, feetZ);
+                        iv::WarpCharFromCarToCoord(localPed, state_.x + off, state_.y + off, feetZ);
                     } else {
-                        iv::SetCharCoordinates(localPed, state_.x + 1.8f, state_.y + 1.8f, feetZ);
+                        iv::SetCharCoordinates(localPed, state_.x + off, state_.y + off, feetZ);
                     }
                 }
                 iv::DoScreenFadeIn(350);

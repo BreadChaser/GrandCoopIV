@@ -37,9 +37,12 @@ cmd_build() {
   local cxx=(nice -n 10 i686-w64-mingw32-g++ -O2 -s -ffunction-sections -fdata-sections -Wl,--gc-sections
              -std=c++17 -Wall -Wextra -static -static-libgcc -static-libstdc++ -I"$GCIV_SRC/src")
   "${cxx[@]}" -shared -DGCIV_PAYLOAD_DLL -DGCIV_DEV_TELEMETRY -DGCIV_VEHICLE_PHYSICS_TEST -DGCIV_PLAYTEST \
-    "$GCIV_SRC/src/client/payload_main.cpp" -o "$out/server/client/GrandCoopIV.Client.dll" -lws2_32 -luser32 -lversion
-  "${cxx[@]}" -shared "$GCIV_SRC/src/client/loader_main.cpp" -o "$out/GrandCoopIV.asi" -lws2_32 -lwinhttp -luser32
-  nice -n 10 g++ -O2 -std=c++17 -Wall -Wextra -I"$GCIV_SRC/src" "$GCIV_SRC/src/server/main.cpp" -o "$out/server/GrandCoopIV.Server"
+    "$GCIV_SRC/src/client/payload_main.cpp" -o "$out/server/client/GrandCoopIV.Client.dll" -lws2_32 -luser32 -lversion & local payload=$!
+  "${cxx[@]}" -shared "$GCIV_SRC/src/client/loader_main.cpp" -o "$out/GrandCoopIV.asi" -lws2_32 -lwinhttp -luser32 & local loader=$!
+  nice -n 10 g++ -O2 -std=c++17 -Wall -Wextra -I"$GCIV_SRC/src" "$GCIV_SRC/src/server/main.cpp" -o "$out/server/GrandCoopIV.Server" & local server=$!
+  local failed=0
+  wait "$payload" || failed=1; wait "$loader" || failed=1; wait "$server" || failed=1
+  [[ $failed == 0 ]] || die "build failed"
   git -C "$GCIV_SRC" rev-parse HEAD > "$out/source-rev.txt" 2>/dev/null || true
   echo "built from $GCIV_SRC into $out"
 }

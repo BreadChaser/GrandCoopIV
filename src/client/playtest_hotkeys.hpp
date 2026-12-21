@@ -286,7 +286,29 @@ public:
         toast("Playtest: loading script " + scriptName_);
     }
 
+    // Ctrl+F1 (either role): plain teleport to the "x y z" in playtest-goto.txt, as a mission script
+    // would do it (no room binding), to test interiors and regroups anywhere on the map.
+    void GoTo(uint32_t nowMs, const ToastFn& toast) {
+        std::ifstream in(Logger::Instance().GetAsiDir() + "playtest-goto.txt");
+        std::stringstream text;
+        text << in.rdbuf();
+        float x = 0, y = 0, z = 0;
+        if (!policy::PlaytestScriptPolicy::ParseCoords(text.str(), x, y, z)) {
+            toast("Playtest: put \"x y z\" in plugins/playtest-goto.txt");
+            return;
+        }
+        WarpLocal(x, y, z);
+        jumpLandedMs_ = policy::PlaytestJumpPolicy::SettleStart(nowMs);
+        jumpMoved_ = true;
+        roomTraceUntilMs_ = nowMs + 10000u;
+        GCIV_LOG("Playtest: goto (%.1f, %.1f, %.1f)", x, y, z);
+    }
+
+    // Log where the local player is and which room he is bound to, for 10 s after Ctrl+F1 / F11.
+    void TraceRoom(uint32_t nowMs) { roomTraceUntilMs_ = nowMs + 10000u; }
+
     void Tick(uint32_t nowMs, const ToastFn& toast) {
+        TickRoomTrace(nowMs);
         SampleCombat(nowMs);
         TickAimResults(nowMs);
         TickArena(nowMs, toast);
@@ -299,6 +321,23 @@ public:
     }
 
 private:
+    void TickRoomTrace(uint32_t nowMs) {
+        if (!roomTraceUntilMs_ || nowMs - roomTraceMs_ < 500u) return;
+        if (static_cast<int32_t>(nowMs - roomTraceUntilMs_) >= 0) { roomTraceUntilMs_ = 0; return; }
+        roomTraceMs_ = nowMs;
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me)) return;
+        float x = 0, y = 0, z = 0;
+        uint32_t bound = 0, here = 0;
+        iv::GetCharCoordinates(me, &x, &y, &z);
+        iv::GetInteriorFromChar(me, &bound);
+        iv::GetInteriorAtCoords(x, y, z, &here);
+        GCIV_LOG("Playtest: room at (%.1f, %.1f, %.1f) interior here=%u bound=%u key=0x%08X",
+                 x, y, z, here, bound, iv::GetCharRoomKey(me));
+    }
+
+    uint32_t roomTraceUntilMs_ = 0, roomTraceMs_ = 0;
+
     void TickScript(uint32_t nowMs, const ToastFn& toast) {
         if (scriptName_.empty()) return;
         const char* name = scriptName_.c_str();

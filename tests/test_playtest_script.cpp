@@ -13,6 +13,12 @@ int main() {
     assert(P::ParseName(std::string(31, 'a')) == std::string(31, 'a'));
     assert(P::ParseName(std::string(32, 'a')) == "");
 
+    float x = 0, y = 0, z = 0;
+    assert(P::ParseCoords("893.5 -497 19.25\n", x, y, z) && x == 893.5f && y == -497.0f && z == 19.25f);
+    assert(!P::ParseCoords("893 -497", x, y, z));
+    assert(!P::ParseCoords("nan 1 2", x, y, z));
+    assert(!P::ParseCoords("99999 0 0", x, y, z) && x == 893.5f);
+
     assert(!P::TimedOut(0, 100000));
     assert(!P::TimedOut(1000, 1000 + P::LoadTimeoutMs - 1));
     assert(P::TimedOut(1000, 1000 + P::LoadTimeoutMs));

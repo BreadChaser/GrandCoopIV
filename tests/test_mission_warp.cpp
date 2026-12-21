@@ -68,5 +68,10 @@ int main() {
 
     if (g_fail) return 1;
     std::printf("test_mission_warp: ALL PASS\n");
+    if (gciv::policy::MissionWarpPolicy::FootOffset(false) != 1.8f ||
+        gciv::policy::MissionWarpPolicy::FootOffset(true) >= 0.5f) {
+        std::printf("FAIL: indoor regroup offset\n");
+        return 1;
+    }
     return 0;
 }
