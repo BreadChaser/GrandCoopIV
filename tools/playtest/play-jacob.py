@@ -132,7 +132,7 @@ def main():
     say("fight")
     partner.new()
     if stage != "raid":
-        need(shoot(host, partner, r"LJ1_LA'", 300) == "next", "the dealers were not dealt with")
+        need(shoot(host, partner, r"LJ1_LA'", 420) == "next", "the dealers were not dealt with")
         say("dealers dead, Jacob is at the front door")
         time.sleep(6)
     raid(host, partner)
@@ -163,7 +163,8 @@ def shoot(host, partner, done, secs):
         if "aimshot no target" in partner.new()[-400:]:
             hold(HOST, "ctrl+F5", 0.3)
             hold(HOST, "ctrl+F12")   # onto the next marked enemy
-            time.sleep(1.5)
+            time.sleep(0.8)
+            hold(HOST, "ctrl+F4")    # at once: he may be driving off
             hold(PARTNER, "F11")
             time.sleep(1.0)
     return None

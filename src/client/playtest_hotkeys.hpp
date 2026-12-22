@@ -117,6 +117,16 @@ public:
     static constexpr uint8_t kEnemyBlipColour = 1;   // red
     uint32_t safeUntilMs_ = 0;                       // Ctrl+F5 keeps the test player alive this long
 
+    static bool MarkedEnemy(iv::Ped p, const WorldStatePayload& ws) {
+        float x = 0, y = 0, z = 0;
+        iv::GetCharCoordinates(p, &x, &y, &z);
+        for (uint8_t b = 0; b < std::min<uint8_t>(ws.blipCount, MAX_SYNCED_BLIPS); ++b) {
+            const auto& blip = ws.blips[b];
+            if (blip.isMission && blip.color == kEnemyBlipColour && std::hypot(x - blip.x, y - blip.y) < 15.0f) return true;
+        }
+        return false;
+    }
+
     // Ctrl+F4: either role, on foot. Face the nearest visible living ped (not a co-op player),
     // arm the player if he has no gun, and fire up to 3 real bullets at its head bone, so the game's own damage path runs and the Partner-kill sync gets tested.
     // isReplica: Partner only, true for a synced copy of a Host ped; those are preferred over
@@ -158,6 +168,13 @@ public:
             if (replica) facts.inCombat = replicaLastCombatMs && P::FoughtRecently(replicaLastCombatMs(p), nowMs);
             else facts.inCombat = facts.inCombat || P::FoughtRecently(LastCombat(p), nowMs);
             if (P::IsFriendly(facts)) { ++friendly; continue; } // Jacob and anyone else on our side
+            if (!replica && iv::IsCharSittingInAnyCar(p) && !P::IsFriendly(facts) && MarkedEnemy(p, ws)) {
+                // A dealer driving off outruns the rig for good: put him on the street, then shoot.
+                float ex = 0, ey = 0, ez = 0;
+                iv::GetCharCoordinates(p, &ex, &ey, &ez);
+                iv::WarpCharFromCarToCoord(p, ex + 2.5f, ey, ez - 0.5f);
+                GCIV_LOG("Playtest: marked enemy taken out of his car");
+            }
             if (!P::Targetable(iv::IsCharSittingInAnyCar(p), facts)) continue;
             if (!iv::HasCharSpottedChar(me, p)) { ++blocked; continue; } // behind a wall / out of sight
             float x = 0, y = 0, z = 0;
