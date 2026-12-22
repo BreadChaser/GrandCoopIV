@@ -2,6 +2,7 @@
 
 #include "../shared/protocol.hpp"
 #include "../shared/vehicle_authority_policy.hpp"
+#include "../shared/vehicle_extras_policy.hpp"
 #include "iv_natives.hpp"
 #include "world_sync_ext.hpp"
 
@@ -24,6 +25,9 @@ struct SyncedVehicleEntry {
     uint32_t          lastKnownHealth = 1000;
     float             lastAppliedEngineHealth = 1000.0f;
     policy::ReplicaParts parts;
+    policy::VehicleAuthority::Dents dents;
+    policy::VehicleExtras extras;     // applied to extrasFor
+    iv::Vehicle       extrasFor = 0;
     policy::DoorReconcilePolicy doors;
     uint8_t           lastBrokenWindowMask = 0;
     policy::VehicleAuthority authority;

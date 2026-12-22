@@ -95,6 +95,12 @@ int main() {
     assert(!VehicleAuthority::CorrectBody(2000, damaged));
     assert(!VehicleAuthority::CorrectBody(0, damaged));
     assert(!VehicleAuthority::EncodeBody(0));
+    VehicleAuthority::Dents dents;
+    assert(dents.Step(1000, false, 100) && dents.allowed == 0 && !dents.Step(1000, false, 200)); // told once
+    assert(dents.Step(950, false, 5000) && dents.allowed == 1);                                  // the real car crashes
+    assert(!dents.Step(950, false, 6000) && dents.Step(950, false, 7000) && dents.allowed == 0);
+    assert(dents.Step(950, true, 8000) && dents.allowed == 1);                                   // driven from here
+    assert(dents.Step(1000, false, 9000) && dents.allowed == 0 && dents.Step(990, false, 9100)); // repaired, hit again
     assert(!VehicleAuthority::EncodeBody(1001));
     assert(VehicleAuthority::DecodeBody(0x3ff) == 0);
     for (unsigned hp = 1; hp <= 1000; ++hp) {

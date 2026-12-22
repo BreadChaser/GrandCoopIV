@@ -88,6 +88,26 @@ struct VehicleAuthority {
         return code ? 1u + ((code - 1u) * 999u + 31u) / 62u : 0u;
     }
 
+    // The copy's body bumps into things the real car never touched and got crushed while that one looked new.
+    // It may only dent while the real one is taking damage; whoever drives it here himself dents it as usual.
+    struct Dents {
+        static constexpr uint32_t kCrashMs = 2000u;
+        uint32_t body = 1000u, crashMs = 0;
+        bool crashed = false;
+        int8_t allowed = -1; // what the game was told last; -1: nothing yet
+
+        // True: tell the game `allowed`.
+        bool Step(uint32_t realBody, bool localDriver, uint32_t nowMs) {
+            if (realBody != 0 && realBody < body) { crashed = true; crashMs = nowMs; }
+            if (realBody != 0) body = realBody;
+            if (crashed && nowMs - crashMs >= kCrashMs) crashed = false;
+            const int8_t want = localDriver || crashed ? 1 : 0;
+            const bool tell = want != allowed;
+            allowed = want;
+            return tell;
+        }
+    };
+
     static constexpr bool CorrectBody(uint32_t actual, uint16_t flags) {
         return actual && actual <= 1000 && DecodeBody(flags) &&
                !(flags & VF_DEAD) && EncodeBody(actual) != (flags & 0xfc00u);

@@ -945,7 +945,7 @@ public:
     void OnRemoteRoom(uint32_t senderId, uint32_t key) { roomShare_.OnRoom(senderId, key); }
 
     void OnSysSyncCmd(const char* sysPayload, const CoopCmdPayload& cmd, bool isHost) {
-        if (isHost) return;
+        if (isHost || (sysPayload && vehicleSync_.OnExtras(sysPayload))) return;
         if (sysPayload && std::strncmp(sysPayload, "VDO:", 4) == 0) {
             unsigned vehNetId = 0, maskHex = 0;
             if (std::sscanf(sysPayload + 4, "%u:%X", &vehNetId, &maskHex) == 2 && vehNetId != 0) {

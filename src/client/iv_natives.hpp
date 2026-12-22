@@ -345,6 +345,11 @@ inline bool IsPedInCover(Ped ped) {
 inline bool IsCharStopped(Ped ped) {
     return Call<bool>(0x0CA614E6u, ped);
 }
+inline bool IsVehicleExtraTurnedOn(Vehicle car, int32_t part) { return Call<bool>(0x4B920E81u, car, part); }
+inline void TurnOffVehicleExtra(Vehicle car, int32_t part, bool off) { Call<void>(0x05966824u, car, part, off); }
+inline void GetCarLivery(Vehicle car, int32_t* paint) { Call<void>(0x10237666u, car, paint); }
+inline void SetCarLivery(Vehicle car, int32_t paint) { Call<void>(0x2E9E149Du, car, paint); }
+inline void SetCarCanBeVisiblyDamaged(Vehicle car, bool can) { Call<void>(0x4727446Bu, car, can); }
 inline bool IsThisModelABike(uint32_t model) { return Call<bool>(0x57F46B33u, model); }
 inline bool IsCharSittingIdle(Ped ped) { return Call<bool>(0x064621F1u, ped); }
 // Puts him straight onto the nearest chair, bench or other use point within radius.

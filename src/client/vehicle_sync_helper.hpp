@@ -16,6 +16,7 @@
 #include "net_client.hpp"
 #include "vehicle_sync_state.hpp"
 #include "vehicle_damage_sync.hpp"
+#include "vehicle_extras_sync.hpp"
 #include "vehicle_playback.hpp"
 #include "world_env_helpers.hpp"
 #include "world_sync_ext.hpp"
@@ -291,7 +292,8 @@ public:
 
     // --- Partner: @SYS:VDO: which doors are open on the real car ---
     // Another Host numbers his cars anew.
-    void ForgetDoors() { realOpenDoors_.clear(); }
+    void ForgetDoors() { realOpenDoors_.clear(); extras_.Reset(); }
+    bool OnExtras(const char* text) { return extras_.OnMessage(text); }
 
     // Kept apart from the copies: it may arrive before the car has streamed in. ReconcileDoors applies it.
     void ApplySysDoorMask(uint32_t vehNetId, uint32_t maskHex) {
@@ -315,6 +317,7 @@ public:
     // --- HOST: open/shut car door/hood/trunk sync (throttled 700ms, closest 6 vehicles within 65m) ---
     void PollHostVehicleOpenDoors(uint32_t nowMs, float hx, float hy, float hz, NetClient& net) {
         if (!net.IsConnected() || NoRemotePlayers()) return;
+        extras_.TickHost(nowMs, hostVehNetToHandle_, net);
         if (lastOpenDoorPollMs_ != 0 && (nowMs - lastOpenDoorPollMs_) < 700u) return;
         lastOpenDoorPollMs_ = nowMs;
         // Every car whose doors were ever open is repeated for a Partner who joined or reloaded meanwhile.
@@ -828,6 +831,7 @@ public:
                 e.handle = v;
                 // Never inherit the old handle's state when streaming back in.
                 e.parts = {};
+                e.dents = {};
                 e.lastAppliedEngineHealth = 1000.f;
                 e.doors = {};
                 e.lastBrokenWindowMask = 0;
@@ -1010,6 +1014,9 @@ public:
             }
             // Sync vehicle engine health (smoke, stalling, engine fire), burst tyres & broken doors
             // Works in both directions: Host -> Partner and Partner-driven -> Host (never fights local driver)
+            if (!isHost) extras_.Apply(e.netId, e.handle, e.extrasFor, e.extras);
+            if (e.dents.Step(policy::VehicleAuthority::DecodeBody(e.data.flags), localIsDriver, nowMs))
+                iv::SetCarCanBeVisiblyDamaged(e.handle, e.dents.allowed == 1);
             const bool applyVehDamage = e.damagePending &&
                 policy::VehicleAuthority::ApplyDamage(isHost, e.data.ownerPlayerId, localIsDriver);
             e.damagePending = false;
@@ -1090,6 +1097,7 @@ public:
                 kv.second.streamingModel = 0;
             }
             if (kv.second.handle == 0) continue;
+            if (iv::DoesVehicleExist(kv.second.handle)) iv::SetCarCanBeVisiblyDamaged(kv.second.handle, true);
             if (kv.second.handle == localVeh && iv::DoesVehicleExist(localVeh)) {
                 if (kv.second.loadCollisionPinned) {
                     iv::SetLoadCollisionForCarFlag(localVeh, false);
@@ -1123,7 +1131,7 @@ public:
             }
         }
         partnerVehicles_.clear();
-        realOpenDoors_.clear();
+        ForgetDoors();
         hostVehHandleToNet_.clear();
         hostVehNetToHandle_.clear();
         hostVehOwners_.clear();
@@ -1378,6 +1386,7 @@ private:
     std::unordered_map<iv::Vehicle, HostVehKinPrev>  hostVehKinPrev_;
     std::unordered_set<uint32_t>                     hostWingmanNets_;
     std::unordered_map<uint32_t, uint8_t>            hostVehOpenDoorMask_;
+    VehicleExtrasSync                                extras_;
     std::unordered_map<uint32_t, uint8_t>            realOpenDoors_;
     uint32_t                                         lastDoorResendMs_ = 0;
     uint32_t                                         lastOpenDoorPollMs_ = 0;
