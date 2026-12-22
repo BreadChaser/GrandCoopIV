@@ -55,8 +55,18 @@ public:
         jumpMoved_ = false;
     }
 
+    // A mission that has the camera is moving Niko itself: a jump then leaves it waiting for ever.
+    static bool SceneRuns(const ToastFn& toast) {
+        iv::Camera cam = 0;
+        iv::GetScriptCam(&cam);
+        if (!iv::GetMissionFlag() || !iv::DoesCamExist(cam) || !iv::IsCamActive(cam) || !iv::IsCamPropagating(cam)) return false;
+        toast("Playtest: no jump while the mission has the camera.");
+        return true;
+    }
+
     // Ctrl+F12: jump to the next story contact or objective blip.
     void JumpToNextMissionBlip(uint32_t nowMs, const ToastFn& toast, const std::vector<iv::Blip>& playerBlips) {
+        if (SceneRuns(toast)) return;
         using P = policy::PlaytestJumpPolicy;
         std::vector<P::Target> targets = CollectTargets(playerBlips);
         if (targets.empty()) {
@@ -359,6 +369,7 @@ public:
     // In a car on the Host it uses the real vehicle warp (warpCar), to test landings.
     template <class WarpCar>
     void GoTo(uint32_t nowMs, const ToastFn& toast, const WarpCar& warpCar) {
+        if (SceneRuns(toast)) return;
         std::ifstream in(Logger::Instance().GetAsiDir() + "playtest-goto.txt");
         std::stringstream text;
         text << in.rdbuf();
