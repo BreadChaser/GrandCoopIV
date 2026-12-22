@@ -11,6 +11,7 @@
 #include "first_person_camera.hpp"
 #include "scripted_camera_sync.hpp"
 #include "story_mission_guard.hpp"
+#include "partner_phone_guard.hpp"
 #include "char_studio.hpp"
 #include "loadout_persist.hpp"
 #include "world_sync.hpp"
@@ -68,6 +69,7 @@ public:
         TickCrashGuard::Instance().Register();
         ScriptEnvSync::Instance().Install();
         StoryMissionGuard::Instance().Install();
+        PartnerPhoneGuard::Instance().Install();
         PlayerDamageFilter::Instance().Install();
         MissionCombatObjectives::Instance().Install();
 #ifdef GCIV_PLAYTEST
@@ -236,6 +238,7 @@ public:
         MissionVehicleSeats::Instance().Uninstall();
         PlayerDamageFilter::Instance().Uninstall();
         StoryMissionGuard::Instance().Uninstall();
+        PartnerPhoneGuard::Instance().Uninstall();
         ScriptEnvSync::Instance().Uninstall();
         TickCrashGuard::Instance().Unregister();
 
@@ -323,6 +326,7 @@ private:
             HandlePacket(hdr, data, len, nowMs);
         }, deferGameplay);
         StoryMissionGuard::Instance().SetAuthority(net_.IsConnected(), net_.IsHost());
+        PartnerPhoneGuard::Instance().Tick(net_.IsConnected(), net_.IsHost());
         MissionVehicleSeats::Instance().SetAuthority(net_.IsConnected() && net_.IsHost());
     }
 
@@ -628,6 +632,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
         gciv::MissionVehicleSeats::Instance().Uninstall();
         gciv::PlayerDamageFilter::Instance().Uninstall();
         gciv::StoryMissionGuard::Instance().Uninstall();
+        gciv::PartnerPhoneGuard::Instance().Uninstall();
         gciv::ScriptEnvSync::Instance().UninstallSilent();
         gciv::TickCrashGuard::Instance().UnregisterSilent();
     }

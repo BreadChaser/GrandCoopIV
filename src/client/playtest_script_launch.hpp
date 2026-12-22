@@ -5,7 +5,10 @@
 #include "iv_natives.hpp"
 #include "script_native_hook.hpp"
 
+#include <cctype>
+#include <cstring>
 #include <string>
+#include <unordered_set>
 
 namespace gciv {
 
@@ -40,6 +43,7 @@ public:
 private:
     static void __cdecl Wait(NativeContext* ctx) {
         auto& self = Instance();
+        self.LogNewThread();
         if (!self.pending_.empty() && self.currentThread_ && *self.currentThread_) {
             const std::string name = self.pending_;
             self.pending_.clear();
@@ -55,6 +59,23 @@ private:
             iv::MarkScriptAsNoLongerNeeded(name.c_str());
         }
         if (self.wait_.orig) self.wait_.orig(ctx);
+    }
+
+    // Names every script as it first waits: shows what the game started on each client.
+    void LogNewThread() {
+        const uintptr_t thread = currentThread_ ? *currentThread_ : 0;
+        if (!thread) return;
+        const uint32_t id = *reinterpret_cast<const uint32_t*>(thread + 4u);
+        if (!seen_.insert(id).second) return;
+        char name[24]{};
+        for (uint32_t at = 0x40u; at < 0xC0u && !name[0]; at += 4u) {
+            const char* text = reinterpret_cast<const char*>(thread + at);
+            size_t n = 0;
+            while (n < sizeof(name) - 1 && (std::isalnum(static_cast<unsigned char>(text[n])) || text[n] == '_')) ++n;
+            if (n >= 4 && text[n] == '\0') std::memcpy(name, text, n);
+        }
+        GCIV_LOG("Playtest: script thread %u runs %s (0x%08X)", id, name[0] ? name : "?",
+                 *reinterpret_cast<const uint32_t*>(thread + 8u));
     }
 
     struct StackSlot { uint32_t owner; int32_t size; uint32_t memory; };
@@ -74,6 +95,7 @@ private:
     const uint16_t* stackCount_ = nullptr;
     const uintptr_t* currentThread_ = nullptr;
     std::string pending_;
+    std::unordered_set<uint32_t> seen_;
 };
 
 } // namespace gciv

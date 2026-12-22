@@ -1005,6 +1005,9 @@ inline bool HasScriptLoaded(const char* name) { return Call<bool>(0x2A171915u, n
 inline int32_t StartNewScript(const char* name, int32_t stack) { return Call<int32_t>(0x4E2260B9u, name, stack); }
 inline void MarkScriptAsNoLongerNeeded(const char* name) { Call<void>(0x09E405DBu, name); }
 inline int32_t GetNumberOfInstancesOfStreamedScript(const char* name) { return Call<int32_t>(0x5A1C52C7u, name); }
+inline void TerminateAllScriptsWithThisName(const char* name) { Call<void>(0x72452672u, name); }
+inline void StopMobilePhoneRinging() { Call<void>(0x27356F3Au); }
+inline void DestroyMobilePhone() { Call<void>(0x38BE5BF6u); }
 inline bool IsMobilePhoneCallOngoing() {
     return Call<bool>(0x698F6172u);
 }
