@@ -69,25 +69,27 @@ void TestPedCombatPolicy() {
     Check(PedCombatPolicy::DamageOnHost(report, 200) == 0,
           "a lethal flag alone cannot damage the original");
 
-    constexpr uint16_t fighting = gciv::NPF_MISSION_PED | gciv::NPF_IN_COMBAT | gciv::NPF_SHOOTING;
-    Check(PedCombatPolicy::ShouldRetaliate(fighting, 100, 2000, true, 14.0f),
+    constexpr uint16_t enemy = gciv::NPF_MISSION_PED | gciv::NPF_IN_COMBAT | gciv::NPF_SHOOTING | gciv::NPF_ENEMY;
+    constexpr uint16_t ally = enemy & ~gciv::NPF_ENEMY;
+    Check(PedCombatPolicy::ShouldRetaliate(enemy, 100, 2000, true, 14.0f),
           "an active mission gunman can fire back at the partner");
-    Check(PedCombatPolicy::ShouldRetaliate(gciv::NPF_MISSION_PED | gciv::NPF_SHOOTING,
+    Check(!PedCombatPolicy::ShouldRetaliate(ally, 100, 2000, true, 14.0f),
+          "an ally hit by a stray partner bullet does not fire back");
+    Check(PedCombatPolicy::ShouldRetaliate(gciv::NPF_MISSION_PED | gciv::NPF_SHOOTING | gciv::NPF_ENEMY,
                                            100, 2000, true, 14.0f),
           "a scripted gun task can retaliate even without a combat flag");
-    Check(!PedCombatPolicy::ShouldRetaliate(gciv::NPF_MISSION_PED, 100, 2000, true, 14.0f),
+    Check(!PedCombatPolicy::ShouldRetaliate(gciv::NPF_MISSION_PED | gciv::NPF_ENEMY, 100, 2000, true, 14.0f),
           "idle mission actors keep following their scripted actions");
-    Check(!PedCombatPolicy::ShouldRetaliate(fighting, 100, 3100, true, 14.0f),
+    Check(!PedCombatPolicy::ShouldRetaliate(enemy, 100, 3100, true, 14.0f),
           "retaliation expires if the partner stops attacking");
-    Check(!PedCombatPolicy::ShouldRetaliate(fighting, 100, 2000, false, 14.0f),
+    Check(!PedCombatPolicy::ShouldRetaliate(enemy, 100, 2000, false, 14.0f),
           "retaliation cannot target a downed partner");
 
-    constexpr uint16_t enemy = fighting | gciv::NPF_ENEMY;
     Check(PedCombatPolicy::PicksPartner(enemy, false, true, 5.0f, 12.0f), "an enemy goes for the nearer partner");
     Check(!PedCombatPolicy::PicksPartner(enemy, false, true, 11.0f, 12.0f), "about equally near keeps the host");
     Check(PedCombatPolicy::PicksPartner(enemy, true, true, 10.0f, 12.0f), "a picked target is kept");
     Check(!PedCombatPolicy::PicksPartner(enemy, true, true, 12.0f, 10.0f), "until the host is nearer");
-    Check(!PedCombatPolicy::PicksPartner(fighting, false, true, 5.0f, 12.0f), "a companion never picks the partner");
+    Check(!PedCombatPolicy::PicksPartner(ally, false, true, 5.0f, 12.0f), "a companion never picks the partner");
     Check(!PedCombatPolicy::PicksPartner(enemy, false, false, 5.0f, 12.0f), "nor is a downed partner picked");
     Check(!PedCombatPolicy::PicksPartner(enemy, false, true, 30.0f, 50.0f), "nor one far away");
     using Mark = PedCombatPolicy::Mark;
@@ -1501,7 +1503,6 @@ int main() {
     TestCrashThrottleBurst();
     TestCrashThrottleWraparound();
     gciv::tests::TestVehicleDamageMask(Check);
-    gciv::tests::TestVehicleDoorOpenPolicy(Check);
     gciv::tests::TestVehicleWindowPolicy(Check);
     TestWeaponPolicy();
     TestWeaponSyncPolicy();

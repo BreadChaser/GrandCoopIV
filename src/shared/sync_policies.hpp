@@ -606,32 +606,15 @@ struct VehicleVisualPolicy {
     }
 };
 
-// ---------------------------------------------------------------------------
-// VehicleDoorOpenPolicy: 6-bit door open mask (0..5 = FL, FR, RL, RR, hood,
-// trunk) diffing so the Host only relays doors that actually changed. Portable
-// and wire-free: the mask travels inside an existing @SYS:VDO: toast string.
-// ---------------------------------------------------------------------------
-struct VehicleDoorOpenPolicy {
-    static constexpr uint8_t kDoorMask = 0x3Fu; // bits 0..5
-
-    static uint8_t DiffToOpen(uint8_t prevMask, uint8_t curMask) {
-        return static_cast<uint8_t>((curMask & static_cast<uint8_t>(~prevMask)) & kDoorMask);
-    }
-
-    static uint8_t DiffToShut(uint8_t prevMask, uint8_t curMask) {
-        return static_cast<uint8_t>((prevMask & static_cast<uint8_t>(~curMask)) & kDoorMask);
-    }
-};
-
 // Keeps the doors of a car copy like the real car's. A copy's own get-in animation can leave a door
 // open that is shut on the real car, and a message can miss a car the player sits in: nothing else
 // ever corrects that. A door must differ on several checks in a row, so people can get in and out.
 struct DoorReconcilePolicy {
-    static constexpr uint32_t kCheckMs = 1000u;
+    static constexpr uint32_t kCheckMs = 500u;
     static constexpr float kMovingSpeed = 3.0f;
     static constexpr float kOpenRatio = 0.1f;      // the copy's door counts as open from here
     static constexpr float kRealOpenRatio = 0.3f;  // and the real car's, when it is reported
-    static constexpr uint8_t kChecksMoving = 2, kChecksParked = 4;
+    static constexpr uint8_t kChecksOpen = 2, kChecksShutMoving = 3, kChecksShutParked = 6;
     static constexpr int kDoors = 6;
 
     struct Fix { uint8_t open = 0, shut = 0; };
@@ -654,7 +637,8 @@ struct DoorReconcilePolicy {
             const uint8_t bit = static_cast<uint8_t>(1u << d);
             const bool copyOpen = (copyMask & bit) != 0, realOpen = realKnown && (realMask & bit) != 0;
             if (copyOpen == realOpen || (!realKnown && !moving)) { differs[d] = 0; continue; }
-            if (++differs[d] < (moving ? kChecksMoving : kChecksParked)) continue;
+            const uint8_t need = realOpen ? kChecksOpen : moving ? kChecksShutMoving : kChecksShutParked;
+            if (++differs[d] < need) continue;
             differs[d] = 0;
             (realOpen ? fix.open : fix.shut) |= bit;
         }

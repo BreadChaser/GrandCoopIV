@@ -66,6 +66,7 @@ public:
     void Reset() {
         diff_.Reset();
         gate_ = {};
+        hasApproved_ = false;
         pendingGrants_.clear();
         ledger_.Clear();
         lastPollMs_ = 0;
@@ -119,6 +120,10 @@ public:
 
         policy::WeaponSyncPolicy::WeaponGrantMsg events[policy::WeaponSyncPolicy::kSlotCount]{};
         size_t count = diff_.UpdateAndDiff(cur, validForPoll, events);
+        if (validForPoll) {
+            std::copy(std::begin(cur), std::end(cur), approved_);
+            hasApproved_ = true;
+        }
         if (!net.IsConnected() || !hasRemotePlayers) return;
 
         if (validForPoll) {
@@ -145,22 +150,14 @@ public:
     // Host replays its current weapons silently (notify=0) to a newly joined Partner.
     void ReplayHostWeaponsToPartner(iv::Ped localPed, NetClient& net, uint32_t targetPlayerId) {
         if (!net.IsConnected() || targetPlayerId == 0) return;
-        if (!iv::DoesCharExist(localPed) || iv::IsCharDead(localPed) || Browsing()) {
+        // Never the raw slots: a shop may have put a weapon there that he only looks at.
+        if (!iv::DoesCharExist(localPed) || iv::IsCharDead(localPed) || !hasApproved_) {
             GCIV_LOG("WeaponSync: Host loadout replay to player %u deferred (ped not ready)", targetPlayerId);
             pendingReplayTarget_ = targetPlayerId;
             return;
         }
 
-        policy::WeaponSyncPolicy::SlotSnapshot cur[policy::WeaponSyncPolicy::kSlotCount]{};
-        ReadSlots(localPed, cur);
-
-        // Ensure Host diff baseline is seeded without emitting spurious live events
-        if (!diff_.IsBaselineReady()) {
-            policy::WeaponSyncPolicy::WeaponGrantMsg dummy[policy::WeaponSyncPolicy::kSlotCount]{};
-            diff_.UpdateAndDiff(cur, true, dummy);
-        }
-
-        AnnounceLoadout(net, targetPlayerId, cur);
+        AnnounceLoadout(net, targetPlayerId, approved_);
     }
 
     // Partner receives @SYS:WPN:... (sysPayload is text after "@SYS:").
@@ -349,6 +346,8 @@ private:
     bool Browsing() const { return scriptedView_ || !iv::IsPlayerControlOn(iv::GetPlayerId()); }
 
     policy::HostInventoryGate gate_;
+    policy::WeaponSyncPolicy::SlotSnapshot approved_[policy::WeaponSyncPolicy::kSlotCount]{}; // last settled inventory
+    bool hasApproved_ = false;
     bool scriptedView_ = false;
     std::unordered_map<uint32_t, policy::WeaponSyncPolicy::WeaponGrantMsg> pendingGrants_;
     policy::PartnerLoadoutLedger ledger_;

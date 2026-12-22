@@ -102,18 +102,7 @@ public:
         phooks.vehicleByNetId = [this](uint32_t netId) {
             return vehicleSync_.GetLocalVehicleByNetId(netId, false);
         };
-        phooks.missionMark = [this](float x, float y, float z) {
-            using Mark = policy::PedCombatPolicy::Mark;
-            constexpr uint8_t kRed = 1;
-            Mark mark = Mark::None;
-            for (uint8_t b = 0; b < std::min<uint8_t>(lastWorldState_.blipCount, MAX_SYNCED_BLIPS); ++b) {
-                const auto& blip = lastWorldState_.blips[b];
-                if (!blip.isMission || !policy::MissionWarpPolicy::IsMarked(x, y, z, blip.x, blip.y, blip.z)) continue;
-                if (blip.color == kRed) return Mark::Red;
-                mark = Mark::Other;
-            }
-            return mark;
-        };
+        phooks.collectMarkedPeds = &CollectMarkedPeds;
         phooks.getHostPed = [this]() -> iv::Ped {
             const RemotePlayer* host = GetHostRemotePlayer();
             return (host && host->ped != 0) ? host->ped : 0;
@@ -146,9 +135,6 @@ public:
             return GetLocalVehicleByNetId(netId, isHost);
         };
         rhooks.cutsceneActive = [this]() { return IsCutsceneActive(); };
-        rhooks.onTeammateHurt = [this](iv::Ped copy) {
-            if (localIsHost_) pedSync_.NoteHurtBy(copy, GetTickCount());
-        };
         rhooks.freePedPoolSlot = [this]() {
             iv::Ped me = iv::GetLocalPlayerPed();
             if (!iv::DoesCharExist(me)) return false;
@@ -884,7 +870,6 @@ public:
     const std::unordered_map<uint32_t, RemotePlayer>& GetRemotePlayers() const { return remoteSync_.Players(); }
     bool IsSyncedPedReplica(iv::Ped ped) const { return pedSync_.IsReplica(ped); }
     uint32_t SyncedPedLastCombatMs(iv::Ped ped) const { return pedSync_.ReplicaLastCombatMs(ped); }
-    uint32_t RoomOf(uint32_t playerId) const { return roomShare_.RoomOf(playerId); }
     WeaponSyncHelper& Weapons() { return weaponSync_; }
     const WorldStatePayload& GetLastWorldState() const { return lastWorldState_; }
     bool HasWorldState() const { return hasWorldState_; }

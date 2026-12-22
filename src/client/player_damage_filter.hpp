@@ -74,8 +74,16 @@ public:
         others_ = others;
     }
 
+    // Whoever hit a teammate's copy since the last call (peds or cars).
+    template<typename Visitor>
+    void DrainAttackers(Visitor visit) {
+        for (size_t i = 0; i < attackerCount_; ++i) visit(attackers_[i]);
+        attackerCount_ = 0;
+    }
+
     void Clear() {
         SetActors({}, {});
+        attackerCount_ = 0;
         blastCount_ = 0;
     }
 
@@ -164,6 +172,8 @@ private:
                     }
                     return false;
                 }
+                if (victim == other.ped && source && source != self.local_.ped &&
+                    self.attackerCount_ < self.attackers_.size()) self.attackers_[self.attackerCount_++] = source;
                 if (victim == other.ped && (!other.acceptsDamage || (source &&
                     source != self.local_.ped && source != self.local_.car))) return false;
             }
@@ -197,6 +207,8 @@ private:
     std::array<Actor, 32> others_{};
     std::array<Blast, 16> blasts_{};
     size_t blastCount_ = 0;
+    std::array<const void*, 16> attackers_{};
+    size_t attackerCount_ = 0;
 };
 
 } // namespace gciv

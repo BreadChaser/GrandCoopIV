@@ -196,7 +196,7 @@ public:
         scriptedCamera_.Tick(nowMs, net_, cfg_.cutsceneSync,
                              cutsceneActive, world_.IsRegrouping(), pauseMenuOpen,
                              ScriptEnvSync::Instance().IsHostBowling(nowMs),
-                             world_.RoomOf(net_.GetHostPlayerId()), firstPerson_.OwnedCamera());
+                             firstPerson_.OwnedCamera());
         world_.Weapons().SetScriptedView(scriptedCamera_.HostScriptedView());
         IVHooks::Instance().SetTickPhase("ride.Tick");
         if (!cutsceneActive) ride_.Tick(nowMs, net_, world_);

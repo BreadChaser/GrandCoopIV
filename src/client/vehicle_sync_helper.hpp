@@ -274,10 +274,11 @@ public:
         return open;
     }
 
-    static void ReconcileDoors(SyncedVehicleEntry& e, uint32_t nowMs, bool isHost) {
+    void ReconcileDoors(SyncedVehicleEntry& e, uint32_t nowMs, bool isHost) {
         using P = policy::DoorReconcilePolicy;
         if (!e.doors.Due(nowMs)) return;
-        const auto fix = e.doors.Check(OpenDoorMask(e.handle, P::kOpenRatio), e.lastAppliedOpenDoorMask,
+        const auto real = realOpenDoors_.find(e.netId);
+        const auto fix = e.doors.Check(OpenDoorMask(e.handle, P::kOpenRatio), real == realOpenDoors_.end() ? 0u : real->second,
                                        std::hypot(e.data.velX, e.data.velY), !isHost);
         if (!(fix.open | fix.shut)) return;
         for (uint32_t d = 0; d < 6u; ++d) {
@@ -288,28 +289,10 @@ public:
                  static_cast<unsigned>(fix.shut));
     }
 
-    // --- Partner: @SYS:VDO: open/shut door mask apply ---
+    // --- Partner: @SYS:VDO: which doors are open on the real car ---
+    // Kept apart from the copies: it may arrive before the car has streamed in. ReconcileDoors applies it.
     void ApplySysDoorMask(uint32_t vehNetId, uint32_t maskHex) {
-        auto it = partnerVehicles_.find(vehNetId);
-        if (it == partnerVehicles_.end() || !iv::DoesVehicleExist(it->second.handle)) return;
-        iv::Ped me = iv::GetLocalPlayerPed();
-        iv::Vehicle localVeh = 0;
-        if (iv::DoesCharExist(me) && iv::IsCharInAnyCar(me)) {
-            iv::StoreCarCharIsInNoSave(me, &localVeh);
-        }
-        if (it->second.handle != localVeh) {
-            uint8_t curMask = static_cast<uint8_t>(maskHex & 0x3Fu);
-            uint8_t toOpen  = policy::VehicleDoorOpenPolicy::DiffToOpen(
-                it->second.lastAppliedOpenDoorMask, curMask);
-            uint8_t toShut  = policy::VehicleDoorOpenPolicy::DiffToShut(
-                it->second.lastAppliedOpenDoorMask, curMask);
-            for (uint32_t d = 0; d < 6u; ++d) {
-                if ((toOpen & (1u << d)) != 0) iv::OpenCarDoor(it->second.handle, d);
-                else if ((toShut & (1u << d)) != 0) iv::ShutCarDoor(it->second.handle, d);
-            }
-        }
-        // Also for the car he sits in: ReconcileDoors corrects that one once nobody is moving a door.
-        it->second.lastAppliedOpenDoorMask = static_cast<uint8_t>(maskHex & 0x3Fu);
+        realOpenDoors_[vehNetId] = static_cast<uint8_t>(maskHex & 0x3Fu);
     }
 
     // --- Partner: @SYS:VWN: shattered window mask apply ---
@@ -330,6 +313,9 @@ public:
         if (!net.IsConnected() || NoRemotePlayers()) return;
         if (lastOpenDoorPollMs_ != 0 && (nowMs - lastOpenDoorPollMs_) < 700u) return;
         lastOpenDoorPollMs_ = nowMs;
+        // Open doors are repeated for a Partner who joined or reloaded meanwhile.
+        const bool resend = nowMs - lastDoorResendMs_ >= 10000u;
+        if (resend) lastDoorResendMs_ = nowMs;
 
         struct NearVeh { uint32_t netId; iv::Vehicle h; float dSq; };
         std::vector<NearVeh> nearVehs;
@@ -346,8 +332,8 @@ public:
         for (size_t i = 0; i < limit; ++i) {
             const uint8_t mask = OpenDoorMask(nearVehs[i].h, policy::DoorReconcilePolicy::kRealOpenRatio);
             auto it = hostVehOpenDoorMask_.find(nearVehs[i].netId);
-            if ((it == hostVehOpenDoorMask_.end() && mask != 0) ||
-                (it != hostVehOpenDoorMask_.end() && it->second != mask)) {
+            const bool changed = it == hostVehOpenDoorMask_.end() ? mask != 0 : it->second != mask;
+            if (changed || (resend && mask != 0)) {
                 hostVehOpenDoorMask_[nearVehs[i].netId] = mask;
                 CoopCmdPayload cmd{};
                 cmd.kind  = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
@@ -1133,6 +1119,7 @@ public:
             }
         }
         partnerVehicles_.clear();
+        realOpenDoors_.clear();
         hostVehHandleToNet_.clear();
         hostVehNetToHandle_.clear();
         hostVehOwners_.clear();
@@ -1387,6 +1374,8 @@ private:
     std::unordered_map<iv::Vehicle, HostVehKinPrev>  hostVehKinPrev_;
     std::unordered_set<uint32_t>                     hostWingmanNets_;
     std::unordered_map<uint32_t, uint8_t>            hostVehOpenDoorMask_;
+    std::unordered_map<uint32_t, uint8_t>            realOpenDoors_;
+    uint32_t                                         lastDoorResendMs_ = 0;
     uint32_t                                         lastOpenDoorPollMs_ = 0;
     std::unordered_map<uint32_t, uint8_t>            hostVehWindowMask_;
     uint32_t                                         lastWindowPollMs_ = 0;

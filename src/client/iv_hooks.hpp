@@ -812,17 +812,13 @@ private:
 
     // Raw words from the top of the stack: return addresses name the caller, the rest its objects.
     static void LogCrashStack(uintptr_t esp) {
-        MEMORY_BASIC_INFORMATION page{};
-        if (!VirtualQuery(reinterpret_cast<void*>(esp), &page, sizeof(page)) || page.State != MEM_COMMIT) return;
-        const uintptr_t end = reinterpret_cast<uintptr_t>(page.BaseAddress) + page.RegionSize;
-        for (int row = 0; row < 8; ++row) {
-            char line[96]{};
-            int n = 0;
-            for (int i = 0; i < 8; ++i, esp += 4) {
-                if (esp + 4 > end) return;
-                n += std::snprintf(line + n, sizeof(line) - static_cast<size_t>(n), " %08X", *reinterpret_cast<uint32_t*>(esp));
-            }
-            GCIV_LOG("CRASH STACK:%s", line);
+        uint32_t words[64]{};
+        SIZE_T got = 0;
+        // Unlike a plain read this cannot fault inside the crash handler.
+        ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(esp), words, sizeof(words), &got);
+        for (size_t i = 0; i + 8 <= got / 4; i += 8) {
+            const uint32_t* w = words + i;
+            GCIV_LOG("CRASH STACK: %08X %08X %08X %08X %08X %08X %08X %08X", w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
         }
     }
 

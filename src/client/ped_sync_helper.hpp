@@ -16,6 +16,7 @@
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
+#include "player_damage_filter.hpp"
 #include "world_env_helpers.hpp"
 #include "world_sync_ext.hpp"
 
@@ -83,7 +84,7 @@ public:
         std::function<uint32_t(iv::Vehicle)> netIdForHostVehHandle;
         std::function<iv::Vehicle(uint32_t)> vehicleByNetId;
         std::function<iv::Ped()> getHostPed;
-        std::function<policy::PedCombatPolicy::Mark(float, float, float)> missionMark; // Host: blip on this spot
+        std::function<void(std::unordered_map<iv::Ped, policy::PedCombatPolicy::Mark>&)> collectMarkedPeds;
         telem::DeepCounters* deepCounters = nullptr;
     };
 
@@ -149,6 +150,8 @@ public:
                 ++it;
             }
         }
+
+        ObserveHostility(nowMs, localPed);
 
         std::unordered_set<iv::Ped> skipPeds;
         skipPeds.insert(localPed);
@@ -285,7 +288,7 @@ public:
                 if (c.isMission)           f |= NPF_MISSION_PED;
                 if (c.inCombat)            f |= NPF_IN_COMBAT | NPF_HOSTILE;
                 if (c.shooting)            f |= NPF_SHOOTING;
-                if (c.isMission && (c.inCombat || c.shooting) && IsHostEnemy(c.ped, dst, nowMs)) f |= NPF_ENEMY;
+                if (c.isMission && (c.inCombat || c.shooting) && IsHostEnemy(c.ped, nowMs)) f |= NPF_ENEMY;
                 if (c.vehNet != 0)         f |= NPF_IN_VEHICLE;
                 if (!(f & (NPF_DEAD | NPF_IN_VEHICLE)) && iv::IsPedRagdoll(c.ped)) f |= NPF_RAGDOLL;
                 dst.flags = f;
@@ -303,23 +306,32 @@ public:
         outfitComponent_ = (outfitComponent_ + 1u) % policy::MissionPedOutfit::kComponentCount;
     }
 
-    // Host: a player (he or a teammate's copy) was just hit: remember which of the synced peds did it.
-    void NoteHurtBy(iv::Ped victim, uint32_t nowMs) {
+    // Host: once per batch, who is marked by the mission and who has shot at a player. The damage filter
+    // sees hits on a teammate's copy, which it rejects, so the copy itself never shows them.
+    void ObserveHostility(uint32_t nowMs, iv::Ped me) {
+        const uint32_t stamp = nowMs ? nowMs : 1u;
+        PlayerDamageFilter::Instance().DrainAttackers([&](const void* attacker) {
+            for (const auto& kv : hostPedHandleToNet_) {
+                if (IVHooks::Instance().PedAddress(kv.first) == attacker) hostHurtByMs_[kv.first] = stamp;
+            }
+        });
         for (const auto& kv : hostPedHandleToNet_) {
-            if (iv::DoesCharExist(kv.first) && iv::HasCharBeenDamagedByChar(victim, kv.first)) hostHurtByMs_[kv.first] = nowMs ? nowMs : 1u;
+            if (iv::DoesCharExist(kv.first) && iv::HasCharBeenDamagedByChar(me, kv.first)) hostHurtByMs_[kv.first] = stamp;
+        }
+        if (hooks_.collectMarkedPeds && nowMs - markedPedsMs_ >= 500u) {
+            markedPedsMs_ = nowMs;
+            hooks_.collectMarkedPeds(markedPeds_);
         }
     }
 
-    // Host: see PedCombatPolicy::IsEnemy. Having hurt a player counts for a while, the game only keeps the last attacker.
-    bool IsHostEnemy(iv::Ped p, const SyncedPedData& at, uint32_t nowMs) {
-        const iv::Ped me = iv::GetLocalPlayerPed();
-        if (iv::HasCharBeenDamagedByChar(me, p)) hostHurtByMs_[p] = nowMs ? nowMs : 1u;
-        const auto hurt = hostHurtByMs_.find(p);
+    // Host: see PedCombatPolicy::IsEnemy. Having shot at a player counts for a while.
+    bool IsHostEnemy(iv::Ped p, uint32_t nowMs) const {
         uint32_t group = 0;
         iv::GetPlayerGroup(iv::GetPlayerId(), &group);
+        const auto hurt = hostHurtByMs_.find(p);
+        const auto mark = markedPeds_.find(p);
         return policy::PedCombatPolicy::IsEnemy(
-            iv::IsGroupMember(p, group),
-            hooks_.missionMark ? hooks_.missionMark(at.posX, at.posY, at.posZ) : policy::PedCombatPolicy::Mark::None,
+            iv::IsGroupMember(p, group), mark != markedPeds_.end() ? mark->second : policy::PedCombatPolicy::Mark::None,
             hurt != hostHurtByMs_.end() && policy::PedCombatPolicy::IsRecent(hurt->second, nowMs, 30000u));
     }
 
@@ -1175,6 +1187,7 @@ public:
         hostVehSeatPedNet_.clear();
         hostPedLastShotMs_.clear();
         hostHurtByMs_.clear();
+        markedPeds_.clear();
         outfitComponent_ = 0;
         outfitSource_ = 0;
     }
@@ -1359,6 +1372,8 @@ private:
     std::unordered_map<uint64_t, HostSeatNetSlot> hostVehSeatPedNet_;
     std::unordered_map<iv::Ped, uint32_t>         hostPedLastShotMs_;
     std::unordered_map<iv::Ped, uint32_t>         hostHurtByMs_;
+    std::unordered_map<iv::Ped, policy::PedCombatPolicy::Mark> markedPeds_;
+    uint32_t                                      markedPedsMs_ = 0;
     std::vector<iv::Ped>                         tmpPeds_;
     uint32_t                                     lastAnyPedBatchRecvMs_ = 0;
     uint32_t                                     outfitComponent_ = 0;

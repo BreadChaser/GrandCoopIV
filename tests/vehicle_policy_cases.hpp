@@ -81,33 +81,6 @@ inline void TestVehicleDamageMask(void (*Check)(bool, const char*)) {
     Check(VehicleDamageMask::Pack(0xFFu, 0xFFu) == 0xFFu, "vehDmg.maskClamps");
 }
 
-inline void TestVehicleDoorOpenPolicy(void (*Check)(bool, const char*)) {
-    using gciv::policy::VehicleDoorOpenPolicy;
-
-    // Opening: newly set bits only.
-    Check(VehicleDoorOpenPolicy::DiffToOpen(0x00u, 0x01u) == 0x01u, "vehDoor.openFL");
-    Check(VehicleDoorOpenPolicy::DiffToOpen(0x00u, 0x0Fu) == 0x0Fu, "vehDoor.openAllFour");
-    Check(VehicleDoorOpenPolicy::DiffToOpen(0x01u, 0x03u) == 0x02u, "vehDoor.openSecondOnly");
-    Check(VehicleDoorOpenPolicy::DiffToOpen(0x03u, 0x01u) == 0x00u, "vehDoor.noOpenOnClose");
-
-    // Closing: newly cleared bits only.
-    Check(VehicleDoorOpenPolicy::DiffToShut(0x01u, 0x00u) == 0x01u, "vehDoor.shutFL");
-    Check(VehicleDoorOpenPolicy::DiffToShut(0x0Fu, 0x00u) == 0x0Fu, "vehDoor.shutAllFour");
-    Check(VehicleDoorOpenPolicy::DiffToShut(0x03u, 0x01u) == 0x02u, "vehDoor.shutSecondOnly");
-    Check(VehicleDoorOpenPolicy::DiffToShut(0x00u, 0x01u) == 0x00u, "vehDoor.noShutOnOpen");
-
-    // Hood (bit 4) and trunk (bit 5) are part of the 6-door mask.
-    Check(VehicleDoorOpenPolicy::DiffToOpen(0x00u, 0x10u) == 0x10u, "vehDoor.openHood");
-    Check(VehicleDoorOpenPolicy::DiffToOpen(0x00u, 0x20u) == 0x20u, "vehDoor.openTrunk");
-    Check(VehicleDoorOpenPolicy::DiffToShut(0x30u, 0x00u) == 0x30u, "vehDoor.shutHoodTrunk");
-
-    // High bits (6..7) must be masked out of both directions.
-    Check(VehicleDoorOpenPolicy::DiffToOpen(0x00u, 0xC0u) == 0x00u, "vehDoor.maskHighOpen");
-    Check(VehicleDoorOpenPolicy::DiffToShut(0xC0u, 0x00u) == 0x00u, "vehDoor.maskHighShut");
-    Check(VehicleDoorOpenPolicy::DiffToOpen(0xC0u, 0xFFu) == 0x3Fu, "vehDoor.maskOpenMixed");
-    Check(VehicleDoorOpenPolicy::DiffToShut(0xFFu, 0xC0u) == 0x3Fu, "vehDoor.maskShutMixed");
-}
-
 inline void TestVehicleWindowPolicy(void (*Check)(bool, const char*)) {
     using gciv::policy::VehicleWindowPolicy;
 

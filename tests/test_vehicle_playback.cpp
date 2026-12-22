@@ -149,22 +149,24 @@ static void TestGrounded() {
 void TestDoors() {
     using P = gciv::policy::DoorReconcilePolicy;
     P d;
-    assert(d.Due(5000) && !d.Due(5500) && d.Due(6000));
-    // Driving: a door left open by the copy's own get-in is shut on the second check.
-    assert(d.Check(0x2, 0, 10.f, true).shut == 0);
+    assert(d.Due(5000) && !d.Due(5400) && d.Due(5500));
+    // Driving: a door left open by the copy's own get-in is shut on the third check.
+    assert(!d.Check(0x2, 0, 10.f, true).shut && !d.Check(0x2, 0, 10.f, true).shut);
     assert(d.Check(0x2, 0, 10.f, true).shut == 0x2);
     // Parked (faustin2 drop-off): front right open here, rear left open on the real car.
-    for (int i = 0; i < 3; ++i) { auto f = d.Check(0x2, 0x4, 0.f, true); assert(!f.open && !f.shut); }
-    auto f = d.Check(0x2, 0x4, 0.f, true);
-    assert(f.open == 0x4 && f.shut == 0x2);
-    // Somebody getting in: open for two checks only.
+    assert(!d.Check(0x2, 0x4, 0.f, true).open);
+    assert(d.Check(0x2, 0x4, 0.f, true).open == 0x4);
+    for (int i = 0; i < 3; ++i) assert(!d.Check(0x6, 0x4, 0.f, true).shut);
+    assert(d.Check(0x6, 0x4, 0.f, true).shut == 0x2);
+    // Somebody getting in: his door is open for about two seconds only.
     P e;
-    e.Check(0x1, 0, 0.f, true); e.Check(0x1, 0, 0.f, true); e.Check(0, 0, 0.f, true);
+    for (int i = 0; i < 5; ++i) assert(!e.Check(0x1, 0, 0.f, true).shut);
+    e.Check(0, 0, 0.f, true);
     assert(!e.Check(0x1, 0, 0.f, true).shut);
     // Real doors unknown (Partner's car on the Host): never touched while parked.
     P h;
     for (int i = 0; i < 9; ++i) assert(!h.Check(0x1, 0, 0.f, false).shut);
-    h.Check(0x1, 0, 9.f, false);
+    h.Check(0x1, 0, 9.f, false); h.Check(0x1, 0, 9.f, false);
     assert(h.Check(0x1, 0, 9.f, false).shut == 0x1);
 }
 

@@ -35,11 +35,11 @@ static void LostStopDuringShortTransition() {
         assert(!Camera::KeepPose(pose, 100, false));
         assert(!Camera::CanView(pose, 100, 10, 0, 0, false, false));
         // Host at the gun shop shelf (interior 7): only a Partner inside it can see it.
-        assert(!Camera::CanDrawRoom(7, 0, 0x34527AA1u, 5000));
-        assert(Camera::CanDrawRoom(7, 7, 0x34527AA1u, 0));
-        assert(Camera::CanDrawRoom(0, 0, 0, 0));      // outdoors
-        assert(!Camera::CanDrawRoom(7, 0, 0, 500));   // room not announced yet
-        assert(Camera::CanDrawRoom(7, 0, 0, 2000));   // street beside the building
+        assert(!Camera::CanDrawRoom(7, 0, Camera::Indoors));
+        assert(Camera::CanDrawRoom(7, 7, Camera::Indoors));
+        assert(Camera::CanDrawRoom(0, 0, Camera::Outdoors));
+        assert(Camera::CanDrawRoom(7, 0, Camera::Outdoors)); // street beside the building
+        assert(!Camera::CanDrawRoom(7, 0, 0));               // an older Host does not say
         pose = sample;
         assert(Camera::KeepPose(pose, Camera::ExpiryMs - 1, false));
         assert(!Camera::KeepPose(pose, Camera::ExpiryMs, false));

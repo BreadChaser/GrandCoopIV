@@ -116,7 +116,6 @@ public:
         std::function<iv::Vehicle(uint32_t netId, bool isHost)> getLocalVehicleByNetId;
         std::function<bool()> cutsceneActive;
         std::function<bool()> freePedPoolSlot;
-        std::function<void(iv::Ped)> onTeammateHurt;
         telem::DeepCounters* deepCounters = nullptr;
     };
 
@@ -127,10 +126,7 @@ public:
         return false;
     }
 
-    void Configure(Hooks hooks) {
-        hooks_ = std::move(hooks);
-        playerDamage_.onHurt = hooks_.onTeammateHurt;
-    }
+    void Configure(Hooks hooks) { hooks_ = std::move(hooks); }
 
     std::unordered_map<uint32_t, RemotePlayer>& Players() { return players_; }
     const std::unordered_map<uint32_t, RemotePlayer>& Players() const { return players_; }

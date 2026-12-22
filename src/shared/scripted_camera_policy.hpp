@@ -46,12 +46,11 @@ struct ScriptedCameraPolicy {
     }
 
     // The game fills a building with its rooms only for a player inside it: anyone else would see
-    // black, so he keeps his own view. Interior bounds reach onto the street, so it takes the Host's
-    // room to know the view is indoors; that is announced within RoomWaitMs of his walking in.
-    static constexpr uint32_t RoomWaitMs = 1500;
-    static bool CanDrawRoom(uint32_t interiorAtView, uint32_t myInterior, uint32_t hostRoom, uint32_t viewAgeMs) {
-        if (!interiorAtView || interiorAtView == myInterior) return true;
-        return !hostRoom && viewAgeMs >= RoomWaitMs;
+    // black, so he keeps his own view. Interior bounds reach onto the street, so the Host says in
+    // `reserved` whether his view is indoors; an older Host says nothing.
+    static constexpr uint16_t Outdoors = 1, Indoors = 2;
+    static bool CanDrawRoom(uint32_t interiorAtView, uint32_t myInterior, uint16_t where) {
+        return !interiorAtView || interiorAtView == myInterior || where == Outdoors;
     }
 };
 

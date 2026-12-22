@@ -8,6 +8,7 @@
 #include "../shared/protocol.hpp"
 #include "../shared/mission_blip_policy.hpp"
 #include "../shared/mission_warp_policy.hpp"
+#include "../shared/ped_combat_policy.hpp"
 #include "../shared/sync_policies.hpp"
 #include "../shared/vehicle_cleanup_policy.hpp"
 #include "iv_hooks.hpp"
@@ -124,6 +125,25 @@ inline bool IsPoliceChaseBlip(iv::Blip blip) {
     if (iv::GetBlipInfoIdType(blip) != kPedBlip) return false;
     const iv::Ped ped = iv::GetBlipInfoIdPedIndex(blip);
     return iv::DoesCharExist(ped) && IVHooks::Instance().IsPedAmbient(ped);
+}
+
+// Host: the peds a mission blip is attached to, red for an enemy, anything else for a friend.
+inline void CollectMarkedPeds(std::unordered_map<iv::Ped, policy::PedCombatPolicy::Mark>& out) {
+    using Mark = policy::PedCombatPolicy::Mark;
+    constexpr uint32_t kPedBlip = 2;
+    constexpr uint8_t kRed = 1;
+    out.clear();
+    for (uint32_t sprite : policy::MissionBlipPolicy::kSprites) {
+        int guard = 0;
+        for (iv::Blip b = iv::GetFirstBlipInfoId(sprite); iv::DoesBlipExist(b) && guard++ < 64;
+             b = iv::GetNextBlipInfoId(sprite)) {
+            if (iv::GetBlipInfoIdType(b) != kPedBlip) continue;
+            int32_t colour = 0;
+            iv::GetBlipColour(b, &colour);
+            out[iv::GetBlipInfoIdPedIndex(b)] =
+                policy::BlipColourPolicy::HudColourToBlipColour(colour) == kRed ? Mark::Red : Mark::Other;
+        }
+    }
 }
 
 template <typename RemoteMap>
@@ -345,9 +365,10 @@ public:
 #endif
             return;
         }
-        float dx = 0, dy = 0, groundZ = landing_.groundZ;
+        float dx = 0, dy = 0, groundZ = 0;
         P::LandingOffset(++landing_.tries, landing_.heading, &dx, &dy);
-        iv::GetGroundZFor3dCoord(landing_.x + dx, landing_.y + dy, landing_.groundZ + P::kProbeAbove, &groundZ);
+        if (!iv::GetGroundZFor3dCoord(landing_.x + dx, landing_.y + dy, landing_.groundZ + P::kProbeAbove, &groundZ) ||
+            std::fabs(groundZ - landing_.groundZ) > P::kProbeAbove) return; // no street there: next side on the next tick
         const float half = landing_.heading * 0.00872664626f;
         iv::SetVehicleQuaternion(landing_.car, 0.0f, 0.0f, std::sin(half), std::cos(half));
         PlaceOnGround(landing_.car, landing_.x + dx, landing_.y + dy, groundZ);

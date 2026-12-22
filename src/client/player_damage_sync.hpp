@@ -4,20 +4,12 @@
 #include "net_client.hpp"
 #include "player_damage_filter.hpp"
 
-#include <functional>
-#include <utility>
-
 namespace gciv {
 
 class PlayerDamageSync {
 public:
-    // A teammate's copy was hit on this screen; the game still knows by whom.
-    std::function<void(iv::Ped)> onHurt;
-
     void Reset() {
-        auto keep = std::move(onHurt);
         *this = {};
-        onHurt = std::move(keep);
         PlayerDamageFilter::Instance().Clear();
     }
 
@@ -94,7 +86,6 @@ public:
         uint32_t health = 0;
         iv::GetCharHealth(remote.ped, &health);
         if (health >= Policy::kReplicaHealth) return;
-        if (onHurt) onHurt(remote.ped); // before the attacker is cleared below
         const auto* data = IVHooks::Instance().PedAddress(remote.ped);
         const bool localSource = iv::HasCharBeenDamagedByChar(remote.ped, localPed);
         const uint32_t damage = Policy::ObservedDamage(health, localSource);

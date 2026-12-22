@@ -19,14 +19,13 @@ public:
         if (sender == 0 || sender != host || pose.episode != LocalEpisode() ||
             !policy::ScriptedCameraPolicy::IsValid(pose) || !sequence_.Accept(seq)) return;
         sourceHost_ = host;
-        if (!remotePose_.active) viewStartMs_ = nowMs;
         remotePose_ = pose;
         receivedMs_ = nowMs;
         poseChanged_ = true;
     }
 
     void Tick(uint32_t nowMs, NetClient& net, bool enabled, bool namedScene, bool regrouping,
-              bool paused, bool bowling, uint32_t hostRoom, iv::Camera ignoredLocalCam = 0) {
+              bool paused, bool bowling, iv::Camera ignoredLocalCam = 0) {
         if (!net.IsConnected()) return;
         if (net.GetHostPlayerId() != sourceHost_) {
             sourceHost_ = net.GetHostPlayerId();
@@ -38,7 +37,7 @@ public:
             TickHost(nowMs, net, enabled, scene.blocksPlayback, paused, bowling, ignoredLocalCam);
         } else {
             broadcasting_ = hostView_ = false;
-            TickPartner(nowMs, enabled, scene, paused, hostRoom, ignoredLocalCam);
+            TickPartner(nowMs, enabled, scene, paused, ignoredLocalCam);
         }
     }
 
@@ -101,6 +100,10 @@ private:
         iv::GetCamPos(cam, &pose.posX, &pose.posY, &pose.posZ);
         iv::GetCamRot(cam, &pose.rotX, &pose.rotY, &pose.rotZ);
         iv::GetCamFov(cam, &pose.fov);
+        uint32_t interior = 0, mine = 0;
+        iv::GetInteriorAtCoords(pose.posX, pose.posY, pose.posZ, &interior);
+        iv::GetInteriorFromChar(iv::GetLocalPlayerPed(), &mine);
+        pose.reserved = interior && interior == mine ? Policy::Indoors : Policy::Outdoors;
         if (!Policy::IsValid(pose)) return;
         if (!broadcasting_) GCIV_LOG("Mission camera: broadcasting host scripted view");
         broadcasting_ = true;
@@ -109,7 +112,7 @@ private:
     }
 
     void TickPartner(uint32_t nowMs, bool enabled, Policy::SceneBlock scene, bool paused,
-                     uint32_t hostRoom, iv::Camera ignoredLocalCam) {
+                     iv::Camera ignoredLocalCam) {
         const bool blocked = !enabled || scene.blocksPlayback || paused || !iv::IsScreenFadedIn() ||
                              remotePose_.episode != LocalEpisode();
         const bool hadPose = remotePose_.active != 0;
@@ -138,7 +141,7 @@ private:
         uint32_t viewInterior = 0, myInterior = 0;
         iv::GetInteriorAtCoords(remotePose_.posX, remotePose_.posY, remotePose_.posZ, &viewInterior);
         iv::GetInteriorFromChar(localPed, &myInterior);
-        if (!Policy::CanDrawRoom(viewInterior, myInterior, hostRoom, nowMs - viewStartMs_)) {
+        if (!Policy::CanDrawRoom(viewInterior, myInterior, remotePose_.reserved)) {
             LogWhy(8);
             ReleaseCamera(false);
             return;
@@ -197,7 +200,6 @@ private:
     policy::LatestSequence sequence_;
     uint32_t sourceHost_ = 0;
     uint32_t receivedMs_ = 0;
-    uint32_t viewStartMs_ = 0;
     uint32_t sentMs_ = 0;
     iv::Camera camera_ = 0;
     bool poseChanged_ = false;

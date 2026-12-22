@@ -5,9 +5,6 @@
 #include "script_native_hook.hpp"
 #include "../shared/mission_start_guard_policy.hpp"
 
-#include <cstdio>
-#include <cstdlib>
-
 namespace gciv {
 
 class StoryMissionGuard {
@@ -38,22 +35,15 @@ public:
 
         currentThread_ = reinterpret_cast<const uintptr_t*>(exe + 0x17B54DCu);
         stub_ = stub;
-        char saved[16]{};
-        if (GetEnvironmentVariableA(kPartnerSince, saved, sizeof(saved))) {
-            policy_.Restore(static_cast<uint32_t>(std::strtoul(saved, nullptr, 10)));
-            SetEnvironmentVariableA(kPartnerSince, nullptr);
-        }
+        // Every payload starts by connecting, also after a hot reload from any older version: assume
+        // the Partner role until the server answers (or the grace time ends).
+        policy_.Restore(GetTickCount());
         SetAuthority(false, false);
         InterlockedExchange(reinterpret_cast<volatile LONG*>(&stub_->detourFn),
                             reinterpret_cast<LONG>(&CanStartMission));
     }
 
     void Uninstall() {
-        if (policy_.partner) { // the next payload takes over (hot reload)
-            char saved[16]{};
-            std::snprintf(saved, sizeof(saved), "%lu", static_cast<unsigned long>(policy_.partnerMs));
-            SetEnvironmentVariableA(kPartnerSince, saved);
-        }
         if (stub_) InterlockedExchange(reinterpret_cast<volatile LONG*>(&stub_->detourFn), 0);
     }
 
@@ -62,8 +52,6 @@ public:
     }
 
 private:
-    static constexpr const char* kPartnerSince = "GCIV_PARTNER_SINCE";
-
     static bool __cdecl CanStartMission(int player) {
         auto& self = Instance();
         if (self.blockLauncher_ && self.IsMissionLauncher()) return false;
