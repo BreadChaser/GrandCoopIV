@@ -75,6 +75,14 @@ int main() {
     CHECK(MissionWarpPolicy::SettleStep(false, 0, 31, MissionWarpPolicy::kSettleMaxMs) == SA::GiveUp);
     CHECK(MissionWarpPolicy::SettleStep(true, 27.1f, 31, MissionWarpPolicy::kSettleMaxMs) == SA::Place);
 
+    // Objective on a living enemy: stop short of him, on the side the player comes from.
+    CHECK(MissionWarpPolicy::IsMarked(101, 200, 30, 100, 200, 29));
+    CHECK(!MissionWarpPolicy::IsMarked(108, 200, 30, 100, 200, 29));
+    CHECK(!MissionWarpPolicy::IsMarked(100, 200, 40, 100, 200, 29));   // on the roof above
+    CHECK(MissionWarpPolicy::StandOff(100, 200, 100, 340, &bx, &by));
+    CHECK(std::fabs(bx - 100) < 0.01f && std::fabs(by - 240) < 0.01f);
+    CHECK(!MissionWarpPolicy::StandOff(100, 200, 120, 210, &bx, &by)); // already there
+
     if (g_fail) return 1;
     std::printf("test_mission_warp: ALL PASS\n");
     if (gciv::policy::MissionWarpPolicy::FootOffset(false) != 1.8f ||

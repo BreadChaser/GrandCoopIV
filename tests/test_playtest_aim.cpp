@@ -83,5 +83,12 @@ int main() {
     assert(!P::BurstWasUseless(2, 200, 200, false));
     assert(!P::BurstWasUseless(3, 200, 150, false));
     assert(!P::BurstWasUseless(3, 200, 200, true));
+    {   // The ped under an objective blip beats a nearer fighting one.
+        using P = gciv::policy::PlaytestAimPolicy;
+        std::vector<P::Candidate> peds = {{1, 0, 5, 0, true, true}, {2, 0, 20, 0, true, false, true}};
+        if (P::Choose(0, 0, 0, 0, peds) != 1) return 1;
+        peds[1].y = 90;                               // out of range: the fighting one again
+        if (P::Choose(0, 0, 0, 0, peds) != 0) return 1;
+    }
     return 0;
 }

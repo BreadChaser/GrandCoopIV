@@ -46,6 +46,25 @@ struct MissionWarpPolicy {
         return !isRemotePlayerPed && !inWarpCar && distance <= kMaxFollowerDist;
     }
 
+    // An objective blip that sits on a living enemy: warping onto it put the Host between armed
+    // dealers and killed him in two seconds. The warp stops this far short, on the side he comes from.
+    static constexpr float kOnBlipM = 3.0f;       // a ped this close to the blip is what it marks
+    static constexpr float kStandOffM = 40.0f;
+    static constexpr float kMinStandOffM = 22.0f; // a road node nearer than this is no safe spot
+
+    static bool IsMarked(float px, float py, float pz, float bx, float by, float bz) {
+        return std::fabs(pz - bz) < kOnBlipM && std::hypot(px - bx, py - by) < kOnBlipM;
+    }
+
+    // False when the player is already that close: no warp needed. Otherwise the spot to aim for.
+    static bool StandOff(float bx, float by, float px, float py, float* ox, float* oy) {
+        const float d = std::hypot(px - bx, py - by);
+        if (d <= kStandOffM) return false;
+        *ox = bx + (px - bx) / d * kStandOffM;
+        *oy = by + (py - by) / d * kStandOffM;
+        return true;
+    }
+
     static constexpr const char* RefuseText() {
         return "Get in the mission car first - your companion would be left behind.";
     }

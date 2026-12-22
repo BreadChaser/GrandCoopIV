@@ -162,7 +162,7 @@ public:
                     return !net.IsHost() && world.IsSyncedPedReplica(p);
                 }, [&](iv::Ped p) {
                     return world.SyncedPedLastCombatMs(p);
-                });
+                }, world.GetLastWorldState());
             } else if (kF5) {
                 PlaytestHotkeys::Instance().GiveTestWeapon(playtestToast);
             } else if (kF6) {

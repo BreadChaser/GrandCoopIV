@@ -18,6 +18,7 @@ struct PlaytestAimPolicy {
         float x, y, z;
         bool replica = false; // Partner: a synced copy of a Host ped (kills go through the sync path)
         bool fighting = false; // in combat: actively fighting somebody (an enemy of the players)
+        bool marked = false;   // a mission objective blip sits on him: the script wants him dead
     };
 
     // What the rig knows about a ped before it may be shot. A friendly is never a target: anyone in
@@ -51,8 +52,18 @@ struct PlaytestAimPolicy {
 
     // Index of the chosen candidate, or -1 when nobody is within kMaxDist. Synced replicas in
     // range always beat local ambient peds (those are not shared with the other player).
+    // Peds marked by an objective blip come before all others.
     // Peds already fighting beat idle ones, whatever their distance (within kMaxDist).
     static int Choose(float px, float py, float pz, float headingDeg, const std::vector<Candidate>& peds) {
+        std::vector<Candidate> marked;
+        std::vector<int> index;
+        for (size_t i = 0; i < peds.size(); ++i) {
+            if (!peds[i].marked) continue;
+            marked.push_back(peds[i]);
+            index.push_back(static_cast<int>(i));
+        }
+        const int target = ChooseWhere(px, py, pz, headingDeg, marked, false, false);
+        if (target >= 0) return index[static_cast<size_t>(target)];
         for (int pass = 0; pass < 2; ++pass) {
             const bool fightingOnly = pass == 0;
             int r = ChooseWhere(px, py, pz, headingDeg, peds, true, fightingOnly);

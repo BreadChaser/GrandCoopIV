@@ -331,6 +331,24 @@ public:
         return n;
     }
 
+    // Does the blip sit on a living ped that is neither a player, a follower nor a passer-by?
+    static bool BlipMarksEnemy(const SyncedBlipData& blip, iv::Ped me, WorldSync& world) {
+        std::vector<iv::Ped> remotePlayers, all;
+        world.CollectRemotePlayerPeds(remotePlayers);
+        uint32_t group = 0;
+        iv::GetPlayerGroup(iv::GetPlayerId(), &group);
+        iv::GetAllPedHandles(all);
+        for (iv::Ped p : all) {
+            if (p == me || !iv::DoesCharExist(p) || iv::IsCharDead(p) || iv::IsGroupMember(p, group) ||
+                IVHooks::Instance().IsPedAmbient(p) ||
+                std::find(remotePlayers.begin(), remotePlayers.end(), p) != remotePlayers.end()) continue;
+            float x = 0, y = 0, z = 0;
+            iv::GetCharCoordinates(p, &x, &y, &z);
+            if (policy::MissionWarpPolicy::IsMarked(x, y, z, blip.x, blip.y, blip.z)) return true;
+        }
+        return false;
+    }
+
     // Warp to active mission objective blip. In a vehicle the whole vehicle (and its passengers)
     // moves to a road node near the objective; a companion that would be left behind refuses it.
     void WarpToMissionObjective(WorldSync& world, bool isHost, uint32_t nowMs) {
@@ -364,6 +382,24 @@ public:
             world.CollectRemotePlayerPeds(remotePlayers);
             in.followersLeftBehind = CountFollowersLeftBehind(me, car, remotePlayers);
         }
+        // The spot to go to: the blip, or short of it when it marks an enemy.
+        SyncedBlipData spot = *best;
+        if (BlipMarksEnemy(*best, me, world)) {
+            float mx = 0, my = 0, mz = 0, sx = 0, sy = 0, nx = 0, ny = 0, nz = 0, nh = 0;
+            iv::GetCharCoordinates(me, &mx, &my, &mz);
+            if (!P::StandOff(best->x, best->y, mx, my, &sx, &sy)) {
+                Notify("The objective is an enemy close to you.");
+                return;
+            }
+            if (!iv::GetClosestCarNodeWithHeading(sx, sy, best->z, &nx, &ny, &nz, &nh) ||
+                std::hypot(nx - best->x, ny - best->y) < P::kMinStandOffM) {
+                Notify("The objective is an enemy - no safe spot to warp to.");
+                return;
+            }
+            spot.x = nx; spot.y = ny; spot.z = nz;
+            GCIV_LOG("WarpToMissionObjective: enemy at (%.0f, %.0f), stopping short at (%.0f, %.0f)", best->x, best->y, nx, ny);
+        }
+        best = &spot;
         switch (P::Decide(in)) {
             case P::Plan::Refuse:
                 GCIV_LOG("WarpToMissionObjective refused: %d companion(s) outside the car", in.followersLeftBehind);

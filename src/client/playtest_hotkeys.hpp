@@ -7,6 +7,7 @@
 #include "world_env_helpers.hpp"
 #include "iv_hooks.hpp"
 #include "playtest_script_launch.hpp"
+#include "../shared/mission_warp_policy.hpp"
 #include "../shared/playtest_aim_policy.hpp"
 #include "../shared/playtest_jump_policy.hpp"
 #include "../shared/playtest_drive_policy.hpp"
@@ -108,7 +109,7 @@ public:
     // already fighting are preferred.
     void AimShot(uint32_t nowMs, const ToastFn& toast, const std::vector<iv::Ped>& remotePeds,
                  const std::function<bool(iv::Ped)>& isReplica,
-                 const std::function<uint32_t(iv::Ped)>& replicaLastCombatMs) {
+                 const std::function<uint32_t(iv::Ped)>& replicaLastCombatMs, const WorldStatePayload& ws) {
         using P = policy::PlaytestAimPolicy;
         iv::Ped me = iv::GetLocalPlayerPed();
         if (!iv::DoesCharExist(me) || iv::IsCharDead(me)) {
@@ -147,6 +148,10 @@ public:
             iv::GetCharCoordinates(p, &x, &y, &z);
             P::Candidate c{p, x, y, z, replica};
             c.fighting = facts.inCombat;
+            for (uint8_t b = 0; b < std::min<uint8_t>(ws.blipCount, MAX_SYNCED_BLIPS); ++b) {
+                const auto& blip = ws.blips[b];
+                c.marked |= blip.isMission && policy::MissionWarpPolicy::IsMarked(x, y, z, blip.x, blip.y, blip.z);
+            }
             cands.push_back(c);
         }
         const int idx = P::Choose(mx, my, mz, mh, cands);
@@ -174,7 +179,7 @@ public:
         iv::GetCharModel(t.handle, &tModel);
         GCIV_LOG("Playtest: aimshot ped %d model=0x%08X dist %.1f hp %u%s%s weapon=%u ammo=%u (%d friendly skipped)",
                  static_cast<int>(t.handle), tModel, dist, hp, t.replica ? " replica" : "",
-                 t.fighting ? " fighting" : "", wep, ammo, friendly);
+                 t.marked ? " OBJECTIVE" : t.fighting ? " fighting" : "", wep, ammo, friendly);
         shots_.push_back({t.handle, hp, nowMs ? nowMs : 1u, 1});
         char msg[96];
         std::snprintf(msg, sizeof(msg), "Playtest: aimshot ped %d (%.0f m)", static_cast<int>(t.handle), dist);
