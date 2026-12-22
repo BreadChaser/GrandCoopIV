@@ -259,7 +259,9 @@ public:
                 iv::GetCharVelocity(c.ped, &dst.velX, &dst.velY, &dst.velZ);
                 iv::GetCharHeading(c.ped, &dst.heading);
                 bool aimedAtAnchor = false;
-                if (c.inCombat || c.shooting) {
+                // A companion shoots the way he faces: a player in front of him is not his target.
+                const bool enemy = (c.inCombat || c.shooting) && c.isMission && IsHostEnemy(c.ped, nowMs);
+                if ((c.inCombat || c.shooting) && (enemy || !c.isMission)) {
                     const float hRad = dst.heading * policy::AimShootAnimPolicy::kDegToRad;
                     const float fx = -std::sin(hRad), fy = std::cos(hRad);
                     float bestD = 45.0f;
@@ -288,7 +290,7 @@ public:
                 if (c.isMission)           f |= NPF_MISSION_PED;
                 if (c.inCombat)            f |= NPF_IN_COMBAT | NPF_HOSTILE;
                 if (c.shooting)            f |= NPF_SHOOTING;
-                if (c.isMission && (c.inCombat || c.shooting) && IsHostEnemy(c.ped, nowMs)) f |= NPF_ENEMY;
+                if (enemy)                 f |= NPF_ENEMY;
                 if (c.vehNet != 0)         f |= NPF_IN_VEHICLE;
                 if (!(f & (NPF_DEAD | NPF_IN_VEHICLE)) && iv::IsPedRagdoll(c.ped)) f |= NPF_RAGDOLL;
                 dst.flags = f;
@@ -997,9 +999,11 @@ public:
                     if (e.lastTaskMs == 0 || (nowMs - e.lastTaskMs) >= 1200u) {
                         e.lastTaskMs = nowMs;
                         e.lastMoveTaskMs = 0;
-                        iv::Ped combatTarget = localPed;
-                        float bestD = Math::Dist3D(cx, cy, cz, lx, ly, lz);
-                        if (hooks_.getHostPed) {
+                        // An ally's fist fight is never with one of the players.
+                        const bool ally = (e.data.flags & (NPF_MISSION_PED | NPF_ENEMY)) == NPF_MISSION_PED;
+                        iv::Ped combatTarget = ally ? 0 : localPed;
+                        float bestD = ally ? 1e9f : Math::Dist3D(cx, cy, cz, lx, ly, lz);
+                        if (!ally && hooks_.getHostPed) {
                             iv::Ped hostRp = hooks_.getHostPed();
                             if (hostRp && iv::DoesCharExist(hostRp) && !iv::IsCharDead(hostRp)) {
                                 float hx = 0, hy = 0, hz = 0;

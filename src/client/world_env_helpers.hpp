@@ -540,8 +540,10 @@ class PedRoomKeeper {
 public:
     // Cheap: only looks at the pool's own counter.
     bool Wanted() {
-        running_ = policy::PedRoomPolicy::Start(IVHooks::Instance().PedPoolUsed(), running_);
-        return running_;
+        using P = policy::PedRoomPolicy;
+        const size_t used = IVHooks::Instance().PedPoolUsed();
+        running_ = P::Start(used, running_);
+        return running_ && (!emptyPassMs_ || P::Again(GetTickCount() - emptyPassMs_, used, emptyPassPeds_));
     }
 
     template <typename Anchors>
@@ -549,6 +551,8 @@ public:
         using P = policy::PedRoomPolicy;
         iv::GetAllPedHandles(peds_);
         const size_t before = peds_.size();
+        uint32_t group = 0;
+        iv::GetPlayerGroup(iv::GetPlayerId(), &group);
         int removed = 0;
         for (iv::Ped p : peds_) {
             if (removed >= P::kPerPass || before - static_cast<size_t>(removed) <= P::kRoomy) break;
@@ -556,16 +560,28 @@ public:
             float x = 0, y = 0, z = 0, nearest = 1e9f;
             iv::GetCharCoordinates(p, &x, &y, &z);
             for (const auto& a : players) nearest = std::min(nearest, Math::Dist3D(x, y, z, a.x, a.y, a.z));
-            if (!P::CanGo(IVHooks::Instance().IsPedAmbient(p), iv::IsCharInAnyCar(p), reserved.count(p) != 0,
+            if (!P::CanGo(IVHooks::Instance().IsPedAmbient(p), iv::IsCharInAnyCar(p), reserved.count(p) != 0, Busy(p, group),
                           iv::IsCharOnScreen(p), nearest)) continue;
             iv::DeleteChar(&p);
             ++removed;
         }
+        emptyPassMs_ = removed ? 0u : (GetTickCount() | 1u);
+        emptyPassPeds_ = before;
         if (removed >= 5) GCIV_LOG("PedRoom: %u peds in the world, removed %d far passers-by", static_cast<unsigned>(before), removed);
     }
 
 private:
+    static bool Busy(iv::Ped p, uint32_t playerGroup) {
+        constexpr uint32_t kCop = 6; // ped types: 4 civilian man, 5 civilian woman, 6 police
+        uint32_t type = 0;
+        iv::GetPedType(p, &type);
+        return iv::IsPedInCombat(p) || iv::IsCharGettingInToACar(p) || type == kCop ||
+               iv::IsGroupMember(p, playerGroup);
+    }
+
     std::vector<iv::Ped> peds_;
+    uint32_t emptyPassMs_ = 0;
+    size_t emptyPassPeds_ = 0;
     bool running_ = false;
 };
 

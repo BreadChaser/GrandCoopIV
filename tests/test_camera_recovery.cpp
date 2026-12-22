@@ -37,6 +37,7 @@ static void LostStopDuringShortTransition() {
         // Host at the gun shop shelf (interior 7): only a Partner inside it can see it.
         assert(!Camera::CanDrawRoom(7, 0, Camera::Indoors));
         assert(Camera::CanDrawRoom(7, 7, Camera::Indoors));
+        assert(!Camera::CanDrawRoom(0, 0, Camera::Indoors)); // his building is not loaded here
         assert(Camera::CanDrawRoom(0, 0, Camera::Outdoors));
         assert(Camera::CanDrawRoom(7, 0, Camera::Outdoors)); // street beside the building
         assert(!Camera::CanDrawRoom(7, 0, 0));               // an older Host does not say

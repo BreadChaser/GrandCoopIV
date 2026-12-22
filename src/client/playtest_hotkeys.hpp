@@ -432,6 +432,12 @@ private:
             near20 += d < 20.0f;
             near60 += d < 60.0f;
             ++models[model];
+            if (!copTypeLogged_ && FactsFor(p, 0).police) {
+                uint32_t type = 0;
+                iv::GetPedType(p, &type);
+                GCIV_LOG("Playtest: a police officer has ped type %u", type);
+                copTypeLogged_ = true;
+            }
         }
         std::string top;
         for (const auto& m : models) {
@@ -866,6 +872,7 @@ private:
     PendingJump jump_{};
     uint32_t    hurtHp_ = 0, hurtArmour_ = 0, pedsMs_ = 0;
     size_t      pedsLogged_ = 0;
+    bool        copTypeLogged_ = false;
     uint32_t    jumpLandedMs_   = 0;
     std::vector<PendingShot> shots_;
     std::vector<iv::Ped>     arena_;

@@ -103,7 +103,8 @@ private:
         uint32_t interior = 0, mine = 0;
         iv::GetInteriorAtCoords(pose.posX, pose.posY, pose.posZ, &interior);
         iv::GetInteriorFromChar(iv::GetLocalPlayerPed(), &mine);
-        pose.reserved = interior && interior == mine ? Policy::Indoors : Policy::Outdoors;
+        // A view into another building than his own: he cannot tell, and the Partner keeps his view.
+        pose.reserved = !interior || !mine ? Policy::Outdoors : interior == mine ? Policy::Indoors : 0;
         if (!Policy::IsValid(pose)) return;
         if (!broadcasting_) GCIV_LOG("Mission camera: broadcasting host scripted view");
         broadcasting_ = true;

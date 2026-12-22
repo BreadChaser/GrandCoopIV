@@ -50,6 +50,7 @@ struct ScriptedCameraPolicy {
     // `reserved` whether his view is indoors; an older Host says nothing.
     static constexpr uint16_t Outdoors = 1, Indoors = 2;
     static bool CanDrawRoom(uint32_t interiorAtView, uint32_t myInterior, uint16_t where) {
+        if (where == Indoors) return interiorAtView && interiorAtView == myInterior;
         return !interiorAtView || interiorAtView == myInterior || where == Outdoors;
     }
 };

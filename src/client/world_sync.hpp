@@ -350,6 +350,7 @@ public:
         const bool wasHost = localIsHost_;
         if (newHostId != hostPlayerId_) {
             cutscene_.OnHostChanged(seq);
+            vehicleSync_.ForgetDoors();
             worldStampHost_ = 0;
             wantedPolicy_ = {};
             MissionVehicleSeats::Instance().Clear();
@@ -637,7 +638,7 @@ public:
 
     // Also while a mission fades and loads, when Tick() itself waits: that is when the world fills up.
     void KeepPedRoom() {
-        if (!pedRoom_.Wanted()) return;
+        if (IsCutsceneActive() || !pedRoom_.Wanted()) return;
         const iv::Ped localPed = iv::GetLocalPlayerPed();
         if (!iv::DoesCharExist(localPed)) return;
         std::vector<policy::EntityPriorityRanker::PlayerAnchor> players;

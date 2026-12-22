@@ -290,8 +290,12 @@ public:
     }
 
     // --- Partner: @SYS:VDO: which doors are open on the real car ---
+    // Another Host numbers his cars anew.
+    void ForgetDoors() { realOpenDoors_.clear(); }
+
     // Kept apart from the copies: it may arrive before the car has streamed in. ReconcileDoors applies it.
     void ApplySysDoorMask(uint32_t vehNetId, uint32_t maskHex) {
+        if (realOpenDoors_.size() > 128) realOpenDoors_.clear(); // long gone cars; the Host repeats the near ones
         realOpenDoors_[vehNetId] = static_cast<uint8_t>(maskHex & 0x3Fu);
     }
 
@@ -313,7 +317,7 @@ public:
         if (!net.IsConnected() || NoRemotePlayers()) return;
         if (lastOpenDoorPollMs_ != 0 && (nowMs - lastOpenDoorPollMs_) < 700u) return;
         lastOpenDoorPollMs_ = nowMs;
-        // Open doors are repeated for a Partner who joined or reloaded meanwhile.
+        // Every car whose doors were ever open is repeated for a Partner who joined or reloaded meanwhile.
         const bool resend = nowMs - lastDoorResendMs_ >= 10000u;
         if (resend) lastDoorResendMs_ = nowMs;
 
@@ -333,7 +337,7 @@ public:
             const uint8_t mask = OpenDoorMask(nearVehs[i].h, policy::DoorReconcilePolicy::kRealOpenRatio);
             auto it = hostVehOpenDoorMask_.find(nearVehs[i].netId);
             const bool changed = it == hostVehOpenDoorMask_.end() ? mask != 0 : it->second != mask;
-            if (changed || (resend && mask != 0)) {
+            if (changed || (resend && it != hostVehOpenDoorMask_.end())) {
                 hostVehOpenDoorMask_[nearVehs[i].netId] = mask;
                 CoopCmdPayload cmd{};
                 cmd.kind  = static_cast<uint8_t>(CoopCmdKind::NotifyToast);

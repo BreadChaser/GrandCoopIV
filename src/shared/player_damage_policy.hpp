@@ -26,7 +26,7 @@ struct PlayerDamagePolicy {
     }
 
     static bool CanApply(const PlayerHitPayload& hit, uint16_t life) {
-        return life != 0 && hit.life == life && hit.damage != 0 &&
+        return life != 0 && hit.life == life && Counts(static_cast<PlayerHitKind>(hit.kind), hit.damage) &&
                hit.kind >= static_cast<uint8_t>(PlayerHitKind::Melee) &&
                hit.kind <= static_cast<uint8_t>(PlayerHitKind::Explosion);
     }

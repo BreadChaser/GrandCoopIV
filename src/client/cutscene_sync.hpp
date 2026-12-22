@@ -289,6 +289,7 @@ public:
                 return;
             }
 
+            autoFollow_ = cfg.autoFollowHost;
             StartSequence(reqName, ceX, ceY, ceZ, studio, nowMs);
         } else {
             // STOP is authoritative for the latest start, including when it is still queued.
@@ -336,6 +337,12 @@ public:
                                partnerHostNotInCutSinceMs_, nowMs)) {
                     partnerCutsceneHostEnded_ = true;
                     GCIV_LOG("WorldSync: Detected Host exited cutscene via PlayerState fallback -> unlocking Partner");
+                    if (autoFollow_ && !pendingRegroupAfterCutscene_.active) {
+                        // The lost STOP carried the place; the regroup goes to the Host's live position anyway.
+                        float x = 0, y = 0, z = 0;
+                        iv::GetCharCoordinates(localPed, &x, &y, &z);
+                        ScheduleRegroup(x, y, z, 0, -2);
+                    }
                 }
             } else {
                 partnerHostNotInCutSinceMs_ = 0;
@@ -891,6 +898,7 @@ private:
     QueuedCutscene queuedCutscene_;
 
     PendingCutsceneRegroup pendingRegroupAfterCutscene_{};
+    bool autoFollow_ = false;
     policy::LatestSequence eventOrder_;
 };
 
