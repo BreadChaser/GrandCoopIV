@@ -106,7 +106,10 @@ public:
         iv::SetCharHealth(me, 200u);
         iv::AddArmourToChar(me, 100u);
         iv::SetCharInvincible(me, true);
-        safeUntilMs_ = GetTickCount() + 6000u;
+        uint32_t seconds = 6; // playtest-safe.txt: another number, for a tester who cannot press the key in time
+        std::ifstream wish(Logger::Instance().GetAsiDir() + "playtest-safe.txt");
+        if (!(wish >> seconds) || seconds < 6u || seconds > 120u) seconds = 6;
+        safeUntilMs_ = GetTickCount() + seconds * 1000u;
         // Story buddies too: the rig leaves Jacob alone among gunmen a player would shoot first.
         std::vector<iv::Ped> all;
         iv::GetAllPedHandles(all);
