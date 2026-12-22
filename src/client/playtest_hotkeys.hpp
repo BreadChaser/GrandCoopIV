@@ -116,6 +116,16 @@ public:
             iv::AddArmourToChar(p, 100u);
         }
         iv::ClearWantedLevel(iv::GetPlayerId());   // the rig stands still: any star ends in an arrest
+        if (iv::IsCharInAnyCar(me)) { // his car too, but it keeps its dents
+            iv::Vehicle own = 0;
+            iv::StoreCarCharIsInNoSave(me, &own);
+            if (iv::DoesVehicleExist(own) && !iv::IsCarDead(own)) {
+                iv::SetCarHealth(own, 1000);
+                iv::SetEngineHealth(own, 1000.0f);
+                iv::ExtinguishCarFire(own);
+                for (uint32_t wheel : policy::VehicleDamageMask::kWheelIndices) iv::FixCarTyre(own, wheel);
+            }
+        }
         toast("Playtest: SMG given.");
     }
 
