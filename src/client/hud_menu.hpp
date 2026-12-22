@@ -6,6 +6,7 @@
 #include "net_client.hpp"
 #include "partner_ride.hpp"
 #include "playtest_hotkeys.hpp"
+#include "playtest_follow.hpp"
 #include "ui_theme.hpp"
 #include "world_sync.hpp"
 #include "../shared/bug_report_input_policy.hpp"
@@ -137,6 +138,7 @@ public:
                 if (kv.second.blip != 0) playerBlips.push_back(kv.second.blip);
                 if (kv.second.coordBlip != 0) playerBlips.push_back(kv.second.coordBlip);
             }
+            ptFollow_.Tick(nowMs, playtestToast);
             // Edge-detect every playtest chord each tick (never short-circuited), so a held key
             // fires exactly once and a release always re-arms it.
             const auto chord = [&](size_t slot, int vk) {
@@ -173,7 +175,10 @@ public:
             } else if (kF5) {
                 PlaytestHotkeys::Instance().GiveTestWeapon(playtestToast);
             } else if (kF6) {
-                if (net.IsHost()) PlaytestHotkeys::Instance().ToggleAutoDrive(nowMs, playtestToast, playerBlips);
+                std::vector<iv::Ped> players;
+                for (const auto& kv : world.GetRemotePlayers()) players.push_back(kv.second.ped);
+                if (net.IsHost() && !ptFollow_.Toggle(world.GetLastWorldState(), players, playtestToast))
+                    PlaytestHotkeys::Instance().ToggleAutoDrive(nowMs, playtestToast, playerBlips);
             } else if (kF7) {
                 if (net.IsHost()) PlaytestHotkeys::Instance().SpawnArena(nowMs, playtestToast);
             } else if (kF8) {
@@ -338,6 +343,7 @@ private:
 
 #ifdef GCIV_PLAYTEST
     policy::PlaytestKeyLatch ptKeys_;
+    PlaytestFollowKey ptFollow_;
 #endif
     bool WasKeyJustPressed(int vk) {
         if (vk < 0 || vk >= 256) return false;
