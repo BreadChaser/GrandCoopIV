@@ -8,10 +8,10 @@ int main() {
     const auto captured = [](unsigned sprite) {
         return std::count(std::begin(P::kSprites), std::end(P::kSprites), sprite) == 1;
     };
-    for (unsigned id : {0, 1, 2, 3, 4, 5, 8, 23, 26, 27, 28, 30, 56})
+    for (unsigned id : {0, 1, 2, 3, 4, 5, 8, 23, 26, 27, 28, 30, 56, 69})
         assert(captured(id));
     assert(!P::IsContact(5));
-    assert(P::IsContact(28));
+    assert(P::IsContact(28) && P::IsContact(69) && !P::IsContact(29)); // 29: a safehouse
     assert(!P::IsMissionObjective(28, false));
     assert(!P::IsMissionObjective(28, true));
     assert(P::IsMissionObjective(5, true));
