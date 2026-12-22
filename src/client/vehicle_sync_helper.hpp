@@ -292,8 +292,8 @@ public:
 
     // --- Partner: @SYS:VDO: which doors are open on the real car ---
     // Another Host numbers his cars anew.
-    void ForgetDoors() { realOpenDoors_.clear(); extras_.Reset(); }
-    bool OnExtras(const char* text) { return extras_.OnMessage(text); }
+    void ForgetDoors() { realOpenDoors_.clear(); extras_.Reset(); dentsSync_.Reset(); }
+    bool OnLooks(const char* text) { return extras_.OnMessage(text) || dentsSync_.OnMessage(text); }
 
     // Kept apart from the copies: it may arrive before the car has streamed in. ReconcileDoors applies it.
     void ApplySysDoorMask(uint32_t vehNetId, uint32_t maskHex) {
@@ -318,6 +318,7 @@ public:
     void PollHostVehicleOpenDoors(uint32_t nowMs, float hx, float hy, float hz, NetClient& net) {
         if (!net.IsConnected() || NoRemotePlayers()) return;
         extras_.TickHost(nowMs, hostVehNetToHandle_, net);
+        dentsSync_.TickHost(nowMs, hostVehNetToHandle_, net);
         if (lastOpenDoorPollMs_ != 0 && (nowMs - lastOpenDoorPollMs_) < 700u) return;
         lastOpenDoorPollMs_ = nowMs;
         // Every car whose doors were ever open is repeated for a Partner who joined or reloaded meanwhile.
@@ -1016,7 +1017,9 @@ public:
             // Sync vehicle engine health (smoke, stalling, engine fire), burst tyres & broken doors
             // Works in both directions: Host -> Partner and Partner-driven -> Host (never fights local driver)
             if (!isHost) extras_.Apply(e.netId, e.handle, e.extrasFor, e.extras);
-            if (e.dents.Step(policy::VehicleAuthority::DecodeBody(e.data.flags), localIsDriver, nowMs))
+            if (!isHost && !localIsDriver) dentsSync_.Apply(nowMs, e.netId, e.data.modelHash, e.handle, e.dentsDone);
+            // The Partner's copies get the measured dents instead of any of their own.
+            if (e.dents.Step(isHost ? policy::VehicleAuthority::DecodeBody(e.data.flags) : 0u, localIsDriver, nowMs))
                 iv::SetCarCanBeVisiblyDamaged(e.handle, e.dents.allowed == 1);
             const bool applyVehDamage = e.damagePending &&
                 policy::VehicleAuthority::ApplyDamage(isHost, e.data.ownerPlayerId, localIsDriver);
@@ -1388,6 +1391,7 @@ private:
     std::unordered_set<uint32_t>                     hostWingmanNets_;
     std::unordered_map<uint32_t, uint8_t>            hostVehOpenDoorMask_;
     VehicleExtrasSync                                extras_;
+    VehicleDentsSync                                 dentsSync_;
     std::unordered_map<uint32_t, uint8_t>            realOpenDoors_;
     uint32_t                                         lastDoorResendMs_ = 0;
     uint32_t                                         lastOpenDoorPollMs_ = 0;

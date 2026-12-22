@@ -80,6 +80,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     damage/tyre/door/fire apply and Partner-driven upstream sync. Wired into
     `WorldSync` through small hooks (zero circular include).
   - `vehicle_playback.hpp` — drive remote replicas after seat and authority checks; lowers a replica that hovers off its wheels (its per-frame speed writes cancel gravity).
+  - `vehicle_dents_sync.hpp` — the Host measures the dents of his vehicles, the Partner's copies get the same (`@SYS:VDT:`, `src/shared/vehicle_dents_policy.hpp`, `test_vehicle_dents.cpp`).
   - `vehicle_extras_sync.hpp` — optional parts and paint scheme of the Host's vehicles (`@SYS:VXT:`, `src/shared/vehicle_extras_policy.hpp`, `test_vehicle_extras.cpp`).
   - `vehicle_damage_sync.hpp` — apply driver body and engine health, tyres, doors and fire to replicas.
   - `vehicle_sync_state.hpp` — tracked vehicle snapshots and occupied-car handoffs

@@ -4,6 +4,7 @@
 #include "../shared/vehicle_authority_policy.hpp"
 #include "../shared/vehicle_extras_policy.hpp"
 #include "iv_natives.hpp"
+#include "vehicle_dents_sync.hpp"
 #include "world_sync_ext.hpp"
 
 namespace gciv {
@@ -28,6 +29,7 @@ struct SyncedVehicleEntry {
     policy::VehicleAuthority::Dents dents;
     policy::VehicleExtras extras;     // applied to extrasFor
     iv::Vehicle       extrasFor = 0;
+    VehicleDentsSync::Applied dentsDone;
     policy::DoorReconcilePolicy doors;
     uint8_t           lastBrokenWindowMask = 0;
     policy::VehicleAuthority authority;
