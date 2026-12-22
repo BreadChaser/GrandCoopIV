@@ -19,6 +19,7 @@ public:
         if (sender == 0 || sender != host || pose.episode != LocalEpisode() ||
             !policy::ScriptedCameraPolicy::IsValid(pose) || !sequence_.Accept(seq)) return;
         sourceHost_ = host;
+        if (!remotePose_.active) viewStartMs_ = nowMs;
         remotePose_ = pose;
         receivedMs_ = nowMs;
         poseChanged_ = true;
@@ -134,6 +135,14 @@ private:
             ReleaseCamera(false);
             return;
         }
+        uint32_t viewInterior = 0, myInterior = 0;
+        iv::GetInteriorAtCoords(remotePose_.posX, remotePose_.posY, remotePose_.posZ, &viewInterior);
+        iv::GetInteriorFromChar(localPed, &myInterior);
+        if (!Policy::CanDrawRoom(viewInterior, myInterior, hostRoom, nowMs - viewStartMs_)) {
+            LogWhy(8);
+            ReleaseCamera(false);
+            return;
+        }
         whyLogged_ = 0;
 
         const bool starting = !iv::DoesCamExist(camera_);
@@ -158,29 +167,6 @@ private:
             iv::ActivateScriptedCams(true);
             GCIV_LOG("Mission camera: displaying host scripted view");
         }
-        BindRoom(hostRoom);
-    }
-
-    // The game draws an interior only for a view bound to one of its rooms; this player may be
-    // standing outside while the Host's view is indoors.
-    void BindRoom(uint32_t hostRoom) {
-        uint32_t interior = 0;
-        iv::GetInteriorAtCoords(remotePose_.posX, remotePose_.posY, remotePose_.posZ, &interior);
-        const uint32_t room = interior ? hostRoom : 0u;
-        if (room == viewRoom_) return;
-        if (!room) {
-            ClearRoom();
-            return;
-        }
-        iv::ActivateInterior(interior, true);
-        iv::SetRoomForViewportByKey(iv::GetGameViewportId(), room);
-        viewRoom_ = room;
-        GCIV_LOG("Mission camera: view bound to host room 0x%08X", room);
-    }
-
-    void ClearRoom() {
-        if (viewRoom_) iv::ClearRoomForViewport(iv::GetGameViewportId());
-        viewRoom_ = 0;
     }
 
     // Why a Host scripted view is not shown here (relayed to the server log, once per reason).
@@ -189,14 +175,14 @@ private:
         whyLogged_ = why;
         static const char* const kText[] = {"", "disabled", "native scene or regroup", "paused",
                                             "screen not faded in or other episode", "pose expired",
-                                            "local script camera active", "out of view range"};
+                                            "local script camera active", "out of view range",
+                                            "indoors, this player is not"};
         GCIV_LOG("Mission camera: host view not shown (%s)", kText[why]);
     }
 
     void ReleaseCamera(bool preserveLocalCamera) {
         const iv::Camera owned = camera_;
         camera_ = 0;
-        ClearRoom();
         if (!iv::DoesCamExist(owned)) return;
         const bool restoreGameplay = !preserveLocalCamera && ScriptCameraBranchActive() &&
                                      ActiveDrawCamera() == owned;
@@ -211,12 +197,12 @@ private:
     policy::LatestSequence sequence_;
     uint32_t sourceHost_ = 0;
     uint32_t receivedMs_ = 0;
+    uint32_t viewStartMs_ = 0;
     uint32_t sentMs_ = 0;
     iv::Camera camera_ = 0;
     bool poseChanged_ = false;
     bool broadcasting_ = false;
     bool hostView_ = false;
-    uint32_t viewRoom_ = 0;
     int whyLogged_ = 0;
 };
 

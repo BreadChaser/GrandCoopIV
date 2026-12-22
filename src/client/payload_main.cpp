@@ -10,6 +10,7 @@
 #include "loader_updater.hpp"
 #include "first_person_camera.hpp"
 #include "scripted_camera_sync.hpp"
+#include "playtest_camera.hpp"
 #include "story_mission_guard.hpp"
 #include "keep_awake_key.hpp"
 #include "mission_result_sync.hpp"
@@ -188,6 +189,9 @@ public:
         const bool cutsceneActive = world_.IsCutsceneActive();
         loadout_.Tick(nowMs, isConn, net_.IsHost(), cutsceneActive, studio_.HasPendingModelLoad(),
                       studio_.MsSinceDisturbance(nowMs), net_, world_.Weapons());
+#ifdef GCIV_PLAYTEST
+        playtestCamera_.Tick(nowMs);
+#endif
         IVHooks::Instance().SetTickPhase("mission.Camera");
         scriptedCamera_.Tick(nowMs, net_, cfg_.cutsceneSync,
                              cutsceneActive, world_.IsRegrouping(), pauseMenuOpen,
@@ -239,6 +243,7 @@ public:
         // Restore hooked native-table slots and vectored handler FIRST before any teardown/unload.
 #ifdef GCIV_PLAYTEST
         PlaytestScriptLaunch::Instance().Uninstall();
+        playtestCamera_.Release();
 #endif
         MissionCombatObjectives::Instance().Uninstall();
         MissionVehicleSeats::Instance().Uninstall();
@@ -594,6 +599,9 @@ private:
     LoadoutPersist    loadout_;
     WorldSync         world_;
     ScriptedCameraSync scriptedCamera_;
+#ifdef GCIV_PLAYTEST
+    PlaytestCamera playtestCamera_;
+#endif
     FirstPersonCamera firstPerson_;
     PartnerRide       ride_;
     HudMenu           hud_;

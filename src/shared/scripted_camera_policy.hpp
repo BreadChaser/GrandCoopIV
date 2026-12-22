@@ -44,6 +44,15 @@ struct ScriptedCameraPolicy {
         const float dz = pose.posZ - z;
         return dx * dx + dy * dy + dz * dz <= ViewRange * ViewRange;
     }
+
+    // The game fills a building with its rooms only for a player inside it: anyone else would see
+    // black, so he keeps his own view. Interior bounds reach onto the street, so it takes the Host's
+    // room to know the view is indoors; that is announced within RoomWaitMs of his walking in.
+    static constexpr uint32_t RoomWaitMs = 1500;
+    static bool CanDrawRoom(uint32_t interiorAtView, uint32_t myInterior, uint32_t hostRoom, uint32_t viewAgeMs) {
+        if (!interiorAtView || interiorAtView == myInterior) return true;
+        return !hostRoom && viewAgeMs >= RoomWaitMs;
+    }
 };
 
 } // namespace gciv::policy

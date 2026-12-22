@@ -1035,17 +1035,6 @@ inline void GetInteriorAtCoords(float x, float y, float z, uint32_t* outInterior
 inline void ActivateInterior(uint32_t interior, bool activate) {
     Call<void>(0x66DD4F67u, interior, activate ? 1 : 0);
 }
-inline uint32_t GetGameViewportId() {
-    uint32_t id = 0;
-    Call<void>(0x57F7558Bu, &id);
-    return id;
-}
-inline void SetRoomForViewportByKey(uint32_t viewport, uint32_t roomKey) {
-    Call<void>(0x07EE2A45u, viewport, roomKey);
-}
-inline void ClearRoomForViewport(uint32_t viewport) {
-    Call<void>(0x7A583068u, viewport);
-}
 inline void GetRootCam(uint32_t* outCam) {
     Call<void>(0x75E005F1u, outCam);
 }

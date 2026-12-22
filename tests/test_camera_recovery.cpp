@@ -34,6 +34,12 @@ static void LostStopDuringShortTransition() {
         // The partner is still in range and the last pose is only 100 ms old.
         assert(!Camera::KeepPose(pose, 100, false));
         assert(!Camera::CanView(pose, 100, 10, 0, 0, false, false));
+        // Host at the gun shop shelf (interior 7): only a Partner inside it can see it.
+        assert(!Camera::CanDrawRoom(7, 0, 0x34527AA1u, 5000));
+        assert(Camera::CanDrawRoom(7, 7, 0x34527AA1u, 0));
+        assert(Camera::CanDrawRoom(0, 0, 0, 0));      // outdoors
+        assert(!Camera::CanDrawRoom(7, 0, 0, 500));   // room not announced yet
+        assert(Camera::CanDrawRoom(7, 0, 0, 2000));   // street beside the building
         pose = sample;
         assert(Camera::KeepPose(pose, Camera::ExpiryMs - 1, false));
         assert(!Camera::KeepPose(pose, Camera::ExpiryMs, false));
