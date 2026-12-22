@@ -9,8 +9,12 @@ seen=$(calls); end=$((SECONDS + ${1:-100})); try=0
 while (( SECONDS < end )); do
   if (( $(calls) > seen )); then
     seen=$(calls); sleep 2
-    # A friend who wants to go out (text table FC...) starts an evening with him instead of the story: let it ring.
-    if grep "Host g_TheText\[6\]" "$H" | tail -n1 | grep -q "'FC"; then echo "a friend's invitation, not answered"; continue; fi
+    # A friend who wants to go out (text table FC...) starts an evening with him instead of the story.
+    if grep "Host g_TheText\[6\]" "$H" | tail -n1 | grep -q "'FC"; then
+      # Backspace is "Ignore" (any mouse click is "Answer"); a call that only rings out comes again and again.
+      bash "$R" key MissionHost key BackSpace >/dev/null; echo "a friend's invitation, declined"
+      continue
+    fi
     bash "$R" answer MissionHost >/dev/null || true; echo "answered a story call"; sleep 3
   elif [[ "${2:-}" != calls ]] && (( SECONDS >= try )); then
     try=$((SECONDS + 12)); n=$(wc -l < "$H")
