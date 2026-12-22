@@ -7,6 +7,7 @@
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
+#include "partner_text.hpp"
 #include "script_obj_pickup_sync.hpp"
 #include "script_native_hook.hpp"
 #include "../shared/host_text_policy.hpp"
@@ -203,6 +204,7 @@ public:
         lastHostFireCount_ = 0;
         lastPrintKey_.clear();
         lastHelpKey_.clear();
+        texts_.Reset();
         lastBigKey_.clear();
         lastBigMs_ = 0;
         hasExtraRoom_ = false;
@@ -655,22 +657,7 @@ public:
             }
             return;
         }
-        if (std::strncmp(cmdStr, "PRT:", 4) == 0) {
-            unsigned dur = 0;
-            char key[48] = {};
-            if (std::sscanf(cmdStr + 4, "%u:%47s", &dur, key) == 2 && key[0] != '\0') {
-                if (dur < 500u || dur > 30000u) dur = 5000u;
-                iv::PrintNow(key, dur, true);
-            }
-            return;
-        }
-        if (std::strncmp(cmdStr, "HLP:", 4) == 0) {
-            const char* key = cmdStr + 4;
-            if (key[0] != '\0') {
-                iv::PrintHelp(key);
-            }
-            return;
-        }
+        if (texts_.Apply(cmdStr, partnerInCutscene, nowMs)) return;
         if (std::strcmp(cmdStr, "HEAL") == 0) {
             iv::Ped me = iv::GetLocalPlayerPed();
             if (iv::DoesCharExist(me) && !iv::IsCharDead(me)) {
@@ -759,16 +746,8 @@ public:
             }
             return;
         }
-        if (std::strncmp(cmdStr, "PRQ:", 4) == 0) {
-            unsigned dur = 5000;
-            char key[48] = {};
-            if (std::sscanf(cmdStr + 4, "%u:%47s", &dur, key) == 2 && key[0] != '\0') {
-                if (dur < 500u || dur > 30000u) dur = 5000u;
-                iv::Print(key, dur, true);
-            }
-            return;
-        }
         if (std::strcmp(cmdStr, "CLRP") == 0) {
+            texts_.OnClearPrints();
             if (!convSync_.ShouldSuppressClearPrints(nowMs)) {
                 iv::ClearPrints();
             }
@@ -788,6 +767,7 @@ public:
     // Non-blocking Partner mission object/pickup model streaming & spawning + proximity building swaps
     void TickPartner(uint32_t nowMs, float lx, float ly, float lz, bool partnerInCutscene, NetClient* net = nullptr) {
         objPickup_.TickPartner(nowMs, lx, ly, lz, partnerInCutscene);
+        texts_.Tick(partnerInCutscene, nowMs);
         if (!partnerInCutscene) bowlingProps_.TickPartner(nowMs, lx, ly, lz);
         hostTexts_.Tick(nowMs,
             [](uint32_t slot, const std::string& name) { return iv::HasThisAdditionalTextLoaded(name.c_str(), slot); },
@@ -1485,6 +1465,7 @@ private:
     std::string lastPrintKey_;
     uint32_t    lastPrintMs_ = 0;
     std::string lastHelpKey_;
+    PartnerText texts_;
     uint32_t    lastHelpMs_ = 0;
     std::string lastBigKey_;
     uint32_t    lastBigMs_ = 0;
