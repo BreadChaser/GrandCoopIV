@@ -870,6 +870,7 @@ public:
             if (isHost && policy::MissionSeatPolicy::HostOwnsDriver(localIsDriver, missionDriver, claims)) {
                 IVHooks::Instance().ClearVehicleWaitingForCollision(e.handle);
                 iv::FreezeCarPosition(e.handle, false);
+                iv::SetCarCanBeVisiblyDamaged(e.handle, true);
                 if (localIsDriver) {
                     iv::ForceCarStatusPlayer(e.handle);
                     iv::LockCarDoors(e.handle, 1);

@@ -1100,6 +1100,10 @@ private:
         const iv::Vehicle veh = same ? world.GetLocalVehicleByNetId(pendingRide_.netId, false) : 0;
         const bool replica = veh != 0 && iv::DoesVehicleExist(veh);
         const bool seated = pendingRide_.afterRegroup && replica && Ride::IsTrulySeated(SeatingOf(me, veh));
+        if (seated && iv::IsControlPressed(0u, iv::INPUT_ENTER)) { // he wants out: not our business any more
+            pendingRide_ = {};
+            return;
+        }
         switch (pendingRide_.afterRegroup
                     ? Ride::OnTickAfterRegroup(same, replica, seated, pendingRide_.lastTryMs != 0, pendingRide_.startMs, nowMs)
                     : Ride::OnTick(same, replica, pendingRide_.startMs, nowMs)) {

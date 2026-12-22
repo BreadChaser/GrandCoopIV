@@ -9,6 +9,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace gciv {
@@ -36,6 +37,11 @@ public:
     }
 
     void TickHost(NetClient& net) {
+        if (!fresh_) { // effects this payload knows nothing of (after a hot reload) could never be stopped
+            fresh_ = true;
+            nextId_ = GetTickCount() & 0xFFFFu; // not the numbers of the previous one
+            queue_.insert(queue_.begin(), Command("FX-:0", {0.0f, 0.0f, 0.0f}));
+        }
         for (const auto& c : queue_) net.SendReliable(MsgType::CoopCmd, c);
         queue_.clear();
     }
@@ -44,12 +50,18 @@ public:
     bool OnMessage(const char* text, float x, float y, float z) {
         if (std::strncmp(text, "FX-:", 4) == 0) {
             unsigned id = 0;
-            if (std::sscanf(text + 4, "%X", &id) == 1) Stop(id);
+            if (std::sscanf(text + 4, "%X", &id) != 1) return true;
+            if (id == 0) StopAll();
+            else if (!Stop(id)) { // overtook its start
+                if (stopped_.size() >= 64u) stopped_.clear();
+                stopped_.insert(id);
+            }
             return true;
         }
         if (std::strncmp(text, "FX+:", 4) != 0) return false;
         policy::ScriptEffect fx;
         if (!policy::ScriptEffect::Decode(text, fx) || !policy::WireSanitizer::IsValidWorldPos(x, y, z)) return true;
+        if (fx.id != 0 && stopped_.erase(fx.id) != 0) return true;
         if (fx.id != 0) Stop(fx.id);
         const uint32_t handle = iv::Call<uint32_t>(fx.id ? 0x3A774777u : 0x21C44026u, const_cast<char*>(fx.name.c_str()),
                                                    x, y, z, fx.rx, fx.ry, fx.rz, fx.scale);
@@ -60,9 +72,9 @@ public:
 
     // Partner: the Host is gone or another one took over.
     void Reset() {
-        for (const auto& kv : mine_) iv::Call<void>(0x4AF643D5u, kv.second);
-        mine_.clear();
+        StopAll();
         queue_.clear();
+        fresh_ = false;
     }
 
 private:
@@ -81,12 +93,15 @@ private:
     }
 
     void Queue(const std::string& text, const float (&at)[3]) {
-        if (queue_.size() >= 32u) return;
+        if (queue_.size() < 32u) queue_.push_back(Command(text, at));
+    }
+
+    static CoopCmdPayload Command(const std::string& text, const float (&at)[3]) {
         CoopCmdPayload cmd{};
         cmd.kind = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
         cmd.x = at[0]; cmd.y = at[1]; cmd.z = at[2];
         std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:%s", text.c_str());
-        queue_.push_back(cmd);
+        return cmd;
     }
 
     static void __cdecl OnStart(NativeContext* ctx) { Started(ctx, Instance().start_, true); }
@@ -130,18 +145,27 @@ private:
         if (hook.orig) hook.orig(ctx);
     }
 
-    void Stop(uint32_t id) {
+    bool Stop(uint32_t id) {
         const auto it = mine_.find(id);
-        if (it == mine_.end()) return;
+        if (it == mine_.end()) return false;
         iv::Call<void>(0x0EAA4429u, it->second);
         mine_.erase(it);
+        return true;
+    }
+
+    void StopAll() {
+        for (const auto& kv : mine_) iv::Call<void>(0x4AF643D5u, kv.second);
+        mine_.clear();
+        stopped_.clear();
     }
 
     native_hook::HookSlot start_{}, trigger_{}, stop_{}, remove_{};
     std::vector<CoopCmdPayload> queue_;
     std::unordered_map<uint32_t, uint32_t> ids_;  // Host: effect -> number for the wire
     std::unordered_map<uint32_t, uint32_t> mine_; // Partner: that number -> own effect
+    std::unordered_set<uint32_t> stopped_;        // Partner: stops that came before their start
     uint32_t nextId_ = 0;
+    bool fresh_ = false;
 };
 
 } // namespace gciv

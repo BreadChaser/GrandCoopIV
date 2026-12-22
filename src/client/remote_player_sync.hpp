@@ -236,7 +236,7 @@ public:
                 NetClient& net, bool isHost, bool remoteProtagonist) {
         const bool cutsceneActive = hooks_.cutsceneActive ? hooks_.cutsceneActive() : false;
         const bool canPlay = !cutsceneActive && iv::IsScreenFadedIn();
-        if (!isHost) modelHold_.Drop();
+        if (!isHost || players_.empty()) modelHold_.Drop();
         float lx = 0, ly = 0, lz = 0;
         iv::GetCharCoordinates(localPed, &lx, &ly, &lz);
 
