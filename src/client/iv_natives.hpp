@@ -902,6 +902,7 @@ inline void RequestAdditionalText(const char* gxtName, uint32_t slot) {
 inline bool HasAdditionalTextLoaded(uint32_t slot) {
     return Call<bool>(0x4832644Eu, slot);
 }
+inline bool DoesTextLabelExist(const char* label) { return Call<bool>(0x2A611607u, label); }
 inline bool HasThisAdditionalTextLoaded(const char* gxtName, uint32_t slot) {
     return Call<bool>(0x6CF248FDu, const_cast<char*>(gxtName), slot);
 }

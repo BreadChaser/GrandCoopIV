@@ -9,6 +9,7 @@
 #include "net_client.hpp"
 #include "script_obj_pickup_sync.hpp"
 #include "script_native_hook.hpp"
+#include "../shared/host_text_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/landmark_interior.hpp"
 #include "../shared/cutscene_policy.hpp"
@@ -182,6 +183,7 @@ public:
         qTail_.store(0);
         activeHostIpls_.clear();
         activeHostGxts_.clear();
+        hostTexts_.Reset();
         activeHostDoors_.clear();
         activeHostSwaps_.clear();
         partnerSwaps_.clear();
@@ -647,8 +649,7 @@ public:
             unsigned slot = 0;
             char name[48] = {};
             if (std::sscanf(cmdStr + 4, "%u:%47s", &slot, name) == 2 && name[0] != '\0' && slot <= 16u) {
-                iv::RequestAdditionalText(name, slot);
-                convSync_.OnPartnerGxtRequested(slot, name, nowMs);
+                RequestHostText(slot, name, nowMs);
                 GCIV_LOG("ScriptEnvSync: Partner applied REQUEST_ADDITIONAL_TEXT('%s', slot=%u)", name, slot);
             }
             return;
@@ -787,6 +788,13 @@ public:
     void TickPartner(uint32_t nowMs, float lx, float ly, float lz, bool partnerInCutscene, NetClient* net = nullptr) {
         objPickup_.TickPartner(nowMs, lx, ly, lz, partnerInCutscene);
         if (!partnerInCutscene) bowlingProps_.TickPartner(nowMs, lx, ly, lz);
+        hostTexts_.Tick(nowMs,
+            [](uint32_t slot, const std::string& name) { return iv::HasThisAdditionalTextLoaded(name.c_str(), slot); },
+            [&](uint32_t slot, const std::string& name) {
+                GCIV_LOG("ScriptEnvSync: text '%s' (slot %u) was replaced by a local script, loading it again",
+                         name.c_str(), slot);
+                RequestHostText(slot, name, nowMs);
+            });
         convSync_.TickPartner(nowMs, lx, ly, lz, partnerInCutscene, net);
         if (!pendingPartnerSwapLogs_.empty() && net && net->IsConnected()) {
             for (const auto& lg : pendingPartnerSwapLogs_) {
@@ -1317,6 +1325,12 @@ private:
         if (self.slots_[kCharInCarSlot].orig) self.slots_[kCharInCarSlot].orig(ctx);
     }
 
+    void RequestHostText(uint32_t slot, const std::string& name, uint32_t nowMs) {
+        iv::RequestAdditionalText(name.c_str(), slot);
+        hostTexts_.OnRequested(slot, name, nowMs);
+        convSync_.OnPartnerGxtRequested(slot, name.c_str(), nowMs);   // dialogue waits for it
+    }
+
     void PollHostLoadedGxts(uint32_t nowMs, NetClient& net, float lx, float ly, float lz, bool force) {
         if (!net.IsConnected()) return;
         if (!force && lastGxtPollMs_ != 0 && (nowMs - lastGxtPollMs_) < 400u) return;
@@ -1446,6 +1460,7 @@ private:
 
     std::set<std::string> activeHostIpls_;
     std::map<uint32_t, std::string> activeHostGxts_;
+    policy::HostTextTables hostTexts_;
     std::map<uint64_t, DoorRecord> activeHostDoors_;
     std::map<uint64_t, SwapRecord> activeHostSwaps_;
     std::map<uint64_t, SwapRecord> partnerSwaps_;

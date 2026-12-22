@@ -94,6 +94,9 @@ public:
     template <typename FlushGxtsFn>
     void PollHost(uint32_t nowMs, NetClient& net, float lx, float ly, float lz,
                   FlushGxtsFn&& flushGxtsFn) {
+#ifdef GCIV_PLAYTEST
+        TraceNative();
+#endif
         if (!net.IsConnected() || ObserveOwnedPlayback()) return;
         uintptr_t exeBase = IVHooks::Instance().GetExeBase();
         if (exeBase == 0) return;
@@ -352,6 +355,9 @@ public:
 
     void TickPartner(uint32_t nowMs, float lx, float ly, float lz,
                      bool partnerInCutscene, NetClient* net) {
+#ifdef GCIV_PLAYTEST
+        TraceNative();
+#endif
         const bool ownsPlayback = ObserveOwnedPlayback();
         if (ownsPlayback && partnerAsm_.convId == playbackOwner_.Id()) {
             partnerAsm_.ObservePlaybackLine(playbackOwner_.LastLine());
@@ -550,6 +556,35 @@ private:
         nativeHoldDeadline_ = holdUntil;
         std::memcpy(base + 0x2BD8u, &nativeHoldDeadline_, sizeof(deadline));
     }
+
+#ifdef GCIV_PLAYTEST
+    // Logs every change of the engine's conversation state: does a line really play here?
+    void TraceNative() {
+        const uintptr_t exe = IVHooks::Instance().GetExeBase();
+        const auto* base = reinterpret_cast<const uint8_t*>(exe + kConvStructRva);
+        if (!exe || !IsReadableMemory(base, kConvReadableLen)) return;
+        int16_t line = -1;
+        std::memcpy(&line, base + 0x2BD0u, sizeof(line));
+        char audio[33]{}, sub[33]{};
+        const uint8_t* clip = base + 0x15ECu + (line > 0 ? line : 0) * 0x70u;
+        CopyAscii(audio, sizeof(audio), reinterpret_cast<const char*>(clip + 0x04u), 32);
+        CopyAscii(sub, sizeof(sub), reinterpret_cast<const char*>(clip + 0x44u), 32);
+        char now[160];
+        std::snprintf(now, sizeof(now), "active=%d line=%d audio=%s sub=%s show=%d spk=%u flags %02X %02X %02X %02X %02X %02X", base[8],
+                      line, audio, sub, base[0x2BD2u], clip[0], base[9], base[0xBu], base[0x2BD4u], clip[0x68u], clip[0x69u], clip[0x6Cu]);
+        if (trace_ == now) return;
+        trace_ = now;
+        std::string tables;
+        const auto* text = reinterpret_cast<const uint8_t*>(exe + 0x00D6BFF0u);   // see PollHostLoadedGxts
+        for (uint32_t slot = 0; slot < 14u; ++slot) {
+            char name[9]{};
+            CopyAscii(name, sizeof(name), reinterpret_cast<const char*>(text + 0x1ECu + slot * 8u), 8);
+            if (name[0]) tables += std::to_string(slot) + (text[0xF0u + slot] ? "=" : "~") + name + " ";
+        }
+        GCIV_LOG("ConvTrace: %s label=%d text[%s]", now, sub[0] && iv::DoesTextLabelExist(sub) ? 1 : 0, tables.c_str());
+    }
+    std::string trace_;
+#endif
 
     static uint64_t NativePlaybackSignature(int16_t& line) {
         const uintptr_t exeBase = IVHooks::Instance().GetExeBase();

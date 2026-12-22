@@ -14,6 +14,7 @@
 #   rig.sh answer ROLE        click Answer on an incoming phone call
 #   rig.sh save NAME          save the Host's game and keep it as checkpoints/rig/NAME.save
 #   rig.sh shot ROLE LABEL    screenshot -> $GCIV_RIG/captures/ROLE-LABEL.png
+#   rig.sh again SAVE         stop, clean, prepare SAVE and up, with the current build
 #   rig.sh look [LABEL]       both screens in one picture + the new log lines
 #   rig.sh status             running state and last log lines
 #   rig.sh stop               stop clients and server
@@ -151,6 +152,8 @@ cmd_up() {
   sleep 3
   until grep -qs Welcome "$root/raw/host-plugin.log" && grep -qs Welcome "$root/raw/partner-plugin.log"; do
     [[ -e "$root/run-active" ]] || die "the rig ended; see raw/session.out and journalctl --user -u gciv-rig"
+    ! grep -qs 'Auth window failed to load' "$root"/Mission*/pfx/pfx/drive_c/users/steamuser/Documents/"Rockstar Games"/Launcher/launcher.log ||
+      die "the Rockstar sign-in page did not load"
     (( SECONDS - t0 < 240 )) || die "no session after 240 s; see raw/net.log and the captures"
     sleep 1
   done
@@ -223,6 +226,18 @@ cmd_shot() {
   echo "$root/captures/$role-$label.png"
 }
 
+# Restart both games from a save with the current build: rig.sh again SAVE
+cmd_again() {
+  [[ ! -e "$root/run-active" ]] || cmd_stop
+  cmd_clean > /dev/null
+  cmd_prepare "$1"
+  (cmd_up) && return
+  # The sign-in page sometimes fails to load (network): one fresh try, never more.
+  cmd_stop; cmd_clean > /dev/null
+  cmd_prepare "$1"
+  cmd_up
+}
+
 cmd_look() { python3 "$here/look.py" "$@"; }
 
 cmd_status() {
@@ -247,6 +262,6 @@ cmd_clean() {
 
 c=${1:-}; shift || true
 case "$c" in
-  build|prepare|up|start|key|hold|fire|answer|save|shot|look|status|stop|clean) "cmd_$c" "$@" ;;
-  *) sed -n '2,22p' "$0"; exit 1 ;;
+  build|prepare|again|up|start|key|hold|fire|answer|save|shot|look|status|stop|clean) "cmd_$c" "$@" ;;
+  *) sed -n '2,23p' "$0"; exit 1 ;;
 esac

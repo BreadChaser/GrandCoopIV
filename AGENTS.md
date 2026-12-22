@@ -30,6 +30,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `low_health_report_policy.hpp` — Host low-health telemetry reports new lows only (`test_low_health_report.cpp`).
   - `weapon_loadout_policy.hpp` — `@SYS:WPL:` Host loadout re-announce format and the Partner ledger of missing weapons (`test_weapon_loadout.cpp`).
   - `loadout_codec.hpp` — Partner weapon loadout model, `@SYS:LDO:`/`@SYS:LDS:` text codec, assembler, server-side `ConsumeClientLoadoutMsg`, and the `[Weapons]` ini section.
+  - `host_text_policy.hpp` — keeps the Host's text tables loaded on the Partner when his own story scripts replace them; without them dialogue has no subtitles (`test_host_text.cpp`).
   - `persist_policy.hpp` — debounce and "safe to report" rules for saving a Partner's loadout and worn outfit on the server (`test_loadout_persist.cpp`).
   - `mission_blip_policy.hpp` — contact sprites, waypoint deduplication and mission objective fallback.
   - `mission_fade_policy.hpp` — measures continuous gameplay fades outside native scenes.
