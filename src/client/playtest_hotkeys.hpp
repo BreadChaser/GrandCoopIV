@@ -381,6 +381,26 @@ public:
         TickScript(nowMs, toast);
     }
 
+    static iv::Vehicle NearestCar(iv::Ped me) {
+        float mx = 0, my = 0, mz = 0;
+        iv::GetCharCoordinates(me, &mx, &my, &mz);
+        std::vector<iv::Vehicle> vehs;
+        iv::GetAllVehicleHandles(vehs);
+        iv::Vehicle best = 0;
+        float bestD = 40.0f;
+        for (iv::Vehicle v : vehs) {
+            if (!iv::DoesVehicleExist(v) || iv::IsCarDead(v)) continue;
+            iv::Ped d = 0;
+            iv::GetDriverOfCar(v, &d);
+            if (d != 0 && iv::DoesCharExist(d)) continue; // taken
+            float x = 0, y = 0, z = 0;
+            iv::GetCarCoordinates(v, &x, &y, &z);
+            const float dist = Math::Dist3D(mx, my, mz, x, y, z);
+            if (dist < bestD) { bestD = dist; best = v; }
+        }
+        return best;
+    }
+
 private:
     // The ped pool is small and scripts crash when it is full: who is in the world when it gets crowded.
     void TracePeds(uint32_t nowMs) {
@@ -644,26 +664,6 @@ private:
         iv::Ped d = 0;
         iv::GetDriverOfCar(v, &d);
         return d == me;
-    }
-
-    static iv::Vehicle NearestCar(iv::Ped me) {
-        float mx = 0, my = 0, mz = 0;
-        iv::GetCharCoordinates(me, &mx, &my, &mz);
-        std::vector<iv::Vehicle> vehs;
-        iv::GetAllVehicleHandles(vehs);
-        iv::Vehicle best = 0;
-        float bestD = 40.0f;
-        for (iv::Vehicle v : vehs) {
-            if (!iv::DoesVehicleExist(v) || iv::IsCarDead(v)) continue;
-            iv::Ped d = 0;
-            iv::GetDriverOfCar(v, &d);
-            if (d != 0 && iv::DoesCharExist(d)) continue; // taken
-            float x = 0, y = 0, z = 0;
-            iv::GetCarCoordinates(v, &x, &y, &z);
-            const float dist = Math::Dist3D(mx, my, mz, x, y, z);
-            if (dist < bestD) { bestD = dist; best = v; }
-        }
-        return best;
     }
 
     void StartDrive(uint32_t nowMs, const ToastFn& toast, uint32_t sprite) {

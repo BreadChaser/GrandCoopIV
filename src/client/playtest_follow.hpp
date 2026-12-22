@@ -8,9 +8,13 @@
 #include "../shared/mission_warp_policy.hpp"
 #include "../shared/playtest_follow_policy.hpp"
 #include "../shared/protocol.hpp"
+#include "playtest_hotkeys.hpp"
+#include "world_env_helpers.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace gciv {
@@ -24,21 +28,21 @@ public:
         if (target_) { Stop(me); toast("Playtest: stopped following."); return true; }
         if (!iv::DoesCharExist(me)) return false;
         driving_ = iv::IsCharInAnyCar(me);
-        const Point at = PosOf(me);
-        std::vector<iv::Ped> all;
-        iv::GetAllPedHandles(all);
-        float best = 400.0f; // farther than a walk: CatchUp brings him there
-        for (iv::Ped p : all) {
-            if (p == me || !iv::DoesCharExist(p) || iv::IsCharDead(p) || iv::IsCharInAnyCar(p) != driving_ ||
-                std::find(players.begin(), players.end(), p) != players.end()) continue;
-            const Point c = PosOf(p);
-            const float d = policy::PlaytestFollow::Dist(at, c);
-            if (d < best && Marked(c, ws)) { best = d; target_ = p; }
+        if (!driving_) {
+            // On foot while the marked man rides off: onto the nearest free vehicle, then after him.
+            driving_ = true;
+            const bool rider = Pick(me, ws, players);
+            const iv::Vehicle ride = rider ? PlaytestHotkeys::NearestCar(me) : 0;
+            if (ride) {
+                iv::WarpCharIntoCar(me, ride);
+                toast("Playtest: on the nearest vehicle, chasing the marked person.");
+                return true;
+            }
+            target_ = 0;
+            driving_ = false;
         }
-        if (!target_) return false;
-        tail_ = {};
-        GCIV_LOG("Playtest: following ped %d, %.0f m away", target_, best);
-        toast("Playtest: following the marked person.");
+        if (!Pick(me, ws, players)) return false;
+        toast(driving_ ? "Playtest: chasing the marked person." : "Playtest: following the marked person.");
         return true;
     }
 
@@ -55,6 +59,7 @@ public:
         }
         using F = policy::PlaytestFollow;
         if (driving_) {
+            KeepUp(me);
             if (nowMs - orderMs_ < 1000u) return;
             orderMs_ = nowMs;
             const Point to = PosOf(target_);
@@ -89,6 +94,46 @@ public:
 
 private:
     using Point = policy::PlaytestFollow::Point;
+
+    // The AI rides too carefully to stay with a fleeing biker: put back on his path when far behind.
+    void KeepUp(iv::Ped me) {
+        const Point to = PosOf(target_);
+        if (tail_.path.empty() || policy::PlaytestFollow::Dist(tail_.path.back(), to) >= 5.0f) tail_.path.push_back(to);
+        while (tail_.path.size() > 6) tail_.path.pop_front();
+        if (tail_.path.size() < 6 || policy::PlaytestFollow::Dist(PosOf(me), to) < 70.0f) return;
+        const Point p = tail_.path.front(), next = tail_.path[1];
+        iv::Vehicle car = 0;
+        iv::StoreCarCharIsInNoSave(me, &car);
+        iv::SetCarCoordinates(car, p.x, p.y, p.z);
+        iv::SetCarHeading(car, std::atan2(-(next.x - p.x), next.y - p.y) * 57.29578f);
+        iv::SetCarForwardSpeed(car, 18.0f);
+        orderMs_ = 0;
+        GCIV_LOG("Playtest: chase, moved up to (%.0f, %.0f)", p.x, p.y);
+    }
+
+
+    // The nearest living person marked red who is on foot (or, driving_, in a vehicle).
+    bool Pick(iv::Ped me, const WorldStatePayload& ws, const std::vector<iv::Ped>& players) {
+        const Point at = PosOf(me);
+        std::unordered_map<iv::Ped, policy::PedCombatPolicy::Mark> marks; // a driver outruns the synced blips
+        CollectMarkedPeds(marks);
+        std::vector<iv::Ped> all;
+        iv::GetAllPedHandles(all);
+        float best = 400.0f; // farther than a walk: CatchUp brings him there
+        for (iv::Ped p : all) {
+            if (p == me || !iv::DoesCharExist(p) || iv::IsCharDead(p) || iv::IsCharInAnyCar(p) != driving_ ||
+                std::find(players.begin(), players.end(), p) != players.end()) continue;
+            const Point c = PosOf(p);
+            const float d = policy::PlaytestFollow::Dist(at, c);
+            const auto own = marks.find(p);
+            const bool marked = own != marks.end() ? own->second == policy::PedCombatPolicy::Mark::Red : Marked(c, ws);
+            if (d < best && marked) { best = d; target_ = p; }
+        }
+        if (!target_) return false;
+        tail_ = {};
+        GCIV_LOG("Playtest: following ped %d, %.0f m away", target_, best);
+        return true;
+    }
 
     static Point PosOf(iv::Ped p) {
         Point c{};
