@@ -25,6 +25,14 @@ struct ScriptedCameraPolicy {
                (pose.active == 0 ? pose.fov == 0.0f : pose.fov >= 1.0f && pose.fov <= 150.0f);
     }
 
+    // The police computer and the like: a camera a hand's breadth from a screen in the Host's own car. On the
+    // Partner's copy of that car it ends up inside the dashboard, and the screen itself is only on the Host.
+    static constexpr float DeviceRange = 1.3f;
+    static bool IsDeviceCloseUp(const MissionCameraPayload& pose, bool hostInCar, float x, float y, float z) {
+        const float dx = pose.posX - x, dy = pose.posY - y, dz = pose.posZ - z;
+        return hostInCar && dx * dx + dy * dy + dz * dz < DeviceRange * DeviceRange;
+    }
+
     static bool ShouldBroadcast(bool activityActive, bool namedScene, bool paused, bool hasDrawCam) {
         return activityActive && !namedScene && !paused && hasDrawCam;
     }

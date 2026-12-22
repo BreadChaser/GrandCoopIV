@@ -70,6 +70,15 @@ private:
         return iv::DoesCamExist(draw) ? draw : 0;
     }
 
+    void StopBroadcast(NetClient& net) {
+        if (!broadcasting_) return;
+        MissionCameraPayload stop{};
+        stop.episode = LocalEpisode();
+        net.SendUnreliable(MsgType::MissionCamera, stop);
+        broadcasting_ = false;
+        GCIV_LOG("Mission camera: host view ended");
+    }
+
     void TickHost(uint32_t nowMs, NetClient& net, bool enabled, bool nativeScene, bool paused,
                   bool bowling, iv::Camera ignoredLocalCam) {
         const iv::Camera draw = (!nativeScene && !paused && ScriptCameraBranchActive())
@@ -78,13 +87,7 @@ private:
         hostView_ = hasMissionCam;
         if (!enabled || !Policy::ShouldBroadcast(iv::GetMissionFlag() || bowling, nativeScene, paused,
                                                  hasMissionCam)) {
-            if (broadcasting_) {
-                MissionCameraPayload stop{};
-                stop.episode = LocalEpisode();
-                net.SendUnreliable(MsgType::MissionCamera, stop);
-                broadcasting_ = false;
-                GCIV_LOG("Mission camera: host view ended");
-            }
+            StopBroadcast(net);
             return;
         }
         if (broadcasting_ && nowMs - sentMs_ < 50u) return;
@@ -100,13 +103,20 @@ private:
         iv::GetCamPos(cam, &pose.posX, &pose.posY, &pose.posZ);
         iv::GetCamRot(cam, &pose.rotX, &pose.rotY, &pose.rotZ);
         iv::GetCamFov(cam, &pose.fov);
+        float x = 0, y = 0, z = 0;
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        iv::GetCharCoordinates(me, &x, &y, &z);
+        if (Policy::IsDeviceCloseUp(pose, iv::IsCharInAnyCar(me), x, y, z)) {
+            StopBroadcast(net);
+            return;
+        }
         uint32_t interior = 0, mine = 0;
         iv::GetInteriorAtCoords(pose.posX, pose.posY, pose.posZ, &interior);
         iv::GetInteriorFromChar(iv::GetLocalPlayerPed(), &mine);
         // A view into another building than his own: he cannot tell, and the Partner keeps his view.
         pose.reserved = !interior || !mine ? Policy::Outdoors : interior == mine ? Policy::Indoors : 0;
         if (!Policy::IsValid(pose)) return;
-        if (!broadcasting_) GCIV_LOG("Mission camera: broadcasting host scripted view");
+        if (!broadcasting_) GCIV_LOG("Mission camera: broadcasting host scripted view, %.1f m from him", std::hypot(pose.posX - x, pose.posY - y, pose.posZ - z));
         broadcasting_ = true;
         sentMs_ = nowMs;
         net.SendUnreliable(MsgType::MissionCamera, pose);

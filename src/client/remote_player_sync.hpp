@@ -15,6 +15,7 @@
 #include "deep_telemetry.hpp"
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
+#include "avatar_model_hold.hpp"
 #include "mission_vehicle_seats.hpp"
 #include "net_client.hpp"
 #include "player_damage_sync.hpp"
@@ -176,11 +177,11 @@ public:
         rp.reload.Reset();
         rp.walkWatch.Reset();
         if (rp.streamingModel != 0) {
-            iv::MarkModelAsNoLongerNeeded(rp.streamingModel);
+            modelHold_.Release(rp.streamingModel);
             rp.streamingModel = 0;
         }
         if (rp.upgradeStreamModel != 0) {
-            iv::MarkModelAsNoLongerNeeded(rp.upgradeStreamModel);
+            modelHold_.Release(rp.upgradeStreamModel);
             rp.upgradeStreamModel = 0;
         }
         if (iv::DoesBlipExist(rp.blip)) {
@@ -225,6 +226,7 @@ public:
             DestroyVisuals(kv.second);
         }
         players_.clear();
+        modelHold_.Drop();
         hostPlayerId_ = 0;
         playerDamage_.Reset();
     }
@@ -234,6 +236,7 @@ public:
                 NetClient& net, bool isHost, bool remoteProtagonist) {
         const bool cutsceneActive = hooks_.cutsceneActive ? hooks_.cutsceneActive() : false;
         const bool canPlay = !cutsceneActive && iv::IsScreenFadedIn();
+        if (!isHost) modelHold_.Drop();
         float lx = 0, ly = 0, lz = 0;
         iv::GetCharCoordinates(localPed, &lx, &ly, &lz);
 
@@ -333,6 +336,7 @@ public:
             const bool useExactModel = !checkHostBudget || policy::RemoteAvatarStreamingPolicy::CanUseExactHostAvatar(
                 telem::GetAvailVirtualMB());
             if (!rp.fallbackToMp && needsAvatar && multiplayerModel && !useExactModel) {
+                modelHold_.Drop();
                 // Avoid streaming a new MP model under address space pressure.
                 telem::EmitEvent(net, lx, ly, lz, "AVATAR_STANDIN id=%u vm=%u", rp.playerId,
                                  telem::GetAvailVirtualMB());
@@ -361,11 +365,11 @@ public:
             if (wantUpgrade) {
                 if (rp.upgradeStreamModel != realDesiredModel) {
                     if (rp.upgradeStreamModel != 0) {
-                        iv::MarkModelAsNoLongerNeeded(rp.upgradeStreamModel);
+                        modelHold_.Release(rp.upgradeStreamModel);
                     }
                     rp.upgradeStreamModel   = realDesiredModel;
                     rp.upgradeStreamStartMs = nowMs;
-                    iv::RequestModel(realDesiredModel);
+                    modelHold_.Request(realDesiredModel);
                     GCIV_LOG("WorldSync: loading the real model 0x%08X for remote id=%u", realDesiredModel, rp.playerId);
                 }
                 if (iv::HasModelLoaded(realDesiredModel)) {
@@ -380,7 +384,7 @@ public:
                     rp.streamStartMs      = nowMs;
                     desiredModel          = realDesiredModel;
                 } else if (static_cast<int32_t>(nowMs - rp.upgradeStreamStartMs) > 8000) {
-                    iv::MarkModelAsNoLongerNeeded(rp.upgradeStreamModel);
+                    modelHold_.Release(rp.upgradeStreamModel);
                     rp.upgradeStreamModel = 0;
                     ++rp.upgradeFailCount;
                     GCIV_LOG("WorldSync: real model 0x%08X for remote id=%u did not load, try %u", realDesiredModel,
@@ -388,7 +392,7 @@ public:
                     rp.fallbackUntilMs    = nowMs + (rp.upgradeFailCount < 2u ? 60000u : 300000u);
                 }
             } else if (rp.upgradeStreamModel != 0) {
-                iv::MarkModelAsNoLongerNeeded(rp.upgradeStreamModel);
+                modelHold_.Release(rp.upgradeStreamModel);
                 rp.upgradeStreamModel = 0;
             }
 
@@ -454,7 +458,7 @@ public:
                 // Never hold STRFLAG_MISSION_REQUIRED across a mission/cutscene fade!
                 if (!screenFadedIn || cutsceneActive) {
                     if (rp.streamingModel != 0) {
-                        iv::MarkModelAsNoLongerNeeded(rp.streamingModel);
+                        modelHold_.Release(rp.streamingModel);
                         rp.streamingModel = 0;
                     }
                     continue;
@@ -462,11 +466,11 @@ public:
 
                 if (rp.streamingModel != desiredModel) {
                     if (rp.streamingModel != 0) {
-                        iv::MarkModelAsNoLongerNeeded(rp.streamingModel);
+                        modelHold_.Release(rp.streamingModel);
                     }
                     rp.streamingModel    = desiredModel;
                     rp.streamStartMs     = nowMs;
-                    iv::RequestModel(desiredModel);
+                    modelHold_.Request(desiredModel);
 #ifdef GCIV_PLAYTEST
                     const iv::Ped slot = protagonist_.ReservedPed();
                     GCIV_LOG("WorldSync: loading model 0x%08X for remote id=%u (loaded=%d local ped %p slot ped %p)", desiredModel,
@@ -481,7 +485,7 @@ public:
                         GCIV_LOG("WorldSync: Remote model 0x%08X timed out (%ds) for id=%u '%s' -> temporary fallback (retry in 60s)",
                                  desiredModel, timeoutMs / 1000, rp.playerId, rp.username.c_str());
                         telem::EmitEvent(net, lx, ly, lz, "REM_MODEL_TO id=%u m=%08X", rp.playerId, desiredModel);
-                        iv::MarkModelAsNoLongerNeeded(desiredModel);
+                        modelHold_.Release(desiredModel);
                         rp.streamingModel  = 0;
                         if (desiredModel == iv::Models::PLAYER_NIKO) {
                             protagonist_.Fail("player model stream timeout");
@@ -505,7 +509,8 @@ public:
                 } else {
                     ped = SpawnNpc(rp, isHost, spawnFeetZ, lx, ly, lz);
                 }
-                iv::MarkModelAsNoLongerNeeded(rp.streamingModel);
+                if (isHost && multiplayerModel && desiredModel == realDesiredModel && iv::DoesCharExist(ped)) modelHold_.Keep(desiredModel);
+                else modelHold_.Release(rp.streamingModel);
                 rp.streamingModel = 0;
                 if (player && !ped) continue; // next tick resolves the episode's safe proxy
                 if (!iv::DoesCharExist(ped)) {
@@ -1311,6 +1316,7 @@ private:
     }
 
     Hooks hooks_;
+    AvatarModelHold modelHold_;
     telem::DeepCounters fallbackCounters_{};
     uint32_t hostPlayerId_ = 0;
     std::unordered_map<uint32_t, RemotePlayer> players_;

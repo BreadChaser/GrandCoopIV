@@ -97,6 +97,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `room_share.hpp` — sends the local room key and binds copies / own player to interior rooms (`RoomShare:` log lines).
   - `remote_player_sync.hpp` — remote player spawning, pose interpolation,
     smooth car enter/exit, jump/climb animations, collision relax & floating nametags.
+  - `avatar_model_hold.hpp` — the Host keeps the Partner's character model (47 MB of textures) loaded: in a busy street it cannot be loaded again.
   - `weapon_anim_sync.hpp` — outgoing reload detection and incoming weapon animation playback.
   - `player_damage_sync.hpp` / `player_damage_filter.hpp` — measured friendly-fire hits
     and native damage filtering for avatar and vehicle playback.

@@ -35,6 +35,11 @@ static void LostStopDuringShortTransition() {
         assert(!Camera::KeepPose(pose, 100, false));
         assert(!Camera::CanView(pose, 100, 10, 0, 0, false, false));
         // Host at the gun shop shelf (interior 7): only a Partner inside it can see it.
+        gciv::MissionCameraPayload screen{};
+        screen.posX = 10.6f; screen.posY = 20.0f; screen.posZ = 5.3f;
+        assert(Camera::IsDeviceCloseUp(screen, true, 10, 20, 5));   // the police computer, 0.7 m away
+        assert(!Camera::IsDeviceCloseUp(screen, false, 10, 20, 5)); // on foot: a scene of the mission
+        assert(!Camera::IsDeviceCloseUp(screen, true, 14, 20, 5));  // the car seen from outside
         assert(!Camera::CanDrawRoom(7, 0, Camera::Indoors));
         assert(Camera::CanDrawRoom(7, 7, Camera::Indoors));
         assert(!Camera::CanDrawRoom(0, 0, Camera::Indoors)); // his building is not loaded here
