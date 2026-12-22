@@ -161,7 +161,7 @@ def main():
     look("end")
     say(f"mission ended: {ended.group(0)}" if ended else "no end after 4 minutes")
     text = host.path.read_text(errors="replace")
-    print(*re.findall(r"\[[\d:.]+\] (?:MissionEnd|Combat: partner|WarpToMissionObjective).*", text)[-30:], sep="\n")
+    print(*re.findall(r"\[[\d:.]+\] (?:MissionEnd|Playtest: mission|Combat: partner|WarpToMissionObjective).*", text)[-30:], sep="\n")
 
 
 if __name__ == "__main__":
