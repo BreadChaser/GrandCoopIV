@@ -55,8 +55,13 @@ struct AnimAuditPolicy {
         return g;
     }
 
-    // While the player is getting in or out, either car state on the copy is fine.
+    // While the player is getting in or out, either car state on the copy is fine. A copy is never
+    // killed: lying in ragdoll is how it plays its player's death.
     static uint8_t Settle(uint32_t flags, uint8_t wanted, uint8_t got) {
+        if ((flags & PF_DEAD) && (got & (1u << Ragdoll))) {
+            got |= 1u << Dead;
+            if (!(wanted & (1u << Ragdoll))) got = static_cast<uint8_t>(got & ~(1u << Ragdoll));
+        }
         if (!(flags & (PF_ENTERING_CAR | PF_EXITING_CAR))) return got;
         const uint8_t bit = 1u << InCar;
         return static_cast<uint8_t>((got & ~bit) | (wanted & bit));

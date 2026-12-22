@@ -269,8 +269,7 @@ def run_smoke(log_fn) -> int:
         rig("key", "MissionHost", "key", "Down")
         time.sleep(0.15)
     rig("key", "MissionHost", "key", "Return")
-    time.sleep(3)
-    rig("hold", "MissionHost", "0.6", "F7")
+    time.sleep(3)  # choosing a row closes the menu by itself
     rig("shot", "MissionHost", "smoke-03-swap")
     rig("shot", "MissionPartner", "smoke-03-swap")
     # Partner drives forward 2.5s, then both exit car

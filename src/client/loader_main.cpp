@@ -25,7 +25,7 @@ namespace gciv {
 
 // Increase for each new loader release. Unmarked 1.0.10/11 loaders are revision 0.
 extern "C" __declspec(dllexport) const update::LoaderStamp GCIV_LoaderStamp
-    __attribute__((section(".gciv"))) = {{'G','C','I','V','A','S','I','1'}, 2, LOADER_ABI_VERSION};
+    __attribute__((section(".gciv"))) = {{'G','C','I','V','A','S','I','1'}, 3, LOADER_ABI_VERSION};
 
 
 namespace {
@@ -875,9 +875,6 @@ private:
         PruneOldCacheDlls(loadedDllPath_, "");
 
         statusText_ = "Connecting...";
-        if (!wasUpdate) {
-            PushToast("Grand Coop IV loaded & connecting!");
-        }
         GCIV_LOG("Loader: Payload hot-loaded cleanly (base=0x%08X hash=%08X%08X)",
                  static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hNew)),
                  static_cast<uint32_t>(newHash >> 32),
@@ -1230,7 +1227,8 @@ private:
         }
         if (toasts_.empty()) return;
 
-        float ty = 0.060f;
+        // The payload draws its own stack of up to 4 toasts from 0.060 down: stay below it.
+        float ty = pOnTick_ ? 0.060f + 4 * 0.032f : 0.060f;
         for (const auto& t : toasts_) {
             uint32_t age = (nowMs >= t.createdMs) ? (nowMs - t.createdMs) : 0;
             uint8_t alpha = 230;

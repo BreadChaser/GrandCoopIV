@@ -62,5 +62,21 @@ int main() {
     P::State x;                                                          // a real jump's short air time is fine
     assert(P::Update(x, driving, P::Got(floating), 1000, ev) == 0);
     assert(P::Update(x, driving, P::Got(grounded), 1600, ev) == 0);
+
+    // A dead player's copy lies in ragdoll instead of being killed: that is a match, not a miss.
+    P::State d;
+    P::Observed lying = still; lying.ragdoll = true;
+    const uint32_t deadFlags[] = {PF_DEAD, PF_DEAD | PF_RAGDOLL};
+    for (uint32_t flags : deadFlags) {
+        const uint8_t dead = P::Wanted(flags, 0.0f);
+        assert(P::Update(d, dead, P::Settle(flags, dead, P::Got(lying)), 1000 + flags, ev) == 0);
+        assert(P::Update(d, dead, P::Settle(flags, dead, P::Got(lying)), 9000 + flags, ev) == 0);
+    }
+    // A copy left standing over its dead player is still reported.
+    P::State e;
+    const uint8_t dead = P::Wanted(PF_DEAD, 0.0f);
+    assert(P::Update(e, dead, P::Settle(PF_DEAD, dead, P::Got(still)), 100, ev) == 0);
+    n = P::Update(e, dead, P::Settle(PF_DEAD, dead, P::Got(still)), 3200, ev);
+    assert(n == 1 && ev[0].channel == P::Dead && ev[0].ongoing);
     return 0;
 }

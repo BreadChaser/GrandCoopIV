@@ -13,6 +13,7 @@
 #   rig.sh answer ROLE        click Answer on an incoming phone call
 #   rig.sh save NAME          save the Host's game and keep it as checkpoints/rig/NAME.save
 #   rig.sh shot ROLE LABEL    screenshot -> $GCIV_RIG/captures/ROLE-LABEL.png
+#   rig.sh look [LABEL]       both screens in one picture + the new log lines
 #   rig.sh status             running state and last log lines
 #   rig.sh stop               stop clients and server
 #   rig.sh clean              stop and delete profiles/runtime (keeps raw/ captures/)
@@ -202,6 +203,8 @@ cmd_shot() {
   echo "$root/captures/$role-$label.png"
 }
 
+cmd_look() { python3 "$here/look.py" "$@"; }
+
 cmd_status() {
   if [[ -e "$root/run-active" ]]; then echo "running (outer pid $(cat "$root/outer-pid" 2>/dev/null || echo ?))"; else echo "not running"; fi
   for f in host-plugin partner-plugin server; do
@@ -224,6 +227,6 @@ cmd_clean() {
 
 c=${1:-}; shift || true
 case "$c" in
-  build|prepare|start|key|hold|fire|answer|save|shot|status|stop|clean) "cmd_$c" "$@" ;;
-  *) sed -n '2,20p' "$0"; exit 1 ;;
+  build|prepare|start|key|hold|fire|answer|save|shot|look|status|stop|clean) "cmd_$c" "$@" ;;
+  *) sed -n '2,21p' "$0"; exit 1 ;;
 esac
