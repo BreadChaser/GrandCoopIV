@@ -18,10 +18,6 @@
 namespace gciv {
 namespace policy {
 
-inline bool ShouldBlockLocalMissionStart(bool connected, bool isHost, bool isMissionLauncher) {
-    return connected && !isHost && isMissionLauncher;
-}
-
 // A remote ped that is ducking or taking cover should visually duck so it
 // hides behind cover instead of standing bolt upright.
 // Wrap-safe unsigned 32-bit millisecond timestamp comparison.

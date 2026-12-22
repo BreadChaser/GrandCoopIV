@@ -73,6 +73,13 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 `python3 tools/playtest/play-jacob.py` plays Little Jacob's first mission to its end with both players in about
 7 minutes (stages: `start`, `drive`, `fight`). `watch-subtitles.sh KEY` compares the dialogue on both screens.
 
+## Short checks
+
+- `start-mission.sh`: from a checkpoint beside a contact, start the mission and skip its opening scene on both clients (40 s).
+- `stress-reload.sh N`: hot-reload both clients N times, stop at the first crash (10 s each). Run it on a contact marker after
+  `start-mission.sh` too: that is where a reload once let the Partner start the mission himself and crash.
+- `test-room-view.sh LABEL`: Host indoors, does the Partner get the right picture for a script camera there?
+
 ## Measuring sync
 
 Rig builds log how far each copy is from the real player (`Motion:`) and from the real car

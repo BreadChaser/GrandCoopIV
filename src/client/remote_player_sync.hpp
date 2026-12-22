@@ -467,6 +467,12 @@ public:
                     rp.streamingModel    = desiredModel;
                     rp.streamStartMs     = nowMs;
                     iv::RequestModel(desiredModel);
+#ifdef GCIV_PLAYTEST
+                    const iv::Ped slot = protagonist_.ReservedPed();
+                    GCIV_LOG("WorldSync: loading model 0x%08X for remote id=%u (loaded=%d local ped %p slot ped %p)", desiredModel,
+                             rp.playerId, iv::HasModelLoaded(desiredModel) ? 1 : 0, IVHooks::Instance().PedAddress(localPed),
+                             slot ? IVHooks::Instance().PedAddress(slot) : nullptr);
+#endif
                 }
                 if (!iv::HasModelLoaded(desiredModel)) {
                     const int32_t timeoutMs = 8000;

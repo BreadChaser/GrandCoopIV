@@ -29,7 +29,7 @@ public:
     }
 
     void SetAuthority(bool connected, bool isHost) {
-        block_ = policy::ShouldBlockLocalMissionStart(connected, isHost, true);
+        block_ = connected && !isHost;
         if (!block_) endCall_ = false;
     }
 

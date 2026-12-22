@@ -810,6 +810,22 @@ private:
         }
     }
 
+    // Raw words from the top of the stack: return addresses name the caller, the rest its objects.
+    static void LogCrashStack(uintptr_t esp) {
+        MEMORY_BASIC_INFORMATION page{};
+        if (!VirtualQuery(reinterpret_cast<void*>(esp), &page, sizeof(page)) || page.State != MEM_COMMIT) return;
+        const uintptr_t end = reinterpret_cast<uintptr_t>(page.BaseAddress) + page.RegionSize;
+        for (int row = 0; row < 8; ++row) {
+            char line[96]{};
+            int n = 0;
+            for (int i = 0; i < 8; ++i, esp += 4) {
+                if (esp + 4 > end) return;
+                n += std::snprintf(line + n, sizeof(line) - static_cast<size_t>(n), " %08X", *reinterpret_cast<uint32_t*>(esp));
+            }
+            GCIV_LOG("CRASH STACK:%s", line);
+        }
+    }
+
     static LONG WINAPI CrashFilterProc(EXCEPTION_POINTERS* ep) {
         auto& self = Instance();
         if (ep && ep->ExceptionRecord) {
@@ -832,6 +848,7 @@ private:
                          static_cast<uint32_t>(ep->ContextRecord->Edi),
                          static_cast<uint32_t>(ep->ContextRecord->Esp),
                          static_cast<uint32_t>(ep->ContextRecord->Ebp));
+                LogCrashStack(static_cast<uintptr_t>(ep->ContextRecord->Esp));
             }
         }
         if (self.prevCrashFilter_) {
