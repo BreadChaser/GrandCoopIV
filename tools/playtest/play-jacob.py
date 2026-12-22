@@ -116,7 +116,7 @@ def deliver_jacob(host):
 def main():
     host, partner = Log("host"), Log("partner")
     host.new(), partner.new()
-    stage = sys.argv[1] if len(sys.argv) > 1 else "start"   # start | drive | fight | raid
+    stage = sys.argv[1] if len(sys.argv) > 1 else "start"   # start | drive | fight | house | raid
     if stage == "start":
         begin(host)
     if stage in ("start", "drive"):
@@ -131,8 +131,10 @@ def main():
         hold(role, "ctrl+F5")
     say("fight")
     partner.new()
-    if stage != "raid":
+    if stage not in ("raid", "house"):
         need(shoot(host, partner, r"LJ1_LA'", 420) == "next", "the dealers were not dealt with")
+    if stage != "raid":
+        to_the_house(host)
         say("dealers dead, Jacob is at the front door")
         time.sleep(6)
     raid(host, partner)
@@ -158,6 +160,8 @@ def shoot(host, partner, done, secs):
         m = host.wait(done + r"|MissionResult: (\w+)", 2.2)
         if m:
             return m.group(m.lastindex) if m.lastindex else "next"
+        if "LJ1" in done and turn > 3 and blip_colour() in (3, 5):
+            return "next"
         if turn % 6 == 1:
             look(f"shoot{turn}")
         if "aimshot no target" in partner.new()[-400:]:
@@ -168,6 +172,32 @@ def shoot(host, partner, done, secs):
             hold(PARTNER, "F11")
             time.sleep(1.0)
     return None
+
+
+def blip_colour():
+    """Colour of the Host's objective blip from the server telemetry: 1 enemy, 3 friend, 5 place."""
+    data = (RAW / "server.log").read_bytes()[-60000:].decode("utf-8", "replace")
+    found = re.findall(r"'RigHost'.*T:BLP i=0 .*co=(\d+)", data)
+    return int(found[-1]) if found else 0
+
+
+def to_the_house(host):
+    """Dealers dead: fetch Jacob (blue blip), then drive him to the house (yellow blip)."""
+    if "LJ1_LA'" in host.path.read_text(errors="replace"):
+        return
+    if blip_colour() == 3:
+        say("back to Jacob")
+        hold(HOST, "ctrl+F12")
+        time.sleep(6)
+    hold(PARTNER, "F11")
+    hold(HOST, "ctrl+F11")
+    time.sleep(10)
+    say("driving Jacob to the house")
+    need(drive(host, r"LJ1_LA'", 240), "never reached the house")
+    host.wait(r"host view ended", 25)
+    look("house")
+    rig("key", HOST, "key", "f")
+    hold(PARTNER, "F11")
 
 
 def raid(host, partner):
