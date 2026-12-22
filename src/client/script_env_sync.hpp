@@ -117,7 +117,7 @@ public:
     }
 
     // Toggle GTA IV's native cutscene-skip branch (exeBase+0x5C6A86: 74 11 <-> EB 11).
-    // Blocks Partner from accidentally skipping cutscenes and blocks Backspace/Space/Enter
+    // Blocks Partner from accidentally skipping cutscenes and blocks Space / left click / pad A
     // inside F10 Bug Reports from skipping cutscenes for both Host and Partner.
     void SetCutsceneSkipBlocked(bool blocked) {
         if (!skipPatchAddr_) LocateCutsceneSkipPatchSite();

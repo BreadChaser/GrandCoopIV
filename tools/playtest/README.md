@@ -34,6 +34,7 @@ python3 tools/playtest/autopilot.py --mode smoke
 python3 tools/playtest/autopilot.py --mode mission --steps 20
 ```
 
+- A cutscene is skipped with Space (or left click), on either client; Return and BackSpace do nothing.
 - `GCIV_RIG` (default `/tmp/gciv-rig`) holds profiles (~1 GB), `raw/` logs and
   `captures/`. Run `clean` and delete it when finished: the disk is nearly full.
 - Logs: `raw/host-plugin.log`, `raw/partner-plugin.log`, `raw/server.log`.

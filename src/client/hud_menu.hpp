@@ -72,7 +72,7 @@ public:
             GetEpisodeTheme(IVHooks::Instance().GetCurrentEpisodeMemory());
 
         // Enforce cutscene skip lock:
-        //  - Block skip whenever F10 Bug Report modal is open (so Backspace/Space/Enter never skips)
+        //  - Block skip whenever F10 Bug Report modal is open (the game skips on Space, left click or pad A)
         //  - Block skip for Partners unless Host already skipped (so only Host controls cutscene skips)
         const bool inCutscene = world.IsCutsceneActive();
         const bool blockSkip =
@@ -96,7 +96,7 @@ public:
                     DrawRectTL(0.30f, 0.89f, 0.40f, 0.036f, 12, 14, 18, 200);
                     DrawRectTL(0.30f, 0.89f, 0.40f, 0.003f, theme.accent.r, theme.accent.g, theme.accent.b, 240);
                     DrawTextLeft(0.315f, 0.897f, 0.23f, 0.32f, 245, 245, 250, 245,
-                                 "Host moved on - press Backspace to skip");
+                                 "Host moved on - press Space or (A) to skip");
                 } else if (world.IsPartnerWaitingForHostCutscene()) {
                     DrawRectTL(0.30f, 0.89f, 0.40f, 0.036f, 12, 14, 18, 215);
                     DrawRectTL(0.30f, 0.89f, 0.40f, 0.003f, theme.accent.r, theme.accent.g, theme.accent.b, 240);
