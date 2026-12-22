@@ -724,6 +724,11 @@ public:
         return policy::LocalGameplaySafetyPolicy::PoolHandleGenerationMatches(handle, pool->m_aFlags[idx]);
     }
 
+    size_t PedPoolUsed() const {
+        const auto* pool = pPedPool_ ? *pPedPool_ : nullptr;
+        return pool && pool->m_nUsed > 0 && pool->m_nUsed <= 4096 ? static_cast<size_t>(pool->m_nUsed) : 0u;
+    }
+
     bool IsValidPedHandle(int32_t handle) const {
         return IsPoolHandleValid(pPedPool_, handle);
     }

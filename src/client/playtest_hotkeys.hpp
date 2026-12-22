@@ -365,6 +365,7 @@ public:
     void Tick(uint32_t nowMs, const ToastFn& toast) {
         TickRoomTrace(nowMs);
         TraceHurt();
+        TracePeds(nowMs);
         SampleCombat(nowMs);
         TickAimResults(nowMs);
         TickArena(nowMs, toast);
@@ -381,6 +382,48 @@ public:
     }
 
 private:
+    // The ped pool is small and scripts crash when it is full: who is in the world when it gets crowded.
+    void TracePeds(uint32_t nowMs) {
+        if (nowMs - pedsMs_ < 500u) return;
+        pedsMs_ = nowMs;
+        std::vector<iv::Ped> all;
+        iv::GetAllPedHandles(all);
+        if (all.size() < 60 || (all.size() < pedsLogged_ + 10 && all.size() + 10 > pedsLogged_)) {
+            if (all.size() < 50) pedsLogged_ = 0;
+            return;
+        }
+        pedsLogged_ = all.size();
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        float mx = 0, my = 0, mz = 0;
+        iv::GetCharCoordinates(me, &mx, &my, &mz);
+        int ambient = 0, inCar = 0, dead = 0, near20 = 0, near60 = 0, indoors = 0;
+        std::unordered_map<uint32_t, int> models;
+        for (iv::Ped p : all) {
+            float x = 0, y = 0, z = 0;
+            uint32_t model = 0, interior = 0;
+            iv::GetCharCoordinates(p, &x, &y, &z);
+            iv::GetCharModel(p, &model);
+            iv::GetInteriorFromChar(p, &interior);
+            ambient += IVHooks::Instance().IsPedAmbient(p);
+            inCar += iv::IsCharInAnyCar(p);
+            dead += iv::IsCharDead(p);
+            indoors += interior != 0;
+            const float d = Math::Dist3D(mx, my, mz, x, y, z);
+            near20 += d < 20.0f;
+            near60 += d < 60.0f;
+            ++models[model];
+        }
+        std::string top;
+        for (const auto& m : models) {
+            if (m.second < 5) continue;
+            char b[24];
+            std::snprintf(b, sizeof(b), " %08X=%d", m.first, m.second);
+            top += b;
+        }
+        GCIV_LOG("Playtest: %u peds, ambient %d in cars %d dead %d indoors %d within 20 m %d, 60 m %d, me at (%.0f, %.0f, %.0f), models%s",
+                 static_cast<unsigned>(all.size()), ambient, inCar, dead, indoors, near20, near60, mx, my, mz, top.c_str());
+    }
+
     // One line for every loss of health or armour of the local player.
     void TraceHurt() {
         const iv::Ped me = iv::GetLocalPlayerPed();
@@ -821,7 +864,8 @@ private:
     uint32_t    driveAbsentMs_  = 0;
     AutoDrive   drive_{};
     PendingJump jump_{};
-    uint32_t    hurtHp_ = 0, hurtArmour_ = 0;
+    uint32_t    hurtHp_ = 0, hurtArmour_ = 0, pedsMs_ = 0;
+    size_t      pedsLogged_ = 0;
     uint32_t    jumpLandedMs_   = 0;
     std::vector<PendingShot> shots_;
     std::vector<iv::Ped>     arena_;

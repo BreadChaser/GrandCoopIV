@@ -635,6 +635,22 @@ public:
         fadeRegroup_.BeginVehicle(x, y, z, heading, nowMs);
     }
 
+    // Also while a mission fades and loads, when Tick() itself waits: that is when the world fills up.
+    void KeepPedRoom() {
+        if (!pedRoom_.Wanted()) return;
+        const iv::Ped localPed = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(localPed)) return;
+        std::vector<policy::EntityPriorityRanker::PlayerAnchor> players;
+        CollectPlayerAnchors(players);
+        float x = 0, y = 0, z = 0;
+        iv::GetCharCoordinates(localPed, &x, &y, &z);
+        players.push_back({x, y, z});
+        std::unordered_set<iv::Ped> reserved{localPed};
+        remoteSync_.CollectReservedPeds(reserved);
+        for (const auto& kv : pedSync_.PartnerPeds()) reserved.insert(kv.second.handle);
+        pedRoom_.Tick(players, reserved);
+    }
+
     // --- Main Per-Tick Update ---
     // Copies key client log lines (real-Niko slot, loader update) to the server log.
     static void RelayClientLog(NetClient& net, iv::Ped localPed) {
@@ -1253,6 +1269,7 @@ private:
     reload::Handoff        incoming_{};
     MissionBlipSync        missionBlips_;
     AmbientWorldPruner     ambientPruner_;
+    PedRoomKeeper          pedRoom_;
 
     ext::ExplosionSyncHelper explosionHelper_;
     ext::RadioSyncHelper     radioHelper_;

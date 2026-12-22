@@ -9,6 +9,7 @@
 #include "../shared/mission_blip_policy.hpp"
 #include "../shared/mission_warp_policy.hpp"
 #include "../shared/ped_combat_policy.hpp"
+#include "../shared/ped_room_policy.hpp"
 #include "../shared/sync_policies.hpp"
 #include "../shared/vehicle_cleanup_policy.hpp"
 #include "iv_hooks.hpp"
@@ -534,6 +535,40 @@ private:
 // ambient peds/vehicles each pass, never touching synced, mission or occupied
 // entities (warping seated peds out to delete them can crash GTA IV).
 // ---------------------------------------------------------------------------
+// Keeps free ped slots for scripts (see PedRoomPolicy). Both roles, every tick.
+class PedRoomKeeper {
+public:
+    // Cheap: only looks at the pool's own counter.
+    bool Wanted() {
+        running_ = policy::PedRoomPolicy::Start(IVHooks::Instance().PedPoolUsed(), running_);
+        return running_;
+    }
+
+    template <typename Anchors>
+    void Tick(const Anchors& players, const std::unordered_set<iv::Ped>& reserved) {
+        using P = policy::PedRoomPolicy;
+        iv::GetAllPedHandles(peds_);
+        const size_t before = peds_.size();
+        int removed = 0;
+        for (iv::Ped p : peds_) {
+            if (removed >= P::kPerPass || before - static_cast<size_t>(removed) <= P::kRoomy) break;
+            if (!iv::DoesCharExist(p)) continue;
+            float x = 0, y = 0, z = 0, nearest = 1e9f;
+            iv::GetCharCoordinates(p, &x, &y, &z);
+            for (const auto& a : players) nearest = std::min(nearest, Math::Dist3D(x, y, z, a.x, a.y, a.z));
+            if (!P::CanGo(IVHooks::Instance().IsPedAmbient(p), iv::IsCharInAnyCar(p), reserved.count(p) != 0,
+                          iv::IsCharOnScreen(p), nearest)) continue;
+            iv::DeleteChar(&p);
+            ++removed;
+        }
+        if (removed >= 5) GCIV_LOG("PedRoom: %u peds in the world, removed %d far passers-by", static_cast<unsigned>(before), removed);
+    }
+
+private:
+    std::vector<iv::Ped> peds_;
+    bool running_ = false;
+};
+
 class AmbientWorldPruner {
 public:
     struct Hooks {

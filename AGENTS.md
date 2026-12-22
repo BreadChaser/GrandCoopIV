@@ -42,6 +42,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `wanted_policy.hpp` — Partner keeps no local wanted level (Host police are not synced); a new local rise is forwarded to the Host, then cleared.
   - `landmark_interior.hpp` — shared landmark locations and partner interior activation.
   - `reinforcement_policy.hpp` — outdoor enemy marker checks and mission-wide co-op spawn limits (cap 10 created and alive, none while wanted).
+  - `ped_room_policy.hpp` — removes far passers-by before the 120-ped pool is full, because game scripts crash then (`test_ped_room.cpp`).
   - `ped_regroup_policy.hpp` — room recovery after character swaps and regroup, plus model request cleanup.
   - `vehicle_cleanup_policy.hpp` — keep occupied vehicles out of traffic cleanup.
   - `vehicle_playback.hpp` — interpolate signed speed, steering and bounded coasting.
@@ -119,7 +120,6 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `keep_awake_key.hpp` / `src/shared/keep_awake_key_policy.hpp` — GTA IV presses F8 by itself every 96 s against the screensaver (our ride key); changes that key to F15 (`test_keep_awake_key.cpp`).
   - `mission_result_sync.hpp` — tells the Partner that the Host's mission was passed or failed (`@SYS:MRES:`).
   - `partner_phone_guard.hpp` — ends story calls from the Partner's own save as they start to ring.
-  - `script_ped_guard.hpp` — skips script calls on a ped that does not exist, where the game would crash.
   - `story_mission_guard.hpp` — keeps the local story launcher idle while connected as a partner, and 15 s beyond (reload, network drop; `src/shared/mission_start_guard_policy.hpp`, `test_mission_start_guard.cpp`).
   - `conversation_sync.hpp` — direct `g_ScriptedConversation` (`exeBase+0xE84A60`) Host
     capture, order-independent `CNV2` Partner reassembly, and Host-paced dialogue with
