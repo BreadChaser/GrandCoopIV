@@ -49,12 +49,12 @@ printf 'hosts: files dns\n' > "$root/runtime/nsswitch.conf"
 mount --bind "$root/runtime/resolv.conf" "$(readlink -f /etc/resolv.conf)"
 mount --bind "$root/runtime/nsswitch.conf" /etc/nsswitch.conf
 python3 -I "$here/steam-bridge.py" inner "$root/steam.sock" >> "$root/raw/net.log" 2>&1 & pids+=($!)
-# Is a role's real game (not its launcher stub) running?
-game_up() {
+# Pid of a role's real game (not its launcher stub).
+game_pid() {
   local e
   for e in $(pgrep -f 'GTAIV[.]exe' | sed 's|.*|/proc/&|'); do
     grep -qz "^TEST_PROFILE=$root/$1$" "$e/environ" 2>/dev/null || continue
-    tr '\0' ' ' < "$e/cmdline" | grep -q -- '-skipPatcherCheck' && return 0
+    tr '\0' ' ' < "$e/cmdline" | grep -q -- '-skipPatcherCheck' && { echo "${e#/proc/}"; return 0; }
   done
   return 1
 }
@@ -85,13 +85,18 @@ if [[ "${GCIV_RIG_MUTE:-1}" == "1" ]] && command -v pactl >/dev/null 2>&1; then
     done
   ) & pids+=($!)
 fi
-wait_game() { until game_up "$1"; do [[ -e "$root/stop" ]] && exit 0; sleep 0.3; done; echo "$1 game up" >> "$root/raw/net.log"; }
+# Pause a role's game as soon as it exists: it must not load a save before the test save is there.
+declare -A game
+hold_game() {
+  until game[$1]=$(game_pid "$1"); do [[ -e "$root/stop" ]] && exit 0; sleep 0.1; done
+  kill -STOP "${game[$1]}"; echo "$1 game up, paused" >> "$root/raw/net.log"
+}
 # One at a time: both sign in with the same account.
 until ip link show tap0 2>/dev/null | grep -q UP; do [[ -e "$root/stop" ]] && exit 1; sleep 0.1; done
 launch MissionHost > "$root/raw/host-proton.log" 2>&1 & pids+=($!)
-wait_game MissionHost
+hold_game MissionHost
 launch MissionPartner > "$root/raw/partner-proton.log" 2>&1 & pids+=($!)
-wait_game MissionPartner
+hold_game MissionPartner
 # Cut the network for good, and only then put the test saves in place.
 touch "$root/net-closed"
 until [[ -e "$root/net-gone" ]]; do sleep 0.1; done
@@ -100,5 +105,6 @@ for role in MissionHost MissionPartner; do
   d=$(cat "$root/$role/save-dir")
   rm -f "$d"/SGTA4*; cp "$root/test.save" "$d/SGTA412"
 done
+kill -CONT "${game[@]}"
 echo "network cut, test saves in place" >> "$root/raw/net.log"
 while [[ ! -e "$root/stop" ]]; do sleep 1; done
