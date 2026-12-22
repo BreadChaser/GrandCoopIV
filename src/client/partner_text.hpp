@@ -18,9 +18,8 @@ public:
         if (std::strncmp(cmd, "PRT:", 4) == 0 || std::strncmp(cmd, "PRQ:", 4) == 0) {
             if (std::sscanf(cmd + 4, "%u:%47s", &dur, key) != 2 || key[0] == '\0') return true;
             if (dur < 500u || dur > 30000u) dur = 5000u;
-            if (objective_.Keep(inScene, key, dur, nowMs)) return true;
-            if (cmd[2] == 'Q') iv::Print(key, dur, true);
-            else iv::PrintNow(key, dur, true);
+            queued_ = cmd[2] == 'Q'; // waits for the text on screen instead of replacing it
+            if (!objective_.Keep(inScene, key, dur, nowMs)) Show(key, dur);
             return true;
         }
         if (std::strncmp(cmd, "HLP:", 4) == 0) {
@@ -37,7 +36,7 @@ public:
         uint32_t dur = 0;
         if (objective_.Take(inScene, nowMs, key, dur)) {
             GCIV_LOG("ScriptEnvSync: objective '%s' shown after the scene", key.c_str());
-            iv::PrintNow(key.c_str(), dur, true);
+            Show(key.c_str(), dur);
         }
         if (tip_.Take(inScene, nowMs, key, dur)) {
             GCIV_LOG("ScriptEnvSync: tip '%s' shown after the scene", key.c_str());
@@ -51,6 +50,12 @@ public:
     }
 
 private:
+    void Show(const char* key, uint32_t dur) const {
+        if (queued_) iv::Print(key, dur, true);
+        else iv::PrintNow(key, dur, true);
+    }
+
+    bool queued_ = false;
     policy::LateText objective_, tip_;
 };
 

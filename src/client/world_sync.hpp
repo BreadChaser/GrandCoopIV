@@ -354,6 +354,7 @@ public:
         if (newHostId != hostPlayerId_) {
             cutscene_.OnHostChanged(seq);
             vehicleSync_.ForgetDoors();
+            placeDoubles_.Reset(); // the new Host needs his own attendants
             worldStampHost_ = 0;
             wantedPolicy_ = {};
             MissionVehicleSeats::Instance().Clear();
