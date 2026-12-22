@@ -34,16 +34,17 @@ public:
     void TickHost(uint32_t nowMs, const std::unordered_map<uint32_t, iv::Vehicle>& cars, NetClient& net) {
         if (nowMs - lastMs_ < 100u) return;
         lastMs_ = nowMs;
-        ++turn_;
+        ++round_;
         iv::Vehicle own = 0;
         const iv::Ped me = iv::GetLocalPlayerPed();
         if (iv::DoesCharExist(me) && iv::IsCharInAnyCar(me)) iv::StoreCarCharIsInNoSave(me, &own);
-        if (turn_ % 3u == 0) {
+        if (round_ % 3u == 0) {
             for (const auto& kv : cars) {
                 if (kv.second == own && own != 0) { Check(kv.first, own, net); return; }
             }
         }
         if (cars.empty()) return;
+        ++turn_; // not on the rounds spent on his own car, or some cars would never get theirs
         auto it = cars.begin();
         std::advance(it, turn_ % cars.size());
         Check(it->first, it->second, net);
@@ -81,6 +82,11 @@ public:
         uint32_t body = 0;
         iv::GetCarHealth(copy, &body);
         const float engine = iv::GetEngineHealth(copy);
+        if (V::Repaired(done.target, have)) {
+            iv::FixCar(copy);
+            done.tries = 8u;
+            return;
+        }
         bool any = false;
         for (int i = 0; i < V::kSpots; ++i) {
             const auto n = static_cast<size_t>(i);
@@ -142,7 +148,7 @@ private:
     }
 
     std::unordered_map<uint32_t, Looks> known_;
-    uint32_t lastMs_ = 0, againMs_ = 0, turn_ = 0;
+    uint32_t lastMs_ = 0, againMs_ = 0, turn_ = 0, round_ = 0;
 };
 
 } // namespace gciv

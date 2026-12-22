@@ -38,7 +38,7 @@ struct SyncedPedEntry {
     uint32_t      netId = 0;
     SyncedPedData data{};
     uint32_t      lastRecvMs = 0;
-    bool          gone = false; // no longer exists on the Host
+    uint32_t      goneMs = 0;   // the Host said he no longer exists; a newer snapshot means a new ped with this id
     policy::LatestSequence stateSequence;
     iv::Ped       handle = 0;
     uint32_t      streamingModel = 0;
@@ -116,7 +116,7 @@ public:
             if (!entry.stateSequence.Accept(sequence)) continue;
             entry.netId      = pd.netId;
             entry.data       = pd;
-            entry.gone       = false;
+            entry.goneMs     = 0;
             entry.lastRecvMs = nowMs;
             if ((pd.flags & (NPF_IN_COMBAT | NPF_SHOOTING)) != 0) entry.lastCombatMs = nowMs ? nowMs : 1u;
             if ((pd.flags & NPF_MISSION_PED) != 0) entry.outfit.Observe(pd.modelHash, sequence, pd.reserved);
@@ -125,11 +125,11 @@ public:
     }
 
     // Partner. True: text was ours. A body stays its usual time: he may be looking at it.
-    bool OnGone(const char* text) {
+    bool OnGone(const char* text, uint32_t nowMs) {
         if (std::strncmp(text, "PGN:", 4) != 0) return false;
         for (uint32_t id : policy::GonePeds::Decode(text)) {
             const auto it = partnerPeds_.find(id);
-            if (it != partnerPeds_.end() && !(it->second.data.flags & NPF_DEAD)) it->second.gone = true;
+            if (it != partnerPeds_.end() && !(it->second.data.flags & NPF_DEAD)) it->second.goneMs = nowMs ? nowMs : 1u;
         }
         return true;
     }
@@ -564,7 +564,7 @@ public:
             uint32_t expiryMs = policy::VehiclePedSeatPolicy::PartnerPedExpiryMs(
                 isSpawnedOrStreaming, isDeadPed, isHighPrio, isInVehData, distToLocal, totalPedPool);
 
-            bool staleExpired = e.gone || (hostStreamingPeds && (nowMs - e.lastRecvMs > expiryMs));
+            bool staleExpired = policy::GonePeds::Remove(e.goneMs, nowMs) || (hostStreamingPeds && (nowMs - e.lastRecvMs > expiryMs));
             if (staleExpired || (distToLocal > maxSpawnDist + 30.0f)) {
                 if (e.streamingModel != 0) {
                     iv::MarkModelAsNoLongerNeeded(e.streamingModel);

@@ -51,7 +51,7 @@ public:
         if (std::strncmp(text, "FX-:", 4) == 0) {
             unsigned id = 0;
             if (std::sscanf(text + 4, "%X", &id) != 1) return true;
-            if (id == 0) StopAll();
+            if (id == 0) StopAll(kResetSparesMs);
             else if (!Stop(id)) { // overtook its start
                 if (stopped_.size() >= 64u) stopped_.clear();
                 stopped_.insert(id);
@@ -65,7 +65,7 @@ public:
         if (fx.id != 0) Stop(fx.id);
         const uint32_t handle = iv::Call<uint32_t>(fx.id ? 0x3A774777u : 0x21C44026u, const_cast<char*>(fx.name.c_str()),
                                                    x, y, z, fx.rx, fx.ry, fx.rz, fx.scale);
-        if (fx.id != 0 && handle != 0) mine_[fx.id] = handle;
+        if (fx.id != 0 && handle != 0) mine_[fx.id] = {handle, GetTickCount()};
         GCIV_LOG("ScriptEffect: '%s' id %X at (%.0f, %.0f, %.0f) scale %.1f -> %u", fx.name.c_str(), fx.id, x, y, z, fx.scale, handle);
         return true;
     }
@@ -148,21 +148,27 @@ private:
     bool Stop(uint32_t id) {
         const auto it = mine_.find(id);
         if (it == mine_.end()) return false;
-        iv::Call<void>(0x0EAA4429u, it->second);
+        iv::Call<void>(0x0EAA4429u, it->second.handle);
         mine_.erase(it);
         return true;
     }
 
-    void StopAll() {
-        for (const auto& kv : mine_) iv::Call<void>(0x4AF643D5u, kv.second);
-        mine_.clear();
+    // spareMs: a reset can arrive after the first effects of the reloaded Host; those are younger than his reload.
+    static constexpr uint32_t kResetSparesMs = 1500;
+    void StopAll(uint32_t spareMs = 0) {
+        for (auto it = mine_.begin(); it != mine_.end();) {
+            if (spareMs != 0 && GetTickCount() - it->second.sinceMs < spareMs) { ++it; continue; }
+            iv::Call<void>(0x4AF643D5u, it->second.handle);
+            it = mine_.erase(it);
+        }
         stopped_.clear();
     }
 
     native_hook::HookSlot start_{}, trigger_{}, stop_{}, remove_{};
     std::vector<CoopCmdPayload> queue_;
     std::unordered_map<uint32_t, uint32_t> ids_;  // Host: effect -> number for the wire
-    std::unordered_map<uint32_t, uint32_t> mine_; // Partner: that number -> own effect
+    struct Mine { uint32_t handle, sinceMs; };
+    std::unordered_map<uint32_t, Mine> mine_;     // Partner: that number -> own effect
     std::unordered_set<uint32_t> stopped_;        // Partner: stops that came before their start
     uint32_t nextId_ = 0;
     bool fresh_ = false;

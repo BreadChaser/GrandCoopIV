@@ -14,6 +14,10 @@ namespace gciv::policy {
 struct GonePeds {
     static constexpr size_t kPerMessage = 6;
 
+    // The message can arrive after the first snapshot of a new ped who got the same id: his next one saves him.
+    static constexpr uint32_t kWaitMs = 250;
+    static bool Remove(uint32_t goneMs, uint32_t nowMs) { return goneMs != 0 && nowMs - goneMs >= kWaitMs; }
+
     static std::string Encode(const std::vector<uint32_t>& ids) {
         std::string out = "PGN:";
         for (size_t i = 0; i < ids.size() && i < kPerMessage; ++i) {

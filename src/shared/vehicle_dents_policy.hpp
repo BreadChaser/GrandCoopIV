@@ -44,6 +44,11 @@ struct VehicleDents {
     }
     static float TankHealth(int level) { return static_cast<float>(level) * 50.0f; }
 
+    // The real car has no dent left, the copy clearly has: it was repaired.
+    static bool Repaired(const Levels& real, const Levels& copy) {
+        return real == Levels{} && *std::max_element(copy.begin(), copy.end()) >= 2;
+    }
+
     static std::string Encode(uint32_t netId, const Levels& levels, int tank) {
         char out[48];
         int at = std::snprintf(out, sizeof(out), "VDT:%X:", static_cast<unsigned>(netId));

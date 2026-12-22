@@ -8,6 +8,7 @@ int main() {
     const D::Levels levels{6, 0, 1, 9, 0, 0, 0, 3, 0, 2};
     uint32_t net = 0;
     D::Levels back{};
+    assert(D::Repaired({}, {0, 0, 2}) && !D::Repaired({}, {0, 1}) && !D::Repaired({1}, {0, 5}));
     int tank = 0;
     assert(D::Encode(0x5DE, levels, -3) == "VDT:5DE:6019000302:-3" && D::Decode("VDT:5DE:6019000302:-3", net, back, tank));
     assert(net == 0x5DE && back == levels && tank == -3);
