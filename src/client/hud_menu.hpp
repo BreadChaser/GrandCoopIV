@@ -206,6 +206,18 @@ public:
             } else if (WasKeyJustPressed(VK_F3) && !ctrlDown) {
                 ToggleFirstPerson(cfg, net);
             } else if (WasKeyJustPressed(VK_F8)) {
+#ifdef GCIV_PLAYTEST
+                {
+                    std::string down;
+                    for (int k = 1; k < 256; ++k) {
+                        const auto raw = static_cast<unsigned short>(GetAsyncKeyState(k));
+                        if (raw) down += std::to_string(k) + "=" + std::to_string(raw) + " ";
+                    }
+                    DWORD pid = 0;
+                    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+                    GCIV_LOG("Playtest: F8 seen, own window=%d keys down: %s", pid == GetCurrentProcessId() ? 1 : 0, down.c_str());
+                }
+#endif
                 ride.TriggerRideAlong(net, world, nowMs);
             } else if (WasKeyJustPressed(VK_F10)) {
                 if (activeMenu_ == ActiveMenu::BugReport) {

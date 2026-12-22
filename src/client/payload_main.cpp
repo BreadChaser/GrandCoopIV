@@ -11,6 +11,7 @@
 #include "first_person_camera.hpp"
 #include "scripted_camera_sync.hpp"
 #include "story_mission_guard.hpp"
+#include "keep_awake_key.hpp"
 #include "mission_result_sync.hpp"
 #include "partner_phone_guard.hpp"
 #include "char_studio.hpp"
@@ -71,6 +72,7 @@ public:
         ScriptEnvSync::Instance().Install();
         StoryMissionGuard::Instance().Install();
         PartnerPhoneGuard::Instance().Install();
+        InstallKeepAwakeKey();
         MissionResultSync::Instance().Install();
         PlayerDamageFilter::Instance().Install();
         MissionCombatObjectives::Instance().Install();
