@@ -14,6 +14,7 @@
 #include "iv_natives.hpp"
 #include "net_client.hpp"
 #include "ped_sync_helper.hpp"
+#include "place_double_hider.hpp"
 #include "player_state_capture.hpp"
 #include "reload_ride_handoff.hpp"
 #include "script_env_sync.hpp"
@@ -290,6 +291,7 @@ public:
         wantedPolicy_ = {};
         combatHelper_.Reset();
         weaponSync_.Reset();
+        placeDoubles_.Reset();
         hostPlayerId_ = 0;
         localIsHost_  = false;
         knownNames_.clear();
@@ -1231,6 +1233,18 @@ private:
         IVHooks::Instance().SetTickPhase("world.P_Ped");
         pedSync_.UpdatePartnerSyncedPeds(nowMs, dt, localPed, net, pauseAmbientStreams);
 
+        {
+            std::unordered_set<iv::Ped> keep{localPed};
+            std::vector<iv::Ped> hosts;
+            remoteSync_.CollectReservedPeds(keep);
+            for (const auto& kv : pedSync_.PartnerPeds()) {
+                if (kv.second.handle == 0) continue;
+                keep.insert(kv.second.handle);
+                if ((kv.second.data.flags & (NPF_MISSION_PED | NPF_DEAD | NPF_IN_VEHICLE)) == NPF_MISSION_PED) hosts.push_back(kv.second.handle);
+            }
+            placeDoubles_.Tick(nowMs, keep, hosts);
+        }
+
         // 4b. Flush any queued Host -> Partner weapon grants once out of cutscene/model-swap
         IVHooks::Instance().SetTickPhase("world.P_Wpn");
         weaponSync_.TickPartner(nowMs, localPed, cutscene_.AnyActive(), studio.HasPendingModelLoad(),
@@ -1274,6 +1288,7 @@ private:
     reload::Handoff        incoming_{};
     MissionBlipSync        missionBlips_;
     AmbientWorldPruner     ambientPruner_;
+    PlaceDoubleHider       placeDoubles_;
     PedRoomKeeper          pedRoom_;
 
     ext::ExplosionSyncHelper explosionHelper_;

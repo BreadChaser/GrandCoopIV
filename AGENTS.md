@@ -117,6 +117,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     cutscene rooms, GXT/subtitles/mission titles, cash, doors, story building swaps,
     fires) + cutscene-skip lock patch.
   - `script_attack_orders.hpp` — which peds the scripts set on the player (attack orders and hate), so an enemy without a red marker can pick the Partner too.
+  - `place_double_hider.hpp` — a shop's own script also runs on the Partner: hides his attendant while the copy of the Host's stands there (`place_double_policy.hpp`, `test_place_double.cpp`).
   - `partner_text.hpp` — the Host's objective and tip texts on the Partner; those that come while he still watches a scene are shown after it (`late_text_policy.hpp`, `test_late_text.cpp`).
   - `script_route.hpp` — the marker a script drew the GPS route to; shared as the objective whatever its icon.
   - `mission_combat_objectives.hpp` — vehicle hit credit for story chase scripts.

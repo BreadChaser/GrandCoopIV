@@ -361,12 +361,40 @@ public:
         GCIV_LOG("Playtest: goto (%.1f, %.1f, %.1f)", x, y, z);
     }
 
+    // Indoors, every 10 s: everybody within 15 m, passer-by (A) or created by a script (S).
+    static void TraceRoomPeople(uint32_t nowMs) {
+        static uint32_t traceMs = 0;
+        if (nowMs - traceMs < 10000u) return;
+        traceMs = nowMs;
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        uint32_t room = 0;
+        if (!iv::DoesCharExist(me)) return;
+        iv::GetInteriorFromChar(me, &room);
+        if (room == 0) return;
+        float x = 0, y = 0, z = 0;
+        iv::GetCharCoordinates(me, &x, &y, &z);
+        std::vector<iv::Ped> all;
+        iv::GetAllPedHandles(all);
+        for (iv::Ped p : all) {
+            float px = 0, py = 0, pz = 0;
+            if (p == me || !iv::DoesCharExist(p)) continue;
+            iv::GetCharCoordinates(p, &px, &py, &pz);
+            if (Math::Dist3D(x, y, z, px, py, pz) > 15.0f) continue;
+            uint32_t model = 0;
+            iv::GetCharModel(p, &model);
+            GCIV_LOG("RoomPeople: ped %d %s model %08X at %.1f %.1f %.1f sit %d scenario %d attractor %d", p,
+                     IVHooks::Instance().IsPedAmbient(p) ? "A" : "S", model, px, py, pz, iv::Call<bool>(0x064621F1u, p) ? 1 : 0,
+                     iv::Call<bool>(0x64BD4664u, p) ? 1 : 0, iv::Call<bool>(0x60B26D74u, p) ? 1 : 0);
+        }
+    }
+
     // Log where the local player is and which room he is bound to, for 10 s after Ctrl+F1 / F11.
     void TraceRoom(uint32_t nowMs) { roomTraceUntilMs_ = nowMs + 10000u; }
 
     void Tick(uint32_t nowMs, const ToastFn& toast) {
         TickRoomTrace(nowMs);
         TraceHurt();
+        TraceRoomPeople(nowMs);
         TracePeds(nowMs);
         SampleCombat(nowMs);
         TickAimResults(nowMs);
