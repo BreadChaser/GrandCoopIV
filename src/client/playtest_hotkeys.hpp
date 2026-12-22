@@ -103,6 +103,8 @@ public:
         toast("Playtest: SMG given.");
     }
 
+    static constexpr uint8_t kEnemyBlipColour = 1;   // red
+
     // Ctrl+F4: either role, on foot. Face the nearest visible living ped (not a co-op player),
     // arm the player if he has no gun, and fire up to 3 real bullets at its head bone, so the game's own damage path runs and the Partner-kill sync gets tested.
     // isReplica: Partner only, true for a synced copy of a Host ped; those are preferred over
@@ -155,6 +157,14 @@ public:
                 c.marked |= blip.isMission && policy::MissionWarpPolicy::IsMarked(x, y, z, blip.x, blip.y, blip.z);
             }
             cands.push_back(c);
+        }
+        // With an enemy marked anywhere, bystanders who got angry are only a waste of time (and police).
+        bool enemyMarked = false;
+        for (uint8_t b = 0; b < std::min<uint8_t>(ws.blipCount, MAX_SYNCED_BLIPS); ++b) {
+            enemyMarked |= ws.blips[b].isMission && ws.blips[b].color == kEnemyBlipColour;
+        }
+        if (enemyMarked) {
+            cands.erase(std::remove_if(cands.begin(), cands.end(), [](const P::Candidate& c) { return !c.marked; }), cands.end());
         }
         const int idx = P::Choose(mx, my, mz, mh, cands);
         if (idx < 0) {

@@ -142,8 +142,8 @@ def main():
         if turn % 6 == 1:
             look(f"fight{turn}")
         if "aimshot no target" in partner.new()[-400:]:
-            warp_to_objective()
-            time.sleep(2)
+            hold(HOST, "ctrl+F12")   # onto the next marked dealer
+            time.sleep(2.5)
             hold(PARTNER, "F11")
             time.sleep(1.5)
     time.sleep(3)
