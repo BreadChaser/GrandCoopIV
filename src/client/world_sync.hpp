@@ -20,6 +20,7 @@
 #include "vehicle_sync_helper.hpp"
 #include "weapon_sync_helper.hpp"
 #include "world_env_helpers.hpp"
+#include "ped_density_hold.hpp"
 #include "remote_player_sync.hpp"
 #include "world_sync_ext.hpp"
 #include "world_telemetry.hpp"
@@ -638,7 +639,9 @@ public:
 
     // Also while a mission fades and loads, when Tick() itself waits: that is when the world fills up.
     void KeepPedRoom() {
-        if (IsCutsceneActive() || !pedRoom_.Wanted()) return;
+        // Not IsCutsceneActive(): that is true from the moment a scene starts loading, which is just when
+        // the cabaret fills up and needs the room (Host crash at the start of faustin3).
+        if (cutscene_.AnyActive() || !pedRoom_.Wanted(PedDensityHold::Instance().Holding())) return;
         const iv::Ped localPed = iv::GetLocalPlayerPed();
         if (!iv::DoesCharExist(localPed)) return;
         std::vector<policy::EntityPriorityRanker::PlayerAnchor> players;

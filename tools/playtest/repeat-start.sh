@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Loads a checkpoint and starts its mission N times; says how often a client crashed.
+# Usage: repeat-start.sh SAVE [N]   (about 2.5 min each)
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"; raw="${GCIV_RIG:-/tmp/gciv-rig}/raw"; bad=0
+for i in $(seq "${2:-2}"); do
+  bash "$here/rig.sh" again "$1" 2>&1 | tail -n1; sleep 2
+  bash "$here/start-mission.sh" | tail -n1; sleep 4
+  if grep -h "CRASH:" "$raw"/{host,partner}-plugin.log | cut -c1-90; then bad=$((bad + 1)); echo "start $i: CRASH"; else echo "start $i: ok"; fi
+done
+echo "done: $bad crash(es) in ${2:-2} starts"

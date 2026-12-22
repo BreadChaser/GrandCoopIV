@@ -539,10 +539,10 @@ private:
 class PedRoomKeeper {
 public:
     // Cheap: only looks at the pool's own counter.
-    bool Wanted() {
+    bool Wanted(bool jumped) {
         using P = policy::PedRoomPolicy;
         const size_t used = IVHooks::Instance().PedPoolUsed();
-        running_ = P::Start(used, running_);
+        running_ = P::Start(used, running_, jumped);
         return running_ && (!emptyPassMs_ || P::Again(GetTickCount() - emptyPassMs_, used, emptyPassPeds_));
     }
 
@@ -554,17 +554,30 @@ public:
         uint32_t group = 0;
         iv::GetPlayerGroup(iv::GetPlayerId(), &group);
         int removed = 0;
+#ifdef GCIV_PLAYTEST
+        int kept[6]{};
+#endif
         for (iv::Ped p : peds_) {
             if (removed >= P::kPerPass || before - static_cast<size_t>(removed) <= P::kRoomy) break;
             if (!iv::DoesCharExist(p)) continue;
             float x = 0, y = 0, z = 0, nearest = 1e9f;
             iv::GetCharCoordinates(p, &x, &y, &z);
             for (const auto& a : players) nearest = std::min(nearest, Math::Dist3D(x, y, z, a.x, a.y, a.z));
-            if (!P::CanGo(IVHooks::Instance().IsPedAmbient(p), iv::IsCharInAnyCar(p), reserved.count(p) != 0, Busy(p, group),
-                          iv::IsCharOnScreen(p), nearest)) continue;
+            const bool ambient = IVHooks::Instance().IsPedAmbient(p), seated = iv::IsCharInAnyCar(p), busy = Busy(p, group),
+                       seen = iv::IsCharOnScreen(p);
+            if (!P::CanGo(ambient, seated, reserved.count(p) != 0, busy, seen, nearest)) {
+#ifdef GCIV_PLAYTEST
+                ++kept[!ambient ? 0 : seated ? 1 : reserved.count(p) ? 2 : busy ? 3 : nearest < P::kFarM ? 4 : 5];
+#endif
+                continue;
+            }
             iv::DeleteChar(&p);
             ++removed;
         }
+#ifdef GCIV_PLAYTEST
+        GCIV_LOG("PedTrace: pass %u peds, removed %d, kept: script %d seated %d reserved %d busy %d near %d seen %d",
+                 static_cast<unsigned>(before), removed, kept[0], kept[1], kept[2], kept[3], kept[4], kept[5]);
+#endif
         emptyPassMs_ = removed ? 0u : (GetTickCount() | 1u);
         emptyPassPeds_ = before;
         if (removed >= 5) GCIV_LOG("PedRoom: %u peds in the world, removed %d far passers-by", static_cast<unsigned>(before), removed);

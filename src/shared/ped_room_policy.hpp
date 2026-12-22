@@ -20,7 +20,14 @@ struct PedRoomPolicy {
         return sinceEmptyPassMs >= kRetryMs || peds >= pedsThen + 5;
     }
 
-    static constexpr bool Start(size_t peds, bool running) { return peds >= kCrowded || (running && peds > kRoomy); }
+    // After a jump: no new passers-by this long, and the old ones go at once.
+    static constexpr unsigned kHoldMs = 20000;
+    static constexpr float kJumpM = 120.0f;
+    static constexpr bool Jumped(float dx, float dy) { return dx * dx + dy * dy > kJumpM * kJumpM; }
+
+    static constexpr bool Start(size_t peds, bool running, bool jumped) {
+        return peds >= kCrowded || ((running || jumped) && peds > kRoomy);
+    }
 
     // busy: fighting, getting into a car, police on duty, or following a player.
     static constexpr bool CanGo(bool ambient, bool seated, bool reserved, bool busy, bool onScreen, float nearestPlayerM) {

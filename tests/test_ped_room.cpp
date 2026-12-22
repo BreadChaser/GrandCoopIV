@@ -3,9 +3,11 @@
 
 int main() {
     using P = gciv::policy::PedRoomPolicy;
-    assert(!P::Start(50, false) && !P::Start(79, false));
-    assert(P::Start(110, false));               // faustin3 after the jump
-    assert(P::Start(70, true) && !P::Start(60, true));
+    assert(!P::Start(50, false, false) && !P::Start(79, false, false));
+    assert(P::Start(110, false, false));               // faustin3 after the jump
+    assert(P::Start(70, true, false) && !P::Start(60, true, false));
+    assert(P::Start(70, false, true) && !P::Start(60, false, true)); // after a jump at once
+    assert(P::Jumped(100, 80) && !P::Jumped(60, 60));
     assert(P::CanGo(true, false, false, false, false, 300.0f));
     assert(!P::CanGo(true, false, false, false, true, 100.0f) && P::CanGo(true, false, false, false, true, 200.0f)); // seen
     assert(!P::CanGo(false, false, false, false, false, 300.0f)); // mission and script peds

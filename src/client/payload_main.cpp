@@ -73,6 +73,7 @@ public:
         ScriptEnvSync::Instance().Install();
         StoryMissionGuard::Instance().Install();
         PartnerPhoneGuard::Instance().Install();
+        PedDensityHold::Instance().Install();
         InstallKeepAwakeKey();
         MissionResultSync::Instance().Install();
         PlayerDamageFilter::Instance().Install();
@@ -155,6 +156,18 @@ public:
         // Keep the transport alive while the game is loading or replacing the local ped.
         // The queued story events are dispatched when gameplay can safely handle them.
         const bool loadscreen = IVHooks::Instance().IsLoadscreenShown();
+#ifdef GCIV_PLAYTEST
+        {
+            static uint32_t tickLogMs = 0, ticks = 0;
+            ++ticks;
+            if (const size_t used = IVHooks::Instance().PedPoolUsed(); used >= 80 && nowMs - tickLogMs >= 250u) {
+                GCIV_LOG("PedTrace: %u peds, ticks %u loadscreen %d ped %d scene %d faded in %d", static_cast<unsigned>(used), ticks, loadscreen,
+                         iv::DoesCharExist(iv::GetLocalPlayerPed()), world_.IsCutsceneActive(), iv::IsScreenFadedIn());
+                tickLogMs = nowMs;
+                ticks = 0;
+            }
+        }
+#endif
         if (loadscreen || !iv::DoesCharExist(iv::GetLocalPlayerPed())) {
             firstPerson_.OnLoadingOrMissingPed(loadscreen);
             world_.SuspendPlayerDamage(nowMs);
@@ -185,6 +198,12 @@ public:
         IVHooks::Instance().SetTickPhase("studio.Tick");
         studio_.Tick(nowMs, isConn, net_.IsHost(), world_.IsCutsceneActive(), &net_);
         IVHooks::Instance().SetTickPhase("world.PedRoom");
+        {
+            const iv::Ped me = iv::GetLocalPlayerPed();
+            float x = 0, y = 0, z = 0;
+            if (iv::DoesCharExist(me)) iv::GetCharCoordinates(me, &x, &y, &z);
+            PedDensityHold::Instance().Tick(nowMs, isConn && iv::DoesCharExist(me), x, y);
+        }
         if (isConn) world_.KeepPedRoom();
         IVHooks::Instance().SetTickPhase("world.Tick");
         world_.Tick(nowMs, dt, net_, studio_, cfg_);
@@ -252,6 +271,8 @@ public:
         PlayerDamageFilter::Instance().Uninstall();
         StoryMissionGuard::Instance().Uninstall();
         PartnerPhoneGuard::Instance().Uninstall();
+        PedDensityHold::Instance().Release(); // while the game can still be called
+        PedDensityHold::Instance().Uninstall();
         MissionResultSync::Instance().Uninstall();
         ScriptEnvSync::Instance().Uninstall();
         TickCrashGuard::Instance().Unregister();
@@ -654,6 +675,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
         gciv::PlayerDamageFilter::Instance().Uninstall();
         gciv::StoryMissionGuard::Instance().Uninstall();
         gciv::PartnerPhoneGuard::Instance().Uninstall();
+        gciv::PedDensityHold::Instance().Uninstall();
         gciv::MissionResultSync::Instance().Uninstall();
         gciv::ScriptEnvSync::Instance().UninstallSilent();
         gciv::TickCrashGuard::Instance().UnregisterSilent();
