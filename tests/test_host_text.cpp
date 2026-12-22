@@ -9,10 +9,11 @@ using gciv::policy::HostTextTables;
 int main() {
     std::map<uint32_t, std::string> engine;   // what the game has loaded
     std::vector<std::string> asked;
+    int firsts = 0;                           // tries that hold dialogue back
     HostTextTables tables;
     const auto tick = [&](uint32_t now) {
         tables.Tick(now, [&](uint32_t slot, const std::string& name) { return engine[slot] == name; },
-                    [&](uint32_t, const std::string& name) { asked.push_back(name); });
+                    [&](uint32_t, const std::string& name, bool first) { asked.push_back(name); firsts += first; });
     };
 
     tick(100);
@@ -43,8 +44,15 @@ int main() {
     tick(8100);
     assert(asked.size() == 3 && asked[2] == "LJ2AUD");
 
+    // A table that never loads: dialogue waits once, and the retries slow down.
+    firsts = 0;
+    asked.clear();
+    for (uint32_t t = 8400; t < 60000; t += 300) tick(t);
+    assert(firsts == 0 && asked.size() >= 5 && asked.size() <= 10);
+
     tables.Reset();
-    tick(20000);
-    assert(asked.size() == 3);
+    asked.clear();
+    tick(80000);
+    assert(asked.empty());
     return 0;
 }

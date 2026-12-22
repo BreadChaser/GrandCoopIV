@@ -331,8 +331,10 @@ public:
         return n;
     }
 
-    // Does the blip sit on a living ped that is neither a player, a follower nor a passer-by?
+    // Does a red (enemy) blip sit on a living ped that is neither a player, a follower nor a passer-by?
     static bool BlipMarksEnemy(const SyncedBlipData& blip, iv::Ped me, WorldSync& world) {
+        constexpr uint8_t kEnemyRed = 1;   // friends and places are blue or yellow
+        if (blip.color != kEnemyRed) return false;
         std::vector<iv::Ped> remotePlayers, all;
         world.CollectRemotePlayerPeds(remotePlayers);
         uint32_t group = 0;

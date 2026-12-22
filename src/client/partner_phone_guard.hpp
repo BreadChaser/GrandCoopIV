@@ -28,22 +28,30 @@ public:
         endCall_ = false;
     }
 
-    void Tick(bool connected, bool isHost) {
+    void SetAuthority(bool connected, bool isHost) {
         block_ = policy::ShouldBlockLocalMissionStart(connected, isHost, true);
+        if (!block_) endCall_ = false;
+    }
+
+    // Gameplay tick only (inside the crash guard, never while loading).
+    void Tick() {
         if (!endCall_) return;
         endCall_ = false;
         // The call script is ended from the game tick, not from inside its own native call.
-        iv::TerminateAllScriptsWithThisName("spcellphonecalling");
+        iv::TerminateAllScriptsWithThisName(kCallScript);
         iv::StopMobilePhoneRinging();
         iv::DestroyMobilePhone();
         GCIV_LOG("PartnerPhoneGuard: ended a story call from the local save");
     }
 
 private:
+    static constexpr const char* kCallScript = "spcellphonecalling";
+
     template <int I>
     static void __cdecl OnRing(NativeContext* ctx) {
         auto& self = Instance();
-        if (self.block_) {
+        // Only the known call script: anything else that rings could not be ended cleanly.
+        if (self.block_ && iv::GetNumberOfInstancesOfStreamedScript(kCallScript) > 0) {
             self.endCall_ = true;
             return;
         }

@@ -230,6 +230,7 @@ public:
         convSync_.OnAuthority(net, nowMs);
         if (net.GetHostSinceSequence() == lastHostSinceSequence_) return;
         lastHostSinceSequence_ = net.GetHostSinceSequence();
+        hostTexts_.Reset();   // the new Host announces his own
         bowlingProps_.ResetRemote();
         bowlingScore_.Reset();
     }
@@ -790,10 +791,12 @@ public:
         if (!partnerInCutscene) bowlingProps_.TickPartner(nowMs, lx, ly, lz);
         hostTexts_.Tick(nowMs,
             [](uint32_t slot, const std::string& name) { return iv::HasThisAdditionalTextLoaded(name.c_str(), slot); },
-            [&](uint32_t slot, const std::string& name) {
+            [&](uint32_t slot, const std::string& name, bool first) {
+                iv::RequestAdditionalText(name.c_str(), slot);
+                if (!first) return;
                 GCIV_LOG("ScriptEnvSync: text '%s' (slot %u) was replaced by a local script, loading it again",
                          name.c_str(), slot);
-                RequestHostText(slot, name, nowMs);
+                convSync_.OnPartnerGxtRequested(slot, name.c_str(), nowMs);
             });
         convSync_.TickPartner(nowMs, lx, ly, lz, partnerInCutscene, net);
         if (!pendingPartnerSwapLogs_.empty() && net && net->IsConnected()) {

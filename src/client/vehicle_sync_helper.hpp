@@ -616,7 +616,8 @@ public:
                 const bool prio = (kv.second.data.ownerPlayerId == localId) ||
                     (hostPlayerId != 0 && kv.second.data.ownerPlayerId == hostPlayerId) ||
                     (hasHostState && hostInVeh && kv.first == hostVehNetId);
-                if (prio) priorityVehStreaming = true;
+                // Not while it backs off after a failed spawn: others may use the time.
+                if (prio && nowMs >= kv.second.nextSpawnTryMs) priorityVehStreaming = true;
             }
         }
         static constexpr size_t kMaxPartnerSpawnedVehs   = 24;

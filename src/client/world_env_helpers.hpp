@@ -118,6 +118,9 @@ inline bool FindCleanGetawayWashBlip(bool inMission, bool hasObjective, Vec3Nati
 // mission script only marks peds it created or claimed, never ones that are still ambient.
 inline bool IsPoliceChaseBlip(iv::Blip blip) {
     constexpr uint32_t kPedBlip = 2;
+    uint32_t wanted = 0;
+    iv::StoreWantedLevel(iv::GetPlayerId(), &wanted);
+    if (wanted == 0) return false;
     if (iv::GetBlipInfoIdType(blip) != kPedBlip) return false;
     const iv::Ped ped = iv::GetBlipInfoIdPedIndex(blip);
     return iv::DoesCharExist(ped) && IVHooks::Instance().IsPedAmbient(ped);

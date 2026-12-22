@@ -164,6 +164,7 @@ public:
         // Poll UDP network packets (even while paused!)
         IVHooks::Instance().SetTickPhase("net.Poll");
         PollNetwork(nowMs, false);
+        PartnerPhoneGuard::Instance().Tick();
 
         // Detect disconnect transition & clean up remote/partner state
         bool isConn = net_.IsConnected();
@@ -329,7 +330,7 @@ private:
             HandlePacket(hdr, data, len, nowMs);
         }, deferGameplay);
         StoryMissionGuard::Instance().SetAuthority(net_.IsConnected(), net_.IsHost());
-        PartnerPhoneGuard::Instance().Tick(net_.IsConnected(), net_.IsHost());
+        PartnerPhoneGuard::Instance().SetAuthority(net_.IsConnected(), net_.IsHost());
         MissionResultSync::Instance().Tick(net_, net_.IsHost());
         MissionVehicleSeats::Instance().SetAuthority(net_.IsConnected() && net_.IsHost());
     }
