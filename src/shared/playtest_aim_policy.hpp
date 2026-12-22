@@ -29,6 +29,7 @@ struct PlaytestAimPolicy {
     struct PedFacts {
         bool inPlayerGroup = false;
         bool buddyModel = false;
+        bool police = false;   // shooting one brings more; never what a mission test wants
         bool inCombat = false; // fighting now or recently (see FoughtRecently)
     };
     // Enemies take cover and lose sight, so "in combat" flickers: a ped that fought within this
@@ -77,12 +78,14 @@ struct PlaytestAimPolicy {
     static constexpr uint32_t kResultDelayMs = 600;
     static bool ResultDue(uint32_t shotMs, uint32_t nowMs) { return nowMs - shotMs >= kResultDelayMs; }
 
-    // Burst: the first shot may miss, so up to kMaxShots are fired kShotGapMs apart until the
-    // target's health drops (or it dies / vanishes). ResultDue counts from the last shot.
-    static constexpr int kMaxShots = 3;
+    // Burst: one bullet takes 20 of an enemy's 200, so shots go on kShotGapMs apart until he is dead
+    // or kMaxShots are fired; a burst whose first kMissShots do nothing stops.
+    // ResultDue counts from the last shot.
+    static constexpr int kMissShots = 3; // nothing hit so far: something is in the way, stop
+    static constexpr int kMaxShots = 12;
     static constexpr uint32_t kShotGapMs = 250;
     static bool NeedsAnotherShot(int fired, uint32_t hpBefore, uint32_t hpNow, bool gone, uint32_t lastShotMs, uint32_t nowMs) {
-        if (gone || fired >= kMaxShots || hpNow < hpBefore) return false;
+        if (gone || fired >= kMaxShots || (fired >= kMissShots && hpNow >= hpBefore)) return false;
         return nowMs - lastShotMs >= kShotGapMs;
     }
 
@@ -96,10 +99,10 @@ struct PlaytestAimPolicy {
     // A ped sitting in a car is shielded by the glass and body: shots from the street do no damage,
     // so it is not a target. A ped that took a whole burst unhurt (invincible actor, cover in the
     // way) is set aside so the next press picks somebody else.
-    static bool Targetable(bool sittingInCar, const PedFacts& facts) { return !sittingInCar && !IsFriendly(facts); }
+    static bool Targetable(bool sittingInCar, const PedFacts& facts) { return !sittingInCar && !facts.police && !IsFriendly(facts); }
     static constexpr uint32_t kSetAsideMs = 60000;
     static bool BurstWasUseless(int fired, uint32_t hpBefore, uint32_t hpAfter, bool gone) {
-        return !gone && fired >= kMaxShots && hpAfter >= hpBefore;
+        return !gone && fired >= kMissShots && hpAfter >= hpBefore;
     }
 
     // Arena: how many enemies one press adds, given how many are still alive.

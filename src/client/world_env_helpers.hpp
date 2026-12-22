@@ -113,6 +113,16 @@ inline bool FindCleanGetawayWashBlip(bool inMission, bool hasObjective, Vec3Nati
     return false;
 }
 
+// While the Host is wanted the game itself puts blips on the police chasing him. They look like
+// enemy blips, and the Partner (and the objective warp) took them for the mission objective. A
+// mission script only marks peds it created or claimed, never ones that are still ambient.
+inline bool IsPoliceChaseBlip(iv::Blip blip) {
+    constexpr uint32_t kPedBlip = 2;
+    if (iv::GetBlipInfoIdType(blip) != kPedBlip) return false;
+    const iv::Ped ped = iv::GetBlipInfoIdPedIndex(blip);
+    return iv::DoesCharExist(ped) && IVHooks::Instance().IsPedAmbient(ped);
+}
+
 template <typename RemoteMap>
 inline void CaptureWorldBlips(const RemoteMap& remotes, WorldStatePayload& ws) {
     // Collect active mission/objective blips (exclude our own remote player blips)
@@ -129,7 +139,7 @@ inline void CaptureWorldBlips(const RemoteMap& remotes, WorldStatePayload& ws) {
         iv::Blip b = iv::GetFirstBlipInfoId(sp);
         int guard = 0;
         while (iv::DoesBlipExist(b) && count < MAX_SYNCED_BLIPS && guard++ < 64) {
-            if (ownBlips.find(b) == ownBlips.end() && iv::GetBlipInfoIdDisplay(b) != 0) {
+            if (ownBlips.find(b) == ownBlips.end() && iv::GetBlipInfoIdDisplay(b) != 0 && !IsPoliceChaseBlip(b)) {
                 Vec3Native pos{};
                 int32_t col = 0;
                 iv::GetBlipCoords(b, &pos);

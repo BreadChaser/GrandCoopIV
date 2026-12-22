@@ -98,6 +98,8 @@ public:
         iv::Ped me = iv::GetLocalPlayerPed();
         if (!iv::DoesCharExist(me)) return;
         iv::GiveWeaponToChar(me, 13u, 240u, false);
+        iv::SetCharHealth(me, 200u);
+        iv::AddArmourToChar(me, 100u);
         toast("Playtest: SMG given.");
     }
 
@@ -193,6 +195,9 @@ public:
         f.inCombat = iv::IsPedInCombat(p);
         uint32_t model = 0;
         iv::GetCharModel(p, &model);
+        for (const char* name : {"M_Y_COP", "M_M_FATCOP_01", "M_Y_STROOPER", "M_Y_SWAT", "M_M_FBI", "M_Y_COP_TRAFFIC"}) {
+            if (model == iv::Joaat(name)) f.police = true;
+        }
         for (const char* name : kBuddyModels) {
             if (model == iv::Joaat(name)) { f.buddyModel = true; break; }
         }

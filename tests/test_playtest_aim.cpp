@@ -55,7 +55,9 @@ int main() {
     assert(P::NeedsAnotherShot(1, 200, 200, false, 1000, 1250));
     assert(P::NeedsAnotherShot(2, 200, 200, false, 1000, 1300));
     assert(!P::NeedsAnotherShot(3, 200, 200, false, 1000, 2000));
-    assert(!P::NeedsAnotherShot(1, 200, 150, false, 1000, 2000));
+    assert(P::NeedsAnotherShot(1, 200, 150, false, 1000, 2000));   // hurt: finish him
+    assert(P::NeedsAnotherShot(9, 200, 20, false, 1000, 2000));
+    assert(!P::NeedsAnotherShot(P::kMaxShots, 200, 20, false, 1000, 2000));
     assert(!P::NeedsAnotherShot(1, 200, 200, true, 1000, 2000));
 
     // Arena sizing and ring.

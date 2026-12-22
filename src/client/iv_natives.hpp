@@ -1107,6 +1107,8 @@ inline void GetBlipColour(Blip blip, int32_t* outColour) {
 inline uint32_t GetBlipSprite(Blip blip) {
     return Call<uint32_t>(0x30B1316Bu, blip);
 }
+inline uint32_t GetBlipInfoIdType(Blip blip) { return Call<uint32_t>(0x6A9E5CE5u, blip); }
+inline Ped GetBlipInfoIdPedIndex(Blip blip) { return Call<Ped>(0x5FD47B45u, blip); }
 inline uint32_t GetBlipInfoIdDisplay(Blip blip) {
     return Call<uint32_t>(0x1B731C3Fu, blip);
 }
