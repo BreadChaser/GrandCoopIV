@@ -198,14 +198,14 @@ the release zip or fetch the latest official GitHub release automatically:
 **Upgrading from an earlier beta?** Stop the server, replace its executable,
 `client/GrandCoopIV.Client.dll` and `client/GrandCoopIV.asi`, then restart it.
 Keep your configuration. If you set `ClientPayloadPath`, place the ASI beside that DLL.
-Players on 1.0.10 or 1.0.11 can join normally. The payload installs the newer
+Players on 1.0.10 or later can join normally. The payload installs the newer
 loader in a writable `plugins/` folder and prompts them to restart GTA IV once.
 
 **Every player (Host &amp; Partners) — one-time install**
 
 1. Make sure **FusionFix** (`dinput8.dll`) is installed in your
    `Grand Theft Auto IV/GTAIV/` folder (next to `GTAIV.exe`).
-2. Download `GrandCoopIV-v1_0_11.zip` from
+2. Download `GrandCoopIV-v1_0_12.zip` from
    [**GrandCoopIV Releases**](https://github.com/BreadChaser/GrandCoopIV/releases/latest).
 3. Copy `client/GrandCoopIV.asi` into `Grand Theft Auto IV/GTAIV/plugins/` so
    you have:
@@ -222,7 +222,7 @@ loader in a writable `plugins/` folder and prompts them to restart GTA IV once.
 
 **Server host (only one person)**
 
-1. From `GrandCoopIV-v1_0_11.zip`, extract `server/windows/` (Windows) or
+1. From `GrandCoopIV-v1_0_12.zip`, extract `server/windows/` (Windows) or
    `server/linux/` (Linux) into its own folder (for example
    `C:\grandcoopiv-server` or `~/grandcoopiv-server`), keeping the `client/`
    subfolder with both `GrandCoopIV.Client.dll` and `GrandCoopIV.asi` next to the server binary.
@@ -309,6 +309,8 @@ whenever you edit settings in `F9` or `F7`):
 - Switching the Mission Host mid-mission resets active mission progress to the
   new Host's save; swap hosts in free-roam between missions for the cleanest
   handoff.
+- Subway trains, small car dents, where a body comes to rest and how far a bike
+  leans can differ between the two screens.
 - High-latency connections (>200 ms) can show slight vehicle interpolation jitter
   during fast bumper-to-bumper collisions.
 - Only **GTA IV: The Complete Edition (`1.2.0.59`)** is supported; downgraded

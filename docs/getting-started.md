@@ -47,7 +47,7 @@ restarting GTA IV.
 ### Quick setup (automatic)
 
 Run the client setup script from `tools/` (either from an extracted
-`GrandCoopIV-v1_0_1.zip` release or a cloned repo):
+`GrandCoopIV-v1_0_12.zip` release or a cloned repo):
 
 - **Windows:** Double-click `tools/setup-client.bat` (or run
   `.\tools\setup-client.ps1` in PowerShell).
@@ -83,7 +83,7 @@ Grand Coop IV is loaded by `dinput8.dll` inside `Grand Theft Auto IV/GTAIV/`.
 
 #### Step 2 — Install the permanent `GrandCoopIV.asi` loader
 
-1. Download `GrandCoopIV-v1_0_1.zip` from
+1. Download `GrandCoopIV-v1_0_12.zip` from
    [**GrandCoopIV Releases**](https://github.com/BreadChaser/GrandCoopIV/releases/latest).
 2. Create a `plugins/` folder inside `Grand Theft Auto IV/GTAIV/` if it does not
    already exist.
@@ -152,7 +152,7 @@ release folder or the latest GitHub release), writes a friends-only
 
 #### Step 1 — Extract the server files
 
-1. Open `GrandCoopIV-v1_0_1.zip` from
+1. Open `GrandCoopIV-v1_0_12.zip` from
    [**GrandCoopIV Releases**](https://github.com/BreadChaser/GrandCoopIV/releases/latest).
 2. Extract `server/windows/` (Windows) or `server/linux/` (Linux) into its own
    folder (for example `C:\grandcoopiv-server` or `~/grandcoopiv-server`):
