@@ -14,6 +14,9 @@ inline bool ShouldRemotePedDuck(uint32_t playerFlags) {
 // animation instead of an instant teleport, and when a rising climb edge should
 // replay. Keeps remote avatars fluid without ever warping a moving car.
 // ---------------------------------------------------------------------------
+// Extra PlayerState flag bit (see car_entry_policy.hpp: no wire change, old clients ignore it).
+constexpr uint32_t PF_LOW_COVER = 1u << 19;  // with PF_IN_COVER: crouched behind it
+
 struct RemoteAnimPolicy {
     static constexpr float    kSmoothEnterMaxDistM = 5.0f;
     static constexpr float    kSmoothCarMaxSpeedMps = 2.0f;
@@ -81,6 +84,10 @@ struct RemoteAnimPolicy {
     static bool ShouldHoldRagdoll(uint32_t flags) {
         return (flags & PF_IN_VEHICLE) == 0 && (flags & (PF_DEAD | PF_RAGDOLL)) != 0;
     }
+
+    // Sender: is he crouched behind low cover, or upright against a wall? (heights above the ped centre)
+    static constexpr float kLowCoverHeadM = 0.45f;
+    static bool IsLowCover(float headZ, float pedZ) { return headZ - pedZ < kLowCoverHeadM; }
 
     static bool ShouldUseCoverTask(uint32_t flags, bool attacking, float speed) {
         constexpr uint32_t incompatible = PF_DEAD | PF_RAGDOLL | PF_IN_VEHICLE | PF_CLIMBING | PF_JUMPING;

@@ -7,6 +7,8 @@
 // keeps thin delegates with the original method names.
 
 #include "../shared/car_entry_policy.hpp"
+#include "../shared/first_person_policy.hpp"
+#include "../shared/remote_anim_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
 #include "cutscene_sync.hpp"
@@ -137,7 +139,14 @@ inline void SendLocalPlayerState(uint32_t nowMs, iv::Ped localPed, NetClient& ne
         flags |= carFlags;
     }
     if (!inVeh) {
-        if (iv::IsPedInCover(localPed)) flags |= PF_IN_COVER;
+        if (iv::IsPedInCover(localPed)) {
+            flags |= PF_IN_COVER;
+            Vec3Native head{};
+            float px = 0, py = 0, pz = 0;
+            iv::GetPedBonePosition(localPed, policy::FirstPersonPolicy::kHeadBoneId, 0.0f, 0.0f, 0.0f, &head);
+            iv::GetCharCoordinates(localPed, &px, &py, &pz);
+            if (policy::RemoteAnimPolicy::IsLowCover(head.z, pz)) flags |= policy::PF_LOW_COVER;
+        }
         if (iv::IsPedClimbing(localPed)) flags |= PF_CLIMBING;
         if (iv::IsPedRagdoll(localPed)) flags |= PF_RAGDOLL;
         if (ReloadPlayback::Capture(localPed, ps.weaponHash)) flags |= PF_RELOADING;

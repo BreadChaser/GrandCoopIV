@@ -11,6 +11,7 @@
 #include "first_person_camera.hpp"
 #include "scripted_camera_sync.hpp"
 #include "story_mission_guard.hpp"
+#include "mission_result_sync.hpp"
 #include "partner_phone_guard.hpp"
 #include "char_studio.hpp"
 #include "loadout_persist.hpp"
@@ -70,6 +71,7 @@ public:
         ScriptEnvSync::Instance().Install();
         StoryMissionGuard::Instance().Install();
         PartnerPhoneGuard::Instance().Install();
+        MissionResultSync::Instance().Install();
         PlayerDamageFilter::Instance().Install();
         MissionCombatObjectives::Instance().Install();
 #ifdef GCIV_PLAYTEST
@@ -239,6 +241,7 @@ public:
         PlayerDamageFilter::Instance().Uninstall();
         StoryMissionGuard::Instance().Uninstall();
         PartnerPhoneGuard::Instance().Uninstall();
+        MissionResultSync::Instance().Uninstall();
         ScriptEnvSync::Instance().Uninstall();
         TickCrashGuard::Instance().Unregister();
 
@@ -327,6 +330,7 @@ private:
         }, deferGameplay);
         StoryMissionGuard::Instance().SetAuthority(net_.IsConnected(), net_.IsHost());
         PartnerPhoneGuard::Instance().Tick(net_.IsConnected(), net_.IsHost());
+        MissionResultSync::Instance().Tick(net_, net_.IsHost());
         MissionVehicleSeats::Instance().SetAuthority(net_.IsConnected() && net_.IsHost());
     }
 
@@ -475,6 +479,9 @@ private:
                         world_.OnWantedRise(cmd, nowMs);
                     break;
                 }
+                if (cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
+                    MissionResultSync::Apply(cmd, !isHost && hdr.senderId == net_.GetHostPlayerId(),
+                                             [this](const char* text) { hud_.PushToast(text); })) break;
                 if (cmd.kind == static_cast<uint8_t>(CoopCmdKind::NotifyToast) &&
                     std::strncmp(cmd.text, "@SYS:CNV2:", 10) == 0) {
                     ScriptEnvSync::Instance().OnConversationFragment(cmd, hdr.senderId, hdr.seq, net_, nowMs);
@@ -633,6 +640,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
         gciv::PlayerDamageFilter::Instance().Uninstall();
         gciv::StoryMissionGuard::Instance().Uninstall();
         gciv::PartnerPhoneGuard::Instance().Uninstall();
+        gciv::MissionResultSync::Instance().Uninstall();
         gciv::ScriptEnvSync::Instance().UninstallSilent();
         gciv::TickCrashGuard::Instance().UnregisterSilent();
     }

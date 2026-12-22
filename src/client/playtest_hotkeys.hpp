@@ -100,11 +100,14 @@ public:
         iv::GiveWeaponToChar(me, 13u, 240u, false);
         iv::SetCharHealth(me, 200u);
         iv::AddArmourToChar(me, 100u);
+        iv::SetCharInvincible(me, true);
+        safeUntilMs_ = GetTickCount() + 6000u;
         iv::ClearWantedLevel(iv::GetPlayerId());   // the rig stands still: any star ends in an arrest
         toast("Playtest: SMG given.");
     }
 
     static constexpr uint8_t kEnemyBlipColour = 1;   // red
+    uint32_t safeUntilMs_ = 0;                       // Ctrl+F5 keeps the test player alive this long
 
     // Ctrl+F4: either role, on foot. Face the nearest visible living ped (not a co-op player),
     // arm the player if he has no gun, and fire up to 3 real bullets at its head bone, so the game's own damage path runs and the Partner-kill sync gets tested.
@@ -337,6 +340,10 @@ public:
         TickJumpGround(nowMs);
         TickJumpStance(nowMs);
         TickAutoEnter(nowMs, toast);
+        if (safeUntilMs_ && policy::TimeDiffMs(nowMs, safeUntilMs_) >= 0) {
+            safeUntilMs_ = 0;
+            iv::SetCharInvincible(iv::GetLocalPlayerPed(), false);
+        }
         TickAutoDrive(nowMs, toast);
         TickScript(nowMs, toast);
     }
@@ -673,7 +680,9 @@ private:
         if (nowMs - jump_.startMs > 4000u) { jump_.startMs = 0; return; }
         iv::RequestCollisionAtPosn(jump_.x, jump_.y, jump_.z);
         float gz = 0.0f;
-        if (nowMs - jump_.startMs > 500u && iv::GetGroundZFor3dCoord(jump_.x, jump_.y, jump_.z + 50.0f, &gz)) {
+        if (nowMs - jump_.startMs > 500u && 
+            ((iv::GetGroundZFor3dCoord(jump_.x, jump_.y, jump_.z + 1.5f, &gz) && jump_.z - gz < 5.0f) ||   // the blip's own floor
+             iv::GetGroundZFor3dCoord(jump_.x, jump_.y, jump_.z + 50.0f, &gz))) {
             WarpLocal(jump_.x, jump_.y, gz + 1.0f);
             if (jumpFaceRoad_) FaceOpenRoad(jump_.x, jump_.y, gz);
             jump_.startMs = 0;

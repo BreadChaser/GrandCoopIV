@@ -116,10 +116,10 @@ def deliver_jacob(host):
 def main():
     host, partner = Log("host"), Log("partner")
     host.new(), partner.new()
-    stage = sys.argv[1] if len(sys.argv) > 1 else "start"   # start | drive | fight
+    stage = sys.argv[1] if len(sys.argv) > 1 else "start"   # start | drive | fight | raid
     if stage == "start":
         begin(host)
-    if stage != "fight":
+    if stage in ("start", "drive"):
         deliver_jacob(host)
 
     hold(PARTNER, "F11")
@@ -130,39 +130,59 @@ def main():
     for role in (HOST, PARTNER):
         hold(role, "ctrl+F5")
     say("fight")
-    ended, start, turn = None, time.time(), 0
     partner.new()
-    while not ended and time.time() - start < 240:
+    if stage != "raid":
+        need(shoot(host, partner, r"LJ1_LA'", 300) == "next", "the dealers were not dealt with")
+        say("dealers dead, Jacob is at the front door")
+        time.sleep(6)
+    raid(host, partner)
+    for n in range(4):
+        look(f"result{n}")
+        time.sleep(1)
+    text = host.path.read_text(errors="replace")
+    print(*re.findall(r"\[[\d:.]+\] (?:MissionEnd|MissionResult).*", text)[-8:], sep="\n")
+    kills = re.findall(r"Combat: partner \d+ hit original net=\d+ hp=\d+->0 ", text)
+    say(f"partner kills on the Host: {len(kills)}")
+
+
+def shoot(host, partner, done, secs):
+    """Both players hunt marked enemies until `done` is logged ("next") or the mission ends (its result)."""
+    start, turn = time.time(), 0
+    while time.time() - start < secs:
         turn += 1
-        for role in (HOST, PARTNER):   # top up health and ammo: the rig cannot dodge like a player
+        for role in (HOST, PARTNER):
             hold(role, "ctrl+F5", 0.3)
         hold(PARTNER, "ctrl+F4")
         hold(HOST, "ctrl+F4")
-        ended = host.wait(r"MissionEnd: now host hp=(\d+) dead=(\d)|LJ1_HA'", 2.2)
-        if ended and "LJ1_HA" in ended.group(0):   # all dealers dead: hands off while he phones Jacob
-            say("dealers dead, closing call")
-            for n in range(6):
-                look(f"call{n}")
-                ended = host.wait(r"MissionEnd: now host hp=(\d+) dead=(\d)", 6)
-                if ended:
-                    break
-            for n in range(4):
-                look(f"result{n}")
-                time.sleep(1)
-            break
+        m = host.wait(done + r"|MissionResult: (\w+)", 2.2)
+        if m:
+            return m.group(m.lastindex) if m.lastindex else "next"
         if turn % 6 == 1:
-            look(f"fight{turn}")
+            look(f"shoot{turn}")
         if "aimshot no target" in partner.new()[-400:]:
-            hold(HOST, "ctrl+F12")   # onto the next marked dealer
-            time.sleep(2.5)
-            hold(PARTNER, "F11")
+            hold(HOST, "ctrl+F5", 0.3)
+            hold(HOST, "ctrl+F12")   # onto the next marked enemy
             time.sleep(1.5)
-    time.sleep(3)
-    look("end")
-    say(f"mission ended: {ended.group(0)}" if ended else "no end after 4 minutes")
-    text = host.path.read_text(errors="replace")
-    print(*re.findall(r"\[[\d:.]+\] (?:MissionEnd|Playtest: mission|Combat: partner|WarpToMissionObjective).*", text)[-30:], sep="\n")
+            hold(PARTNER, "F11")
+            time.sleep(1.0)
+    return None
 
+
+def raid(host, partner):
+    # Jacob walks to the front door; both take cover beside it (Q) and he kicks it in.
+    def to_the_door():
+        hold(HOST, "ctrl+F12")
+        time.sleep(3)
+        rig("key", HOST, "key", "q")
+        time.sleep(3)
+    need(host.wait(r"LJ1_OA'", 150, to_the_door), "the door scene did not start")
+    look("door")
+    host.wait(r"host view ended", 25)
+    hold(PARTNER, "F11")
+    say("raid")
+    result = shoot(host, partner, r"never-logged", 300)
+    look("end")
+    say(f"mission {result or 'did not end'}")
 
 if __name__ == "__main__":
     main()

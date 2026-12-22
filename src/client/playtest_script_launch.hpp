@@ -29,16 +29,10 @@ public:
         stacks_ = reinterpret_cast<const StackSlot* const*>(exe + 0x174AF14u);   // CE 1.2.0.59
         stackCount_ = reinterpret_cast<const uint16_t*>(exe + 0x174AF18u);
         native_hook::Install(wait_, 0x266716ACu, &Wait);
-        native_hook::Install(result_[0], 0x437D3E19u, &OnResult<0>);   // PLAYSTATS_MISSION_PASSED
-        native_hook::Install(result_[1], 0x50BB02F7u, &OnResult<1>);   // PLAYSTATS_MISSION_FAILED
-        native_hook::Install(result_[2], 0x5FBE5F52u, &OnResult<2>);   // REGISTER_MISSION_PASSED
     }
 
     void Uninstall() {
         if (wait_.stub) InterlockedExchange(reinterpret_cast<volatile LONG*>(&wait_.stub->detourFn), 0);
-        for (auto& hook : result_) {
-            if (hook.stub) InterlockedExchange(reinterpret_cast<volatile LONG*>(&hook.stub->detourFn), 0);
-        }
         pending_.clear();
     }
 
@@ -47,14 +41,6 @@ public:
     bool Pending() const { return !pending_.empty(); }
 
 private:
-    // The game's own verdict on a mission.
-    template <int I>
-    static void __cdecl OnResult(NativeContext* ctx) {
-        static constexpr const char* kNames[] = {"PASSED", "FAILED", "PASSED (registered)"};
-        GCIV_LOG("Playtest: mission %s", kNames[I]);
-        if (Instance().result_[I].orig) Instance().result_[I].orig(ctx);
-    }
-
     static void __cdecl Wait(NativeContext* ctx) {
         auto& self = Instance();
         self.LogNewThread();
@@ -105,7 +91,6 @@ private:
     }
 
     native_hook::HookSlot wait_{};
-    native_hook::HookSlot result_[3]{};
     const StackSlot* const* stacks_ = nullptr;
     const uint16_t* stackCount_ = nullptr;
     const uintptr_t* currentThread_ = nullptr;

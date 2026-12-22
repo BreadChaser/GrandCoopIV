@@ -1114,7 +1114,9 @@ private:
             rp.lastWalkTaskMs = 0;
             rp.lastAimMode = policy::AimShootAnimPolicy::Mode::Idle;
         }
-        if (!iv::IsPedInCover(rp.ped) && !iv::IsCharDucking(rp.ped)) iv::SetCharDucking(rp.ped, true);
+        // No cover found for the copy: at least the same height as the player, crouched or upright.
+        const bool low = (rp.state.flags & policy::PF_LOW_COVER) != 0;
+        if (!iv::IsPedInCover(rp.ped) && iv::IsCharDucking(rp.ped) != low) iv::SetCharDucking(rp.ped, low);
         return true;
     }
 
