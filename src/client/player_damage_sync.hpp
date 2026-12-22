@@ -89,9 +89,9 @@ public:
         const auto* data = IVHooks::Instance().PedAddress(remote.ped);
         const bool localSource = iv::HasCharBeenDamagedByChar(remote.ped, localPed);
         const uint32_t damage = Policy::ObservedDamage(health, localSource);
-        if (damage && data) {
-            // HAS_CHAR_BEEN_DAMAGED_BY_WEAPON compares this CPhysical byte.
-            const auto kind = Policy::HitKind(data[0x1EC]);
+        // HAS_CHAR_BEEN_DAMAGED_BY_WEAPON compares this CPhysical byte.
+        const auto kind = data ? Policy::HitKind(data[0x1EC]) : PlayerHitKind::Bullet;
+        if (data && Policy::Counts(kind, damage)) {
             const PlayerHitPayload hit{remote.playerId, remote.state.reserved,
                                        static_cast<uint8_t>(kind), static_cast<uint8_t>(damage)};
             net.SendReliable(MsgType::PlayerHit, hit);

@@ -147,6 +147,8 @@ void TestPlayerDamagePolicy() {
     Check(PlayerDamagePolicy::HitKind(7) == PlayerHitKind::Bullet, "pistol hit");
     Check(PlayerDamagePolicy::HitKind(49) == PlayerHitKind::Vehicle, "vehicle ram");
     Check(PlayerDamagePolicy::HitKind(50) == PlayerHitKind::Vehicle, "vehicle runover");
+    Check(!PlayerDamagePolicy::Counts(PlayerHitKind::Vehicle, 1) && PlayerDamagePolicy::Counts(PlayerHitKind::Vehicle, 23) &&
+          PlayerDamagePolicy::Counts(PlayerHitKind::Bullet, 1), "a rolling car nudging a teammate is no hit");
     Check(PlayerDamagePolicy::HitKind(51) == PlayerHitKind::Explosion, "explosion hit");
     host.flags |= PF_IN_VEHICLE;
     host.vehNetId = 33;

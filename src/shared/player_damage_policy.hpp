@@ -31,6 +31,12 @@ struct PlayerDamagePolicy {
                hit.kind <= static_cast<uint8_t>(PlayerHitKind::Explosion);
     }
 
+    // A car that rolls against a teammate getting out does a point or two: no reason to knock him over.
+    static constexpr uint32_t kMinVehicleHit = 5;
+    static bool Counts(PlayerHitKind kind, uint32_t damage) {
+        return damage >= (kind == PlayerHitKind::Vehicle ? kMinVehicleHit : 1u);
+    }
+
     static uint32_t ObservedDamage(uint32_t health, bool localSource) {
         return localSource && health < kReplicaHealth ? std::min(kReplicaHealth - health, kMaxDamage) : 0;
     }

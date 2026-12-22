@@ -1,5 +1,6 @@
 #pragma once
-// Rig builds only: Ctrl+F6 on foot tails the walking person the mission marks (see PlaytestFollow).
+// Rig builds only: Ctrl+F6 on foot tails the walking person the mission marks (see PlaytestFollow);
+// at the wheel it chases the marked person, whatever he drives.
 #ifdef GCIV_PLAYTEST
 
 #include "iv_hooks.hpp"
@@ -21,13 +22,14 @@ public:
     bool Toggle(const WorldStatePayload& ws, const std::vector<iv::Ped>& players, const Toast& toast) {
         const iv::Ped me = iv::GetLocalPlayerPed();
         if (target_) { Stop(me); toast("Playtest: stopped following."); return true; }
-        if (!iv::DoesCharExist(me) || iv::IsCharInAnyCar(me)) return false;
+        if (!iv::DoesCharExist(me)) return false;
+        driving_ = iv::IsCharInAnyCar(me);
         const Point at = PosOf(me);
         std::vector<iv::Ped> all;
         iv::GetAllPedHandles(all);
         float best = 400.0f; // farther than a walk: CatchUp brings him there
         for (iv::Ped p : all) {
-            if (p == me || !iv::DoesCharExist(p) || iv::IsCharDead(p) || iv::IsCharInAnyCar(p) ||
+            if (p == me || !iv::DoesCharExist(p) || iv::IsCharDead(p) || iv::IsCharInAnyCar(p) != driving_ ||
                 std::find(players.begin(), players.end(), p) != players.end()) continue;
             const Point c = PosOf(p);
             const float d = policy::PlaytestFollow::Dist(at, c);
@@ -46,12 +48,26 @@ public:
         lastMs_ = nowMs;
         const iv::Ped me = iv::GetLocalPlayerPed();
         const bool gone = !iv::DoesCharExist(target_) || iv::IsCharDead(target_);
-        if (gone || !iv::DoesCharExist(me) || iv::IsCharInAnyCar(me) || !iv::IsPlayerControlOn(iv::GetPlayerId())) {
+        if (gone || !iv::DoesCharExist(me) || iv::IsCharInAnyCar(me) != driving_ || !iv::IsPlayerControlOn(iv::GetPlayerId())) {
             Stop(me);
             toast(gone ? "Playtest: the person followed is gone." : "Playtest: stopped following.");
             return;
         }
         using F = policy::PlaytestFollow;
+        if (driving_) {
+            if (nowMs - orderMs_ < 1000u) return;
+            orderMs_ = nowMs;
+            const Point to = PosOf(target_);
+            iv::Vehicle car = 0;
+            iv::StoreCarCharIsInNoSave(me, &car);
+            iv::TaskCarDriveToCoord(me, car, to.x, to.y, to.z, 30.0f, 2u, 5.0f);
+            moving_ = true;
+            if (nowMs - loggedMs_ >= 5000u) {
+                loggedMs_ = nowMs;
+                GCIV_LOG("Playtest: chase, %.0f m behind", F::Dist(PosOf(me), to));
+            }
+            return;
+        }
         Point go{};
         if (tail_.CatchUp(PosOf(me), go)) {
             iv::SetCharCoordinates(me, go.x, go.y, go.z - 1.0f);
@@ -96,8 +112,8 @@ private:
 
     iv::Ped target_ = 0;
     policy::PlaytestFollow tail_;
-    bool moving_ = false;
-    uint32_t lastMs_ = 0, loggedMs_ = 0;
+    bool moving_ = false, driving_ = false;
+    uint32_t lastMs_ = 0, loggedMs_ = 0, orderMs_ = 0;
 };
 
 } // namespace gciv
