@@ -60,17 +60,13 @@ struct RemoteRosterPolicy {
 };
 
 struct RemoteAvatarStreamingPolicy {
-    // Wine can report more free 32-bit address space than the game can use.
-    static constexpr uint32_t kSafeHostVirtualMB = 1450u;
-    // Streaming the Partner's own character during a mission needs more headroom. Below this
-    // the Host shows a light stand-in ped until the mission ends (live: the Partner looked like
-    // a businessman for whole missions, because the model was never resident).
-    static constexpr uint32_t kMissionStreamVirtualMB = 1900u;
+    // The Host shows the Partner's own character unless 32-bit address space is really short; then
+    // a light stand-in ped. A healthy session settles at 1100-1200 MB free after ~15 minutes and
+    // stays there, so the limit has to be below that or the stand-in would never go away again.
+    static constexpr uint32_t kSafeHostVirtualMB = 900u;
 
-    static bool CanUseExactHostAvatar(bool missionActive, bool multiplayerModelResident,
-                                      uint32_t availableVirtualMB) {
-        if (availableVirtualMB < kSafeHostVirtualMB) return false;
-        return !missionActive || multiplayerModelResident || availableVirtualMB >= kMissionStreamVirtualMB;
+    static bool CanUseExactHostAvatar(uint32_t availableVirtualMB) {
+        return availableVirtualMB >= kSafeHostVirtualMB;
     }
 };
 

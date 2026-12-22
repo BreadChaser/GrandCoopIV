@@ -330,14 +330,12 @@ public:
                                           realDesiredModel == iv::Models::MultiplayerFemale();
             const bool needsAvatar = !iv::DoesCharExist(rp.ped);
             const bool checkHostBudget = isHost && (rp.fallbackToMp || (needsAvatar && multiplayerModel));
-            const bool hostMission = checkHostBudget && iv::GetMissionFlag();
-            const bool missionModelResident = hostMission && multiplayerModel && iv::HasModelLoaded(realDesiredModel);
             const bool useExactModel = !checkHostBudget || policy::RemoteAvatarStreamingPolicy::CanUseExactHostAvatar(
-                hostMission, missionModelResident, telem::GetAvailVirtualMB());
+                telem::GetAvailVirtualMB());
             if (!rp.fallbackToMp && needsAvatar && multiplayerModel && !useExactModel) {
-                // Avoid streaming a new MP model in a mission or under address space pressure.
-                telem::EmitEvent(net, lx, ly, lz, "AVATAR_STANDIN id=%u vm=%u m=%d", rp.playerId,
-                                 telem::GetAvailVirtualMB(), hostMission ? 1 : 0);
+                // Avoid streaming a new MP model under address space pressure.
+                telem::EmitEvent(net, lx, ly, lz, "AVATAR_STANDIN id=%u vm=%u", rp.playerId,
+                                 telem::GetAvailVirtualMB());
                 rp.fallbackToMp    = true;
                 rp.fallbackUntilMs = nowMs + 15000u;
             }
@@ -354,12 +352,11 @@ public:
             float distToState = Math::Dist3D(lx, ly, lz, rp.state.posX, rp.state.posY, rp.state.posZ);
 
             // Background fallback -> real model upgrade: strictly gated on faded-in, non-cutscene,
-            // comfortable 32-bit RAM, <= 2 attempts, ZERO 2s RequestModel re-calls (prevents
+            // comfortable 32-bit RAM, every 5 min after 2 failed attempts, ZERO 2s RequestModel re-calls (prevents
             // CScriptEntities multi-thread refcount pinning!), and ALWAYS released if preconditions fail.
             const bool upgradeSafe = !cutsceneActive && screenFadedIn && useExactModel;
             const bool wantUpgrade = rp.fallbackToMp && realDesiredModel != desiredModel &&
                 iv::DoesCharExist(rp.ped) && upgradeSafe && distToState < 140.0f &&
-                rp.upgradeFailCount < 2u &&
                 (rp.fallbackUntilMs == 0 || static_cast<int32_t>(nowMs - rp.fallbackUntilMs) >= 0);
             if (wantUpgrade) {
                 if (rp.upgradeStreamModel != realDesiredModel) {
@@ -369,6 +366,7 @@ public:
                     rp.upgradeStreamModel   = realDesiredModel;
                     rp.upgradeStreamStartMs = nowMs;
                     iv::RequestModel(realDesiredModel);
+                    GCIV_LOG("WorldSync: loading the real model 0x%08X for remote id=%u", realDesiredModel, rp.playerId);
                 }
                 if (iv::HasModelLoaded(realDesiredModel)) {
                     GCIV_LOG("WorldSync: Upgraded remote id=%u '%s' from fallback to real model 0x%08X",
@@ -385,7 +383,9 @@ public:
                     iv::MarkModelAsNoLongerNeeded(rp.upgradeStreamModel);
                     rp.upgradeStreamModel = 0;
                     ++rp.upgradeFailCount;
-                    rp.fallbackUntilMs    = nowMs + 60000u;
+                    GCIV_LOG("WorldSync: real model 0x%08X for remote id=%u did not load, try %u", realDesiredModel,
+                             rp.playerId, static_cast<unsigned>(rp.upgradeFailCount));
+                    rp.fallbackUntilMs    = nowMs + (rp.upgradeFailCount < 2u ? 60000u : 300000u);
                 }
             } else if (rp.upgradeStreamModel != 0) {
                 iv::MarkModelAsNoLongerNeeded(rp.upgradeStreamModel);
