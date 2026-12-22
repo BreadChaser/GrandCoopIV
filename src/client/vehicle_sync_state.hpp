@@ -25,7 +25,7 @@ struct SyncedVehicleEntry {
     float             lastAppliedEngineHealth = 1000.0f;
     policy::ReplicaParts parts;
     uint8_t           lastAppliedOpenDoorMask = 0;
-    policy::StuckDoorPolicy stuckDoors;
+    policy::DoorReconcilePolicy doors;
     uint8_t           lastBrokenWindowMask = 0;
     policy::VehicleAuthority authority;
     bool              damagePending = false;

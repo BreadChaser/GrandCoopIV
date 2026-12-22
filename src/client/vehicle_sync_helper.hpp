@@ -265,20 +265,27 @@ public:
         }
     }
 
-    static void ShutStuckDoors(SyncedVehicleEntry& e, uint32_t nowMs) {
-        using P = policy::StuckDoorPolicy;
-        if (!e.stuckDoors.Due(nowMs, std::hypot(e.data.velX, e.data.velY))) return;
+    static uint8_t OpenDoorMask(iv::Vehicle car, float ratio) {
         uint8_t open = 0;
         for (uint32_t d = 0; d < 6u; ++d) {
-            if (!iv::IsCarDoorDamaged(e.handle, static_cast<int32_t>(d)) &&
-                iv::GetDoorAngleRatio(e.handle, d) > P::kOpenRatio) open |= static_cast<uint8_t>(1u << d);
+            if (!iv::IsCarDoorDamaged(car, static_cast<int32_t>(d)) && iv::GetDoorAngleRatio(car, d) > ratio)
+                open |= static_cast<uint8_t>(1u << d);
         }
-        const uint8_t shut = e.stuckDoors.ToShut(open, e.lastAppliedOpenDoorMask);
-        if (!shut) return;
+        return open;
+    }
+
+    static void ReconcileDoors(SyncedVehicleEntry& e, uint32_t nowMs, bool isHost) {
+        using P = policy::DoorReconcilePolicy;
+        if (!e.doors.Due(nowMs)) return;
+        const auto fix = e.doors.Check(OpenDoorMask(e.handle, P::kOpenRatio), e.lastAppliedOpenDoorMask,
+                                       std::hypot(e.data.velX, e.data.velY), !isHost);
+        if (!(fix.open | fix.shut)) return;
         for (uint32_t d = 0; d < 6u; ++d) {
-            if (shut & (1u << d)) iv::ShutCarDoor(e.handle, d);
+            if (fix.shut & (1u << d)) iv::ShutCarDoor(e.handle, d);
+            else if ((fix.open & (1u << d)) && !iv::IsCarDoorDamaged(e.handle, static_cast<int32_t>(d))) iv::OpenCarDoor(e.handle, d);
         }
-        GCIV_LOG("CarDoors: net=%u shut doors %X left open on the copy", e.netId, static_cast<unsigned>(shut));
+        GCIV_LOG("CarDoors: net=%u corrected the copy, opened %X shut %X", e.netId, static_cast<unsigned>(fix.open),
+                 static_cast<unsigned>(fix.shut));
     }
 
     // --- Partner: @SYS:VDO: open/shut door mask apply ---
@@ -300,8 +307,9 @@ public:
                 if ((toOpen & (1u << d)) != 0) iv::OpenCarDoor(it->second.handle, d);
                 else if ((toShut & (1u << d)) != 0) iv::ShutCarDoor(it->second.handle, d);
             }
-            it->second.lastAppliedOpenDoorMask = curMask;
         }
+        // Also for the car he sits in: ReconcileDoors corrects that one once nobody is moving a door.
+        it->second.lastAppliedOpenDoorMask = static_cast<uint8_t>(maskHex & 0x3Fu);
     }
 
     // --- Partner: @SYS:VWN: shattered window mask apply ---
@@ -336,10 +344,7 @@ public:
         std::sort(nearVehs.begin(), nearVehs.end(), [](const NearVeh& a, const NearVeh& b) { return a.dSq < b.dSq; });
         size_t limit = std::min<size_t>(nearVehs.size(), 6u);
         for (size_t i = 0; i < limit; ++i) {
-            uint8_t mask = 0;
-            for (int d = 0; d < 6; ++d) {
-                if (iv::IsCarDoorFullyOpen(nearVehs[i].h, d)) mask |= static_cast<uint8_t>(1u << d);
-            }
+            const uint8_t mask = OpenDoorMask(nearVehs[i].h, policy::DoorReconcilePolicy::kRealOpenRatio);
             auto it = hostVehOpenDoorMask_.find(nearVehs[i].netId);
             if ((it == hostVehOpenDoorMask_.end() && mask != 0) ||
                 (it != hostVehOpenDoorMask_.end() && it->second != mask)) {
@@ -834,8 +839,7 @@ public:
                 // Never inherit the old handle's state when streaming back in.
                 e.parts = {};
                 e.lastAppliedEngineHealth = 1000.f;
-                e.lastAppliedOpenDoorMask = 0;
-                e.stuckDoors = {};
+                e.doors = {};
                 e.lastBrokenWindowMask = 0;
                 e.lastEngineOn = e.lastLightsOn = e.lastSirenOn = e.lastDoorsLocked = false;
                 e.damagePending = true;
@@ -974,7 +978,7 @@ public:
             float cx = 0, cy = 0, cz = 0;
             iv::GetCarCoordinates(e.handle, &cx, &cy, &cz);
             PlayVehicleMotion(e, nowMs, dt, isHost, distToLocal, cx, cy, cz);
-            ShutStuckDoors(e, nowMs);
+            ReconcileDoors(e, nowMs, isHost);
 
             // Steady lights, engine, siren, colors (only update on change / gentle refresh so zero flicker)
             bool lightsOn = (e.data.flags & VF_LIGHTS_ON) != 0;

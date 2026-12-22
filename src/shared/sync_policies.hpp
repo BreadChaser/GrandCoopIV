@@ -623,28 +623,42 @@ struct VehicleDoorOpenPolicy {
     }
 };
 
-// A copy's own get-in animation can leave a door open that the real car has shut; no mask change
-// ever tells it to close. While the car drives, a door open on two checks in a row is shut.
-struct StuckDoorPolicy {
+// Keeps the doors of a car copy like the real car's. A copy's own get-in animation can leave a door
+// open that is shut on the real car, and a message can miss a car the player sits in: nothing else
+// ever corrects that. A door must differ on several checks in a row, so people can get in and out.
+struct DoorReconcilePolicy {
     static constexpr uint32_t kCheckMs = 1000u;
     static constexpr float kMovingSpeed = 3.0f;
-    static constexpr float kOpenRatio = 0.1f;
+    static constexpr float kOpenRatio = 0.1f;      // the copy's door counts as open from here
+    static constexpr float kRealOpenRatio = 0.3f;  // and the real car's, when it is reported
+    static constexpr uint8_t kChecksMoving = 2, kChecksParked = 4;
+    static constexpr int kDoors = 6;
+
+    struct Fix { uint8_t open = 0, shut = 0; };
 
     uint32_t lastCheckMs = 0;
-    uint8_t  seenOpen = 0;
+    uint8_t  differs[kDoors]{};
 
-    bool Due(uint32_t nowMs, float speed) {
-        if (speed < kMovingSpeed) { seenOpen = 0; return false; }
+    bool Due(uint32_t nowMs) {
         if (nowMs - lastCheckMs < kCheckMs) return false;
         lastCheckMs = nowMs;
         return true;
     }
-    // openMask: doors open on the copy; realMask: doors known to be open on the real car.
-    uint8_t ToShut(uint8_t openMask, uint8_t realMask) {
-        const uint8_t wrong = static_cast<uint8_t>(openMask & static_cast<uint8_t>(~realMask));
-        const uint8_t shut = static_cast<uint8_t>(wrong & seenOpen);
-        seenOpen = static_cast<uint8_t>(wrong & static_cast<uint8_t>(~shut));
-        return shut;
+
+    // realKnown: the real car's doors are reported (Host's cars). Otherwise doors are only shut, and
+    // only while it drives.
+    Fix Check(uint8_t copyMask, uint8_t realMask, float speed, bool realKnown) {
+        const bool moving = speed >= kMovingSpeed;
+        Fix fix;
+        for (int d = 0; d < kDoors; ++d) {
+            const uint8_t bit = static_cast<uint8_t>(1u << d);
+            const bool copyOpen = (copyMask & bit) != 0, realOpen = realKnown && (realMask & bit) != 0;
+            if (copyOpen == realOpen || (!realKnown && !moving)) { differs[d] = 0; continue; }
+            if (++differs[d] < (moving ? kChecksMoving : kChecksParked)) continue;
+            differs[d] = 0;
+            (realOpen ? fix.open : fix.shut) |= bit;
+        }
+        return fix;
     }
 };
 

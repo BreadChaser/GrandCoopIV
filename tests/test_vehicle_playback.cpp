@@ -146,20 +146,30 @@ static void TestGrounded() {
     assert(!P::ShouldUseVelocityDrive(15.f, 15.f, 1.f, 0.1f, 2.0f));
 }
 
-void TestStuckDoors() {
-    gciv::policy::StuckDoorPolicy d;
-    assert(!d.Due(5000, 1.f));            // parked: people get in and out
-    assert(d.Due(5000, 10.f));
-    assert(d.ToShut(0x2, 0) == 0);        // may just be closing
-    assert(!d.Due(5500, 10.f));
-    assert(d.Due(6000, 10.f) && d.ToShut(0x2, 0) == 0x2);
-    assert(d.ToShut(0x2, 0x2) == 0 && d.ToShut(0x2, 0x2) == 0); // really open
-    assert(d.ToShut(0x1, 0) == 0);
-    assert(!d.Due(7000, 0.f) && d.ToShut(0x1, 0) == 0);         // stopping starts over
+void TestDoors() {
+    using P = gciv::policy::DoorReconcilePolicy;
+    P d;
+    assert(d.Due(5000) && !d.Due(5500) && d.Due(6000));
+    // Driving: a door left open by the copy's own get-in is shut on the second check.
+    assert(d.Check(0x2, 0, 10.f, true).shut == 0);
+    assert(d.Check(0x2, 0, 10.f, true).shut == 0x2);
+    // Parked (faustin2 drop-off): front right open here, rear left open on the real car.
+    for (int i = 0; i < 3; ++i) { auto f = d.Check(0x2, 0x4, 0.f, true); assert(!f.open && !f.shut); }
+    auto f = d.Check(0x2, 0x4, 0.f, true);
+    assert(f.open == 0x4 && f.shut == 0x2);
+    // Somebody getting in: open for two checks only.
+    P e;
+    e.Check(0x1, 0, 0.f, true); e.Check(0x1, 0, 0.f, true); e.Check(0, 0, 0.f, true);
+    assert(!e.Check(0x1, 0, 0.f, true).shut);
+    // Real doors unknown (Partner's car on the Host): never touched while parked.
+    P h;
+    for (int i = 0; i < 9; ++i) assert(!h.Check(0x1, 0, 0.f, false).shut);
+    h.Check(0x1, 0, 9.f, false);
+    assert(h.Check(0x1, 0, 9.f, false).shut == 0x1);
 }
 
 int main() {
-    TestStuckDoors();
+    TestDoors();
     TestGrounded();
     TestRecovery();
     for (int fps : {30, 60, 120}) {
