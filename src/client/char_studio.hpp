@@ -448,6 +448,15 @@ public:
         ApplyPendingModel(nowMs, isConnected && !isHost, cutsceneActive);
     }
 
+    // The local player wears his own co-op character (or has none to change to).
+    bool WearsOwnBody() const {
+        if (lastKnownIsHost_ || !localProfile_.enabled) return true;
+        uint32_t model = 0;
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        if (iv::DoesCharExist(me)) iv::GetCharModel(me, &model);
+        return model == ModelHashForProfile(localProfile_, IVHooks::Instance().GetCurrentEpisodeMemory());
+    }
+
     bool HasPendingModelLoad() const { return pendingModelHash_ != 0; }
     // Time since the last model swap, cutscene or pending swap (a huge value when none yet).
     uint32_t MsSinceDisturbance(uint32_t nowMs) const {

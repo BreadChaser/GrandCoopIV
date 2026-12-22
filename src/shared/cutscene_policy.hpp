@@ -225,6 +225,11 @@ struct CutsceneNamePolicy {
 // A mission often moves the Host right after a scene (out onto the street), and the Partner may skip it
 // seconds later. He is brought to where the Host is by then, not to where the scene ended.
 struct CutsceneRegroupPolicy {
+    // He wears the protagonist's body in the scene, and nobody can change bodies in a vehicle: regrouped
+    // straight onto the Host's bike he stayed Niko for the whole ride. So the change comes first.
+    static constexpr uint32_t kBodyWaitMs = 4000;
+    static constexpr bool Hold(bool ownBody, uint32_t heldMs) { return !ownBody && heldMs < kBodyWaitMs; }
+
     static constexpr uint32_t kFreshMs = 2000;
     static constexpr bool UseLiveHost(bool hostKnown, bool hostInCutscene, bool validPos, uint32_t stateAgeMs) {
         return hostKnown && !hostInCutscene && validPos && stateAgeMs <= kFreshMs;

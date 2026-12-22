@@ -57,7 +57,7 @@ public:
     bool AnyActive()  const { return hostCutsceneActive_ || partnerInCutscene_; }
 
     bool HasPartnerWork() const {
-        return partnerInCutscene_ || pendingRegroupAfterCutscene_.active;
+        return partnerInCutscene_ || pendingRegroupAfterCutscene_.active || heldRegroup_.active;
     }
 
     const std::string& HostName() const { return hostCutsceneName_; }
@@ -232,6 +232,7 @@ public:
             !eventOrder_.Accept(seq)) return;
         if (cancelFadeRegroup_) cancelFadeRegroup_();
         pendingRegroupAfterCutscene_.active = false;
+        heldRegroup_ = {};
         if (partnerInCutscene_) {
             QueueCutscene(name, cmd.x, cmd.y, cmd.z, false);
             return;
@@ -280,6 +281,7 @@ public:
 
             if (cancelFadeRegroup_) cancelFadeRegroup_();
             pendingRegroupAfterCutscene_.active = false;
+            heldRegroup_ = {};
 
             // An initialized native cutscene owns the engine until teardown. A replacement
             // can queue here and let TickPartner finish the load/playback before clearing it.
@@ -309,6 +311,10 @@ public:
     // --- Partner: advance the 8-stage playback state machine ---
     void TickPartner(uint32_t nowMs, iv::Ped localPed, NetClient& net, CharStudio& studio) {
         if (!partnerInCutscene_) {
+            if (heldRegroup_.active && !policy::CutsceneRegroupPolicy::Hold(studio.WearsOwnBody(), nowMs - heldSinceMs_)) {
+                pendingRegroupAfterCutscene_ = heldRegroup_;
+                heldRegroup_ = {};
+            }
             if (!IsNativeCutsceneBusy() && iv::IsScreenFadedIn()) BeginPendingRegroup(nowMs);
             return;
         }
@@ -656,8 +662,12 @@ private:
         partnerCutsceneOwnsPlayer_ = false;
         ScriptEnvSync::Instance().FlushDeferredPartnerIplRemovals();
         if (StartQueuedCutscene(nowMs, studio)) return;
-        if (partnerCutsceneSwappedModel_ && !pendingRegroupAfterCutscene_.active && !net.IsHost()) {
+        if (partnerCutsceneSwappedModel_ && !net.IsHost()) {
             studio.RestoreLocalProfileAfterCutscene();
+            // Kept apart: a pending regroup counts as part of the scene, which blocks the change of body.
+            heldRegroup_ = pendingRegroupAfterCutscene_;
+            heldSinceMs_ = nowMs;
+            pendingRegroupAfterCutscene_.active = false;
         } else {
             studio.SetCutsceneLock(false);
         }
@@ -700,6 +710,7 @@ private:
         partnerCutsceneHostEnded_ = true;
         queuedCutscene_ = {};
         pendingRegroupAfterCutscene_ = {};
+        heldRegroup_ = {};
     }
 
     static bool IsNativeCutsceneBusy() {
@@ -899,6 +910,8 @@ private:
 
     PendingCutsceneRegroup pendingRegroupAfterCutscene_{};
     bool autoFollow_ = false;
+    PendingCutsceneRegroup heldRegroup_{};
+    uint32_t heldSinceMs_ = 0;
     policy::LatestSequence eventOrder_;
 };
 

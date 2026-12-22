@@ -418,6 +418,7 @@ private:
         iv::GetCharCoordinates(me, &mx, &my, &mz);
         int ambient = 0, inCar = 0, dead = 0, near20 = 0, near60 = 0, indoors = 0;
         std::unordered_map<uint32_t, int> models;
+        std::unordered_map<std::string, int> types;
         for (iv::Ped p : all) {
             float x = 0, y = 0, z = 0;
             uint32_t model = 0, interior = 0;
@@ -432,12 +433,9 @@ private:
             near20 += d < 20.0f;
             near60 += d < 60.0f;
             ++models[model];
-            if (!copTypeLogged_ && FactsFor(p, 0).police) {
-                uint32_t type = 0;
-                iv::GetPedType(p, &type);
-                GCIV_LOG("Playtest: a police officer has ped type %u", type);
-                copTypeLogged_ = true;
-            }
+            uint32_t type = 0;
+            iv::GetPedType(p, &type);
+            ++types[std::to_string(type) + (FactsFor(p, 0).police ? " police" : "")];
         }
         std::string top;
         for (const auto& m : models) {
@@ -446,6 +444,7 @@ private:
             std::snprintf(b, sizeof(b), " %08X=%d", m.first, m.second);
             top += b;
         }
+        for (const auto& t : types) top += " [type " + t.first + "]=" + std::to_string(t.second);
         GCIV_LOG("Playtest: %u peds, ambient %d in cars %d dead %d indoors %d within 20 m %d, 60 m %d, me at (%.0f, %.0f, %.0f), models%s",
                  static_cast<unsigned>(all.size()), ambient, inCar, dead, indoors, near20, near60, mx, my, mz, top.c_str());
     }
@@ -872,7 +871,6 @@ private:
     PendingJump jump_{};
     uint32_t    hurtHp_ = 0, hurtArmour_ = 0, pedsMs_ = 0;
     size_t      pedsLogged_ = 0;
-    bool        copTypeLogged_ = false;
     uint32_t    jumpLandedMs_   = 0;
     std::vector<PendingShot> shots_;
     std::vector<iv::Ped>     arena_;

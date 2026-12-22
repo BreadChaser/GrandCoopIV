@@ -572,7 +572,7 @@ public:
 
 private:
     static bool Busy(iv::Ped p, uint32_t playerGroup) {
-        constexpr uint32_t kCop = 6; // ped types: 4 civilian man, 5 civilian woman, 6 police
+        constexpr uint32_t kCop = 2; // what GET_PED_TYPE says for police (measured)
         uint32_t type = 0;
         iv::GetPedType(p, &type);
         return iv::IsPedInCombat(p) || iv::IsCharGettingInToACar(p) || type == kCop ||

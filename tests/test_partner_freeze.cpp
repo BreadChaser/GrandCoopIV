@@ -64,6 +64,7 @@ static void RegroupGoesToWhereTheHostIsNow() {
     assert(!R::UseLiveHost(false, false, true, 0));
     assert(!R::UseLiveHost(true, false, false, 50));
     assert(!R::UseLiveHost(true, false, true, 5000)); // Host is loading
+    assert(R::Hold(false, 0) && !R::Hold(true, 0) && !R::Hold(false, R::kBodyWaitMs));
 }
 
 int main() {
