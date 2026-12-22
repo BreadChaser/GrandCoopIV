@@ -49,12 +49,15 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
     if (playerDriven && (speed > 0.5f || dist > 0.5f) && nowMs - traceMs >= 100u) {
         traceMs = nowMs;
         float copySpeed = 0;
+        const auto lean = [](float x, float y, float z, float w) { // degrees to the side, from the right-hand vector
+            return std::asin(Math::Clamp(2.0f * (x * z - w * y), -1.0f, 1.0f)) * 57.29578f;
+        };
         iv::GetCarSpeed(e.handle, &copySpeed);
         const float dot = std::fabs(cqx * tqx + cqy * tqy + cqz * tqz + cqw * tqw);
-        GCIV_LOG("CarMotion: net=%u real=%.1f copy=%.1f off=%.2f late=%.2f dz=%.2f turn=%.1f slide=%d wheels=%d",
+        GCIV_LOG("CarMotion: net=%u real=%.1f copy=%.1f off=%.2f late=%.2f dz=%.2f turn=%.1f slide=%d wheels=%d lean=%.0f wantlean=%.0f",
                  e.data.netId, speed, copySpeed, dist, std::hypot(cx - e.data.posX, cy - e.data.posY), cz - target.posZ,
                  2.0f * std::acos(Math::Clamp(dot, 0.0f, 1.0f)) * 57.29578f, e.correctingSlide ? 1 : 0,
-                 iv::IsVehicleOnAllWheels(e.handle) ? 1 : 0);
+                 iv::IsVehicleOnAllWheels(e.handle) ? 1 : 0, lean(cqx, cqy, cqz, cqw), lean(tqx, tqy, tqz, tqw));
     }
 #endif
 
