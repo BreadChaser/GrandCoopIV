@@ -23,6 +23,7 @@
 #include <functional>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace gciv {
@@ -280,6 +281,8 @@ public:
 
     void Begin(float x, float y, float z, uint32_t vehNetId, int8_t seatIdx, uint32_t nowMs) {
         state_.active    = true;
+        rideToCheck_      = 0;
+        ownCar_          = false;
         state_.stage     = 0;
         state_.startMs   = nowMs;
         state_.x         = x;
@@ -380,6 +383,22 @@ public:
     void Tick(uint32_t nowMs, iv::Ped localPed, const VehicleLookup& lookup,
               const SeatPicker& pickSeat = nullptr) {
         if (!state_.active) return;
+        const uint32_t rideNetId = state_.vehNetId;
+        Step(nowMs, localPed, lookup, pickSeat);
+        if (state_.active || rideNetId == 0 || ownCar_) return;
+        rideToCheck_ = rideNetId;
+    }
+
+    // The Host's vehicle he was to sit in, once after the fade; 0: none. It may not have streamed in yet (a
+    // truck takes seconds) or may still be on its way, so the caller makes sure he really sits in it.
+    uint32_t TakeRideToCheck() { return std::exchange(rideToCheck_, 0u); }
+
+    bool Active() const { return state_.active; }
+    void SetActive(bool active) { state_.active = active; }
+    void Reset() { ReleaseSettle(); state_ = State{}; rideToCheck_ = 0; }
+
+private:
+    void Step(uint32_t nowMs, iv::Ped localPed, const VehicleLookup& lookup, const SeatPicker& pickSeat) {
 
         // Hard 2.5s safety timeout: NEVER leave the player stuck faded out!
         if (nowMs - state_.startMs >= 2500) {
@@ -458,7 +477,7 @@ public:
                         iv::SetCarHeading(own, hd);
                         iv::SetCarOnGroundProperly(own);
                         BeginSettle(own, px, py, state_.z, nowMs);
-                        seated = true;
+                        seated = ownCar_ = true;
                         GCIV_LOG("FadeRegroup: no seat in Host car, moved own car with the Partner to (%.0f, %.0f)", px, py);
                     }
                 }
@@ -500,11 +519,6 @@ public:
         }
     }
 
-    bool Active() const { return state_.active; }
-    void SetActive(bool active) { state_.active = active; }
-    void Reset() { ReleaseSettle(); state_ = State{}; }
-
-private:
     struct Settle {
         iv::Vehicle car = 0;
         float x = 0, y = 0, z = 0;
@@ -512,6 +526,8 @@ private:
         bool active = false;
     };
     State state_{};
+    uint32_t rideToCheck_ = 0;
+    bool ownCar_ = false; // he kept his own car: the Host's was full
     Settle settle_{};
     struct LandingWatch {
         iv::Vehicle car = 0;

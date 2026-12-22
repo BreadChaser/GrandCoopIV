@@ -276,7 +276,7 @@ public:
 
     void ReconcileDoors(SyncedVehicleEntry& e, uint32_t nowMs, bool isHost) {
         using P = policy::DoorReconcilePolicy;
-        if (!e.doors.Due(nowMs)) return;
+        if (!e.doors.Due(nowMs) || iv::IsCarDead(e.handle)) return; // a wreck has lost its doors
         const auto real = realOpenDoors_.find(e.netId);
         const auto fix = e.doors.Check(OpenDoorMask(e.handle, P::kOpenRatio), real == realOpenDoors_.end() ? 0u : real->second,
                                        std::hypot(e.data.velX, e.data.velY), !isHost);

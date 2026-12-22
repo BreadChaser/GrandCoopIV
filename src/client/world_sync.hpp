@@ -918,6 +918,7 @@ public:
     }
 
     bool IsRegrouping() const { return fadeRegroup_.Active(); }
+    uint32_t TakeRideToCheck() { return fadeRegroup_.TakeRideToCheck(); }
     bool IsRegroupHeld() const { return cutscene_.RegroupHeld(); }
     bool IsPartnerPlaybackActive() const {
         return cutscene_.IsPartnerPlaybackActive();

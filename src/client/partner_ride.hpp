@@ -615,7 +615,7 @@ public:
             case CoopCmdKind::HostSwitchRegroup: {
                 if (net.IsHost()) return;
                 world.BeginFadeRegroup(cmd.x, cmd.y, cmd.z, cmd.flag ? cmd.netId : 0, cmd.seatIndex, nowMs);
-                Notify("Regrouping with new Mission Host...");
+                Notify("Regrouping with Mission Host...");
                 break;
             }
             case CoopCmdKind::SwapSeatsReq:
@@ -745,6 +745,7 @@ private:
         uint32_t netId     = 0;
         uint32_t startMs   = 0;
         uint32_t lastTryMs = 0;
+        bool     afterRegroup = false; // nobody asked: no messages while he sits
     };
 
     struct PendingSeatSwap {
@@ -1088,6 +1089,8 @@ private:
     }
 
     void TickPendingRide(uint32_t nowMs, WorldSync& world) {
+        const uint32_t ride = world.TakeRideToCheck();
+        if (ride != 0 && !pendingRide_.active) pendingRide_ = {true, ride, nowMs, 0u, true};
         if (!pendingRide_.active) return;
         using Ride = policy::RideAlongPolicy;
         const RemotePlayer* host = world.GetHostRemotePlayer();
@@ -1096,7 +1099,10 @@ private:
                           host->state.vehNetId == pendingRide_.netId && iv::DoesCharExist(me);
         const iv::Vehicle veh = same ? world.GetLocalVehicleByNetId(pendingRide_.netId, false) : 0;
         const bool replica = veh != 0 && iv::DoesVehicleExist(veh);
-        switch (Ride::OnTick(same, replica, pendingRide_.startMs, nowMs)) {
+        const bool seated = pendingRide_.afterRegroup && replica && Ride::IsTrulySeated(SeatingOf(me, veh));
+        switch (pendingRide_.afterRegroup
+                    ? Ride::OnTickAfterRegroup(same, replica, seated, pendingRide_.lastTryMs != 0, pendingRide_.startMs, nowMs)
+                    : Ride::OnTick(same, replica, pendingRide_.startMs, nowMs)) {
             case Ride::Wait::Keep:
                 return;
             case Ride::Wait::Cancel:
@@ -1110,6 +1116,10 @@ private:
                 if (!Ride::RetryDue(pendingRide_.lastTryMs, nowMs)) return;
                 pendingRide_.lastTryMs = (nowMs != 0u) ? nowMs : 1u;
                 if (SeatInHostCar(me, veh, pendingRide_.netId, world)) {
+                    if (pendingRide_.afterRegroup) {
+                        GCIV_LOG("FadeRegroup: seated again in net=%u, %u ms after the fade", pendingRide_.netId, nowMs - pendingRide_.startMs);
+                        return;
+                    }
                     pendingRide_ = {};
                     Notify("Seated with Mission Host!");
                 }

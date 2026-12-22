@@ -54,6 +54,16 @@ struct RideAlongPolicy {
         return replicaExists ? Wait::TrySeat : Wait::Keep;
     }
 
+    // After a regroup into the Host's vehicle nobody pressed a key: look a few seconds longer, because the
+    // game may still count him as inside while the vehicle, moved or created anew, stands beside him.
+    static constexpr uint32_t kWatchMs = 4000u;
+    static Wait OnTickAfterRegroup(bool hostStillInSameCar, bool replicaExists, bool seated, bool wasReseated,
+                                   uint32_t startMs, uint32_t nowMs) {
+        if (seated && (wasReseated || nowMs - startMs >= kWatchMs)) return Wait::Cancel;
+        const Wait next = OnTick(hostStillInSameCar, replicaExists, startMs, nowMs);
+        return next == Wait::TrySeat && seated ? Wait::Keep : next;
+    }
+
     static bool RetryDue(uint32_t lastTryMs, uint32_t nowMs) {
         return lastTryMs == 0u || nowMs - lastTryMs >= kRetryEveryMs;
     }

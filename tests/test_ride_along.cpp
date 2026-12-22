@@ -36,6 +36,12 @@ int main() {
     check(R::OnTick(true, false, 1000, 1000 + R::kPendingWindowMs) == R::Wait::GiveUp, "timeout");
     check(R::OnTick(false, true, 1000, 1500) == R::Wait::Cancel, "host left the car");
     check(R::OnTick(true, false, UINT32_MAX - 100, 100) == R::Wait::Keep, "clock wrap");
+    check(R::OnTickAfterRegroup(true, true, true, false, 1000, 1500) == R::Wait::Keep, "seated so far: keep looking");
+    check(R::OnTickAfterRegroup(true, true, false, false, 1000, 3000) == R::Wait::TrySeat, "fell out: seat him");
+    check(R::OnTickAfterRegroup(true, true, true, true, 1000, 3300) == R::Wait::Cancel, "seated again: done, he may get out");
+    check(R::OnTickAfterRegroup(true, true, true, false, 1000, 1000 + R::kWatchMs) == R::Wait::Cancel, "stayed in: done");
+    check(R::OnTickAfterRegroup(true, false, false, false, 1000, 2000) == R::Wait::Keep, "vehicle still loading");
+    check(R::OnTickAfterRegroup(false, true, false, false, 1000, 2000) == R::Wait::Cancel, "Host got out");
     check(R::RetryDue(0, 5) && !R::RetryDue(1000, 1100) && R::RetryDue(1000, 1250), "retry cadence");
 
     if (failures == 0) std::printf("test_ride_along: ALL PASS\n");
