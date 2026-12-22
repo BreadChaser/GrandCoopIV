@@ -113,6 +113,19 @@ public:
         cutscene_.Configure(
             [this](iv::Vehicle veh) { return vehicleSync_.AllocateHostVehNetId(veh); },
             [this](float x, float y, float z, uint32_t vehNetId, int8_t seatIdx, uint32_t nowMs) {
+                const RemotePlayer* host = GetHostRemotePlayer();
+                if (host && policy::CutsceneRegroupPolicy::UseLiveHost(
+                        host->hasState, (host->state.flags & PF_IN_CUTSCENE) != 0,
+                        policy::WireSanitizer::IsValidWorldPos(host->state.posX, host->state.posY, host->state.posZ),
+                        nowMs - host->lastStateMs)) {
+                    const auto& at = host->state;
+                    GCIV_LOG("WorldSync: regroup after the cutscene to the Host, %.0f m from where it ended",
+                             Math::Dist3D(x, y, z, at.posX, at.posY, at.posZ));
+                    x = at.posX; y = at.posY; z = at.posZ;
+                    const uint32_t car = (at.flags & PF_IN_VEHICLE) ? at.vehNetId : 0u;
+                    if (car != vehNetId) seatIdx = car ? 0 : -2;
+                    vehNetId = car;
+                }
                 BeginFadeRegroup(x, y, z, vehNetId, seatIdx, nowMs);
             },
             [this](const std::string& msg) { Notify(msg); },

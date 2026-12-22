@@ -57,7 +57,17 @@ static void DeliberateF8AlwaysGetsAnAnswer() {
     assert(W::RequestUnanswered(100000, 100000 + W::kRequestWindowMs));
 }
 
+static void RegroupGoesToWhereTheHostIsNow() {
+    using R = gciv::policy::CutsceneRegroupPolicy;
+    assert(R::UseLiveHost(true, false, true, 50));
+    assert(!R::UseLiveHost(true, true, true, 50));    // already in the next scene
+    assert(!R::UseLiveHost(false, false, true, 0));
+    assert(!R::UseLiveHost(true, false, false, 50));
+    assert(!R::UseLiveHost(true, false, true, 5000)); // Host is loading
+}
+
 int main() {
+    RegroupGoesToWhereTheHostIsNow();
     SeatedPartnerWithControlOffStillPrepares();
     ControlIsRestoredWheneverTaken();
     StuckNativeSceneDoesNotHoldPartnerForever();

@@ -12,6 +12,7 @@
 #include "scripted_camera_sync.hpp"
 #include "playtest_camera.hpp"
 #include "story_mission_guard.hpp"
+#include "script_ped_guard.hpp"
 #include "keep_awake_key.hpp"
 #include "mission_result_sync.hpp"
 #include "partner_phone_guard.hpp"
@@ -73,6 +74,7 @@ public:
         ScriptEnvSync::Instance().Install();
         StoryMissionGuard::Instance().Install();
         PartnerPhoneGuard::Instance().Install();
+        ScriptPedGuard::Instance().Install();
         InstallKeepAwakeKey();
         MissionResultSync::Instance().Install();
         PlayerDamageFilter::Instance().Install();
@@ -250,6 +252,7 @@ public:
         PlayerDamageFilter::Instance().Uninstall();
         StoryMissionGuard::Instance().Uninstall();
         PartnerPhoneGuard::Instance().Uninstall();
+        ScriptPedGuard::Instance().Uninstall();
         MissionResultSync::Instance().Uninstall();
         ScriptEnvSync::Instance().Uninstall();
         TickCrashGuard::Instance().Unregister();
@@ -652,6 +655,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
         gciv::PlayerDamageFilter::Instance().Uninstall();
         gciv::StoryMissionGuard::Instance().Uninstall();
         gciv::PartnerPhoneGuard::Instance().Uninstall();
+        gciv::ScriptPedGuard::Instance().Uninstall();
         gciv::MissionResultSync::Instance().Uninstall();
         gciv::ScriptEnvSync::Instance().UninstallSilent();
         gciv::TickCrashGuard::Instance().UnregisterSilent();

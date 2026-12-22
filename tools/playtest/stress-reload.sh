@@ -13,6 +13,8 @@ for i in $(seq "${1:-6}"); do
     sleep 0.5
     [[ $(count "hot-loaded cleanly" host) -gt $h && $(count "hot-loaded cleanly" partner) -gt $p ]] && break
   done
+  [[ $(count "hot-loaded cleanly" host) -gt $h && $(count "hot-loaded cleanly" partner) -gt $p ]] ||
+    { echo "reload $i never happened on both clients (is the rig running?)"; exit 1; }
   sleep 5
   if grep -H "CRASH:\|CRASH STACK" "$root"/raw/{host,partner}-plugin.log; then echo "crash after reload $i"; exit 1; fi
   echo "reload $i ok"
