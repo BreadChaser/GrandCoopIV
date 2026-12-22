@@ -5,7 +5,8 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; raw="${GCIV_RIG:-/tmp/gciv-rig}/raw"; bad=0
 for i in $(seq "${2:-2}"); do
   bash "$here/rig.sh" again "$1" 2>&1 | tail -n1; sleep 2
-  bash "$here/start-mission.sh" | tail -n1; sleep 4
+  sleep 15; bash "$here/start-mission.sh" | tail -n1 | grep . | tee /tmp/gciv-start.txt; sleep 4
+  if grep -q "no cutscene" /tmp/gciv-start.txt; then bad=$((bad + 1)); echo "start $i: the mission did not start, does not count"; continue; fi
   if grep -h "CRASH:" "$raw"/{host,partner}-plugin.log | cut -c1-90; then bad=$((bad + 1)); echo "start $i: CRASH"; else echo "start $i: ok"; fi
 done
-echo "done: $bad crash(es) in ${2:-2} starts"
+echo "done: $bad crashed or did not start, of ${2:-2} starts"
