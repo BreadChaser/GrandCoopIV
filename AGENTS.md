@@ -37,7 +37,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `remote_protagonist_policy.hpp` — Host eligibility, player slot ownership, pad routing, ordered HWRD outfits and stalled walk recovery (`test_remote_protagonist.cpp`, `test_protagonist_walk.cpp`).
   - `remote_anim_policy.hpp` — player pose, vehicle entry, climb, cover, and ragdoll rules.
   - `remote_fall_policy.hpp` — debounced/capped/rate-limited replay of the sender's ragdoll and sunk-replica detection (`test_remote_fall.cpp`).
-  - `ped_combat_policy.hpp` — partner hit attribution, kill follow-up, host damage, NPC retaliation bounds, and when a replica is collision-proof (seated in a car, ragdolling).
+  - `ped_combat_policy.hpp` — partner hit attribution, kill follow-up, host damage, NPC retaliation bounds, which player an enemy shoots at (`NPF_ENEMY`), and when a replica is collision-proof (seated in a car, ragdolling).
   - `player_damage_policy.hpp` — friendly-fire relay, respawn and damage-source rules.
   - `wanted_policy.hpp` — Partner keeps no local wanted level (Host police are not synced); a new local rise is forwarded to the Host, then cleared.
   - `landmark_interior.hpp` — shared landmark locations and partner interior activation.

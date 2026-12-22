@@ -81,6 +81,20 @@ void TestPedCombatPolicy() {
           "retaliation expires if the partner stops attacking");
     Check(!PedCombatPolicy::ShouldRetaliate(fighting, 100, 2000, false, 14.0f),
           "retaliation cannot target a downed partner");
+
+    constexpr uint16_t enemy = fighting | gciv::NPF_ENEMY;
+    Check(PedCombatPolicy::PicksPartner(enemy, false, true, 5.0f, 12.0f), "an enemy goes for the nearer partner");
+    Check(!PedCombatPolicy::PicksPartner(enemy, false, true, 11.0f, 12.0f), "about equally near keeps the host");
+    Check(PedCombatPolicy::PicksPartner(enemy, true, true, 10.0f, 12.0f), "a picked target is kept");
+    Check(!PedCombatPolicy::PicksPartner(enemy, true, true, 12.0f, 10.0f), "until the host is nearer");
+    Check(!PedCombatPolicy::PicksPartner(fighting, false, true, 5.0f, 12.0f), "a companion never picks the partner");
+    Check(!PedCombatPolicy::PicksPartner(enemy, false, false, 5.0f, 12.0f), "nor is a downed partner picked");
+    Check(!PedCombatPolicy::PicksPartner(enemy, false, true, 30.0f, 50.0f), "nor one far away");
+    using Mark = PedCombatPolicy::Mark;
+    Check(PedCombatPolicy::IsEnemy(false, Mark::Red, false) && PedCombatPolicy::IsEnemy(false, Mark::None, true) &&
+          !PedCombatPolicy::IsEnemy(false, Mark::None, false), "who counts as an enemy");
+    Check(!PedCombatPolicy::IsEnemy(true, Mark::Red, true) && !PedCombatPolicy::IsEnemy(false, Mark::Other, true),
+          "a companion or marked friend never does, even after a stray bullet");
 }
 
 void TestPlayerDamagePolicy() {

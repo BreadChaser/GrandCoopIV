@@ -120,6 +120,26 @@ struct PedCombatPolicy {
         return targetAlive && (flags & required) == required && distance < 32.0f &&
                IsRecent(lastHitMs, nowMs, kRetaliationMs);
     }
+
+    // The Host's game only knows his own player as a target, so an enemy firing past a Partner in
+    // front of him would never hurt that Partner. He picks the nearer player, as he would alone;
+    // once he picked the Partner it takes more to change his mind, so his aim does not flicker.
+    static constexpr float kPickRange = 25.0f;
+    static constexpr float kPickNearerBy = 2.0f;
+
+    // A companion shoots in missions too, so the Host has to say who is an enemy.
+    // One marked as a friend stays a friend, whomever his bullets hit.
+    enum class Mark { None, Red, Other };
+    static bool IsEnemy(bool inPlayerGroup, Mark mark, bool hurtPlayer) {
+        return !inPlayerGroup && (mark == Mark::Red || (mark == Mark::None && hurtPlayer));
+    }
+
+    static bool PicksPartner(uint16_t flags, bool picked, bool targetAlive, float toPartner, float toHost) {
+        constexpr uint16_t required = NPF_MISSION_PED | NPF_SHOOTING | NPF_ENEMY;
+        const float margin = picked ? 0.0f : kPickNearerBy;
+        return targetAlive && (flags & required) == required && toPartner < kPickRange &&
+               toPartner + margin < toHost;
+    }
 };
 
 } // namespace gciv::policy

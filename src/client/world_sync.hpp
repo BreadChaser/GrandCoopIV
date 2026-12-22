@@ -102,6 +102,18 @@ public:
         phooks.vehicleByNetId = [this](uint32_t netId) {
             return vehicleSync_.GetLocalVehicleByNetId(netId, false);
         };
+        phooks.missionMark = [this](float x, float y, float z) {
+            using Mark = policy::PedCombatPolicy::Mark;
+            constexpr uint8_t kRed = 1;
+            Mark mark = Mark::None;
+            for (uint8_t b = 0; b < std::min<uint8_t>(lastWorldState_.blipCount, MAX_SYNCED_BLIPS); ++b) {
+                const auto& blip = lastWorldState_.blips[b];
+                if (!blip.isMission || !policy::MissionWarpPolicy::IsMarked(x, y, z, blip.x, blip.y, blip.z)) continue;
+                if (blip.color == kRed) return Mark::Red;
+                mark = Mark::Other;
+            }
+            return mark;
+        };
         phooks.getHostPed = [this]() -> iv::Ped {
             const RemotePlayer* host = GetHostRemotePlayer();
             return (host && host->ped != 0) ? host->ped : 0;
@@ -134,6 +146,9 @@ public:
             return GetLocalVehicleByNetId(netId, isHost);
         };
         rhooks.cutsceneActive = [this]() { return IsCutsceneActive(); };
+        rhooks.onTeammateHurt = [this](iv::Ped copy) {
+            if (localIsHost_) pedSync_.NoteHurtBy(copy, GetTickCount());
+        };
         rhooks.freePedPoolSlot = [this]() {
             iv::Ped me = iv::GetLocalPlayerPed();
             if (!iv::DoesCharExist(me)) return false;

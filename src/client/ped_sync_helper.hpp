@@ -83,6 +83,7 @@ public:
         std::function<uint32_t(iv::Vehicle)> netIdForHostVehHandle;
         std::function<iv::Vehicle(uint32_t)> vehicleByNetId;
         std::function<iv::Ped()> getHostPed;
+        std::function<policy::PedCombatPolicy::Mark(float, float, float)> missionMark; // Host: blip on this spot
         telem::DeepCounters* deepCounters = nullptr;
     };
 
@@ -133,6 +134,7 @@ public:
             if (!iv::DoesCharExist(it->first)) {
                 hostPedNetToHandle_.erase(it->second);
                 hostPedLastShotMs_.erase(it->first);
+                hostHurtByMs_.erase(it->first);
                 it = hostPedHandleToNet_.erase(it);
             } else {
                 ++it;
@@ -283,6 +285,7 @@ public:
                 if (c.isMission)           f |= NPF_MISSION_PED;
                 if (c.inCombat)            f |= NPF_IN_COMBAT | NPF_HOSTILE;
                 if (c.shooting)            f |= NPF_SHOOTING;
+                if (c.isMission && (c.inCombat || c.shooting) && IsHostEnemy(c.ped, dst, nowMs)) f |= NPF_ENEMY;
                 if (c.vehNet != 0)         f |= NPF_IN_VEHICLE;
                 if (!(f & (NPF_DEAD | NPF_IN_VEHICLE)) && iv::IsPedRagdoll(c.ped)) f |= NPF_RAGDOLL;
                 dst.flags = f;
@@ -298,6 +301,49 @@ public:
             SendPedBatch(MAX_PEDS_PER_BATCH, 8u, 0);
         }
         outfitComponent_ = (outfitComponent_ + 1u) % policy::MissionPedOutfit::kComponentCount;
+    }
+
+    // Host: a player (he or a teammate's copy) was just hit: remember which of the synced peds did it.
+    void NoteHurtBy(iv::Ped victim, uint32_t nowMs) {
+        for (const auto& kv : hostPedHandleToNet_) {
+            if (iv::DoesCharExist(kv.first) && iv::HasCharBeenDamagedByChar(victim, kv.first)) hostHurtByMs_[kv.first] = nowMs ? nowMs : 1u;
+        }
+    }
+
+    // Host: see PedCombatPolicy::IsEnemy. Having hurt a player counts for a while, the game only keeps the last attacker.
+    bool IsHostEnemy(iv::Ped p, const SyncedPedData& at, uint32_t nowMs) {
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        if (iv::HasCharBeenDamagedByChar(me, p)) hostHurtByMs_[p] = nowMs ? nowMs : 1u;
+        const auto hurt = hostHurtByMs_.find(p);
+        uint32_t group = 0;
+        iv::GetPlayerGroup(iv::GetPlayerId(), &group);
+        return policy::PedCombatPolicy::IsEnemy(
+            iv::IsGroupMember(p, group),
+            hooks_.missionMark ? hooks_.missionMark(at.posX, at.posY, at.posZ) : policy::PedCombatPolicy::Mark::None,
+            hurt != hostHurtByMs_.end() && policy::PedCombatPolicy::IsRecent(hurt->second, nowMs, 30000u));
+    }
+
+    // Partner: does this enemy, who is shooting on the Host's screen, shoot at the Partner here?
+    bool TargetsPartner(const SyncedPedEntry& e, iv::Ped localPed, uint32_t nowMs, float x, float y, float z,
+                        float toPartner) const {
+        using P = policy::PedCombatPolicy;
+        const bool alive = !iv::IsCharDead(localPed);
+        if (P::ShouldRetaliate(e.data.flags, e.lastLocalHitMs, nowMs, alive, toPartner)) return true;
+        const iv::Ped host = hooks_.getHostPed ? hooks_.getHostPed() : 0;
+        if (!host || !iv::DoesCharExist(host)) return false;
+        float hx = 0, hy = 0, hz = 0;
+        iv::GetCharCoordinates(host, &hx, &hy, &hz);
+        const float toHost = Math::Dist3D(x, y, z, hx, hy, hz);
+        const bool picks = P::PicksPartner(e.data.flags, e.shootingAtPartner, alive, toPartner, toHost);
+#ifdef GCIV_PLAYTEST
+        static uint32_t traceMs = 0;
+        if (nowMs - traceMs >= 500u) {
+            traceMs = nowMs;
+            GCIV_LOG("Combat: ped %u shooting, flags %02X, partner %.0f m host %.0f m sees partner %d -> %s", e.netId, e.data.flags,
+                     toPartner, toHost, iv::HasCharSpottedChar(e.handle, localPed) ? 1 : 0, picks ? "partner" : "host");
+        }
+#endif
+        return picks && (e.shootingAtPartner || iv::HasCharSpottedChar(e.handle, localPed));
     }
 
     static void SafeDeletePed(iv::Ped& p) {
@@ -910,9 +956,8 @@ public:
                 float horizD = std::hypot(cx - target.posX, cy - target.posY);
                 const bool hasGun       = ASP::IsRangedFirearm(desiredWep);
                 const bool npcShooting  = hasGun && !ragdolling && !inHitReact && ((e.data.flags & NPF_SHOOTING) != 0);
-                const bool retaliating = npcShooting && policy::PedCombatPolicy::ShouldRetaliate(
-                    e.data.flags, e.lastLocalHitMs, nowMs, !iv::IsCharDead(localPed),
-                    Math::Dist3D(cx, cy, cz, lx, ly, lz));
+                const bool retaliating = npcShooting && TargetsPartner(e, localPed, nowMs, cx, cy, cz,
+                                                                       Math::Dist3D(cx, cy, cz, lx, ly, lz));
                 const bool npcCombatAim = hasGun && !ragdolling && !inHitReact && ((e.data.flags & NPF_IN_COMBAT) != 0) &&
                                           (spd <= 0.65f && d < 2.4f);
                 const auto wantAimMode  = ASP::DesiredMode(false, npcCombatAim, npcShooting, desiredWep);
@@ -1129,6 +1174,7 @@ public:
         hostPedNetToHandle_.clear();
         hostVehSeatPedNet_.clear();
         hostPedLastShotMs_.clear();
+        hostHurtByMs_.clear();
         outfitComponent_ = 0;
         outfitSource_ = 0;
     }
@@ -1312,6 +1358,7 @@ private:
     std::unordered_map<uint32_t, iv::Ped>        hostPedNetToHandle_;
     std::unordered_map<uint64_t, HostSeatNetSlot> hostVehSeatPedNet_;
     std::unordered_map<iv::Ped, uint32_t>         hostPedLastShotMs_;
+    std::unordered_map<iv::Ped, uint32_t>         hostHurtByMs_;
     std::vector<iv::Ped>                         tmpPeds_;
     uint32_t                                     lastAnyPedBatchRecvMs_ = 0;
     uint32_t                                     outfitComponent_ = 0;

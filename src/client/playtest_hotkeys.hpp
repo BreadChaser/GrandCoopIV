@@ -364,6 +364,7 @@ public:
 
     void Tick(uint32_t nowMs, const ToastFn& toast) {
         TickRoomTrace(nowMs);
+        TraceHurt();
         SampleCombat(nowMs);
         TickAimResults(nowMs);
         TickArena(nowMs, toast);
@@ -380,6 +381,20 @@ public:
     }
 
 private:
+    // One line for every loss of health or armour of the local player.
+    void TraceHurt() {
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me)) return;
+        uint32_t hp = 0, armour = 0;
+        iv::GetCharHealth(me, &hp);
+        iv::GetCharArmour(me, &armour);
+        if (hp < hurtHp_ || armour < hurtArmour_) {
+            GCIV_LOG("Playtest: hurt, health %u->%u armour %u->%u", hurtHp_, hp, hurtArmour_, armour);
+        }
+        hurtHp_ = hp;
+        hurtArmour_ = armour;
+    }
+
     void TickRoomTrace(uint32_t nowMs) {
         if (!roomTraceUntilMs_ || nowMs - roomTraceMs_ < 500u) return;
         if (static_cast<int32_t>(nowMs - roomTraceUntilMs_) >= 0) { roomTraceUntilMs_ = 0; return; }
@@ -806,6 +821,7 @@ private:
     uint32_t    driveAbsentMs_  = 0;
     AutoDrive   drive_{};
     PendingJump jump_{};
+    uint32_t    hurtHp_ = 0, hurtArmour_ = 0;
     uint32_t    jumpLandedMs_   = 0;
     std::vector<PendingShot> shots_;
     std::vector<iv::Ped>     arena_;

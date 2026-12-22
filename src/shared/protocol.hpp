@@ -106,6 +106,7 @@ enum PedFlags : uint16_t {
     NPF_MISSION_PED = 1u << 3,
     NPF_HOSTILE     = 1u << 4,
     NPF_IN_VEHICLE  = 1u << 5,
+    NPF_ENEMY       = 1u << 7, // surely against the players: marked red or has hurt one of them
     NPF_RAGDOLL     = 1u << 6,
 };
 

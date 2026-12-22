@@ -79,6 +79,7 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 - `start-mission.sh`: from a checkpoint beside a contact, start the mission and skip its opening scene on both clients (40 s).
 - `stress-reload.sh N`: hot-reload both clients N times, stop at the first crash (10 s each). Run it on a contact marker after
   `start-mission.sh` too: that is where a reload once let the Partner start the mission himself and crash.
+- `test-enemy-fire.sh X Y Z`: three enemies attack both players on an open street (1338 -835 8.5); who is shot at, who is hurt.
 - `test-car-warp.sh X Y Z`: the menu car warp onto a spot (Host in a car); reports whether the car ends on its wheels.
 - `test-room-view.sh LABEL`: Host indoors, does the Partner get the right picture for a script camera there?
 
