@@ -81,6 +81,8 @@ static void TestClock() {
 
 static void TestTurn(float speed, int fps) {
     const float dt = 1.f / fps;
+    Near(VehicleMotion::RotationBlend(0.9f, dt, true), 1.f); // a bike takes the pose at once
+    assert(!VehicleMotion::Leans(0, 0, 0.7071f, 0.7071f) && VehicleMotion::Leans(0, 0.342f, 0, 0.94f)); // yaw; 40 degrees over
     Near(VehicleMotion::RotationBlend(-1.f, dt), VehicleMotion::RotationBlend(1.f, dt));
     Near(VehicleMotion::RotationBlend(0.7071f, dt), 1.f - std::exp(-14.f * dt));
     float x = 0, y = 0, yaw = 0;

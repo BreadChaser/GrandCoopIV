@@ -101,9 +101,15 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
             iv::SetCarForwardSpeed(e.handle, 0.0f);
         }
     } else {
+        const bool bike = iv::IsThisModelABike(e.data.modelHash);
+        // The copy's own physics holds a bike upright, at its upright height, and brakes one that is tilted
+        // against that: while it leans it is put on the driver's smoothed path itself.
+        const bool leaning = bike && policy::VehicleMotion::Leans(tqx, tqy, tqz, tqw);
+        const float replicaZ = leaning ? target.posZ
+            : policy::VehicleWheelDrivePolicy::ReplicaZ(cz, target.posZ, onWheels, dt);
         // Preserve wheel rotation when the car tracks the road in either gear.
         const float aRot = policy::VehicleMotion::RotationBlend(
-            cqx * tqx + cqy * tqy + cqz * tqz + cqw * tqw, dt);
+            cqx * tqx + cqy * tqy + cqz * tqz + cqw * tqw, dt, bike);
         float nqx, nqy, nqz, nqw;
         Math::QuatSlerp(cqx, cqy, cqz, cqw, tqx, tqy, tqz, tqw, aRot, nqx, nqy, nqz, nqw);
 
@@ -121,11 +127,10 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
             fwdX, fwdY, dx, dy, alongErr, latErr);
         float fwdDotVel = fwdX * target.velX + fwdY * target.velY;
 
-        if (policy::VehicleWheelDrivePolicy::ShouldUseVelocityDrive(
+        if (!leaning && policy::VehicleWheelDrivePolicy::ShouldUseVelocityDrive(
                 horizSpeed, fwdDotVel, dist, latErr, absDz, wasCorrecting)) {
             if (policy::VehicleWheelDrivePolicy::NeedsFloatFix(cz, target.posZ, onWheels)) {
-                iv::SetCarCoordinatesNoOffset(e.handle, cx, cy,
-                    policy::VehicleWheelDrivePolicy::ReplicaZ(cz, target.posZ, onWheels, dt));
+                iv::SetCarCoordinatesNoOffset(e.handle, cx, cy, replicaZ);
             }
             iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
             iv::SetCarForwardSpeed(e.handle,
@@ -134,13 +139,12 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
         } else {
             e.correctingSlide = true;
             const float sideways = fwdX * target.velY - fwdY * target.velX;
-            const float aPos = policy::VehicleMotion::PositionBlend(std::hypot(dx, dy), dt, 16.f, sideways);
+            const float aPos = leaning ? 1.f : policy::VehicleMotion::PositionBlend(std::hypot(dx, dy), dt, 16.f, sideways);
             float nx = Math::Lerp(cx, target.posX, aPos);
             float ny = Math::Lerp(cy, target.posY, aPos);
             const bool groundSnap = policy::VehicleWheelDrivePolicy::NeedsGroundSnap(cz, target.posZ);
-            iv::SetCarCoordinatesNoOffset(e.handle, nx, ny,
-                policy::VehicleWheelDrivePolicy::ReplicaZ(cz, target.posZ, onWheels, dt));
-            if (groundSnap) iv::SetCarOnGroundProperly(e.handle);
+            iv::SetCarCoordinatesNoOffset(e.handle, nx, ny, replicaZ);
+            if (groundSnap && !leaning) iv::SetCarOnGroundProperly(e.handle);
             iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
             iv::SetCarForwardSpeed(e.handle, policy::VehicleAuthority::ForwardSpeed(
                 nqx, nqy, nqz, nqw, target.velX, target.velY));

@@ -345,6 +345,7 @@ inline bool IsPedInCover(Ped ped) {
 inline bool IsCharStopped(Ped ped) {
     return Call<bool>(0x0CA614E6u, ped);
 }
+inline bool IsThisModelABike(uint32_t model) { return Call<bool>(0x57F46B33u, model); }
 inline bool IsCharSittingIdle(Ped ped) { return Call<bool>(0x064621F1u, ped); }
 // Puts him straight onto the nearest chair, bench or other use point within radius.
 inline void TaskUseNearestScenarioToPosWarp(Ped ped, float x, float y, float z, float radius) {

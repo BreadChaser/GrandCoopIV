@@ -41,7 +41,13 @@ struct VehicleMotion {
     // On a bend the engine drives along the replica's nose. Even a small
     // persistent heading lag carries it outside the driver's curve. Track
     // small turns quickly, keeping the old easing for abrupt rotations.
-    static float RotationBlend(float quaternionDot, float dt) {
+    // More than about 6 degrees to a side (height of the right-hand vector).
+    static bool Leans(float x, float y, float z, float w) { return std::fabs(2.f * (x * z - w * y)) > 0.1f; }
+
+    static float RotationBlend(float quaternionDot, float dt, bool bike = false) {
+        // The game rights a bike whose rider steers nothing, faster than any blend tilts it: a real one at
+        // 40 degrees stayed upright here. The target is smoothed already, so a bike simply takes it.
+        if (bike) return 1.f;
         // Absolute dot is cos(half the angle), independent of quaternion sign.
         const float close = std::clamp((std::fabs(quaternionDot) - 0.9945f) / 0.005f, 0.f, 1.f);
         return 1.f - std::exp(-(14.f + 42.f * close) * dt);

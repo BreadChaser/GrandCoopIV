@@ -59,7 +59,7 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 | Ctrl+F5 | Either client, rig build only: give the local player an SMG (weapon 13, 240 ammo), full health and armour, 6 s of invulnerability, and clear his wanted level. On the Partner this tests that the server saves its own weapons (`@SYS:LDO:` in the plugin log, `[Weapons]` in `$GCIV_RIG/runtime/server/profiles/`) and gives them back after `stop` + `start` (no `prepare`) |
 | Ctrl+F7 | Host, rig build only: testing ground. Spawns 3 armed hostile enemies (SMG/pistol, 200 hp) 15-20 m around the Host as script-created mission peds, so they stream to the Partner as replicas and fight the Host. Press again to add 3 more (max 6 alive). Logs `Playtest: arena spawned N (ids ...)` |
 | Ctrl+F8 | Host, rig build only: delete all arena enemies. Logs `Playtest: arena cleared` |
-| Ctrl+F11 | Host, rig build only: spawn a car and drive it |
+| Ctrl+F11 | Host, rig build only: spawn a car and drive it (`plugins/playtest-car.txt`: another model, e.g. `pcj` for a motorbike) |
 | Ctrl+F3 | Host, rig build only: open GTA's save menu. `rig.sh save NAME` does the whole save and keeps it as `checkpoints/rig/NAME.save` for `prepare`. Save in free roam right after a mission passes |
 | Ctrl+F6 | Host, rig build only: the game's AI drives to the current objective blip on real roads. If the Host is not in a car he is first tasked into the nearest free car as driver (15 s limit), then it starts. Press again to stop; it lets go by itself on arrival, after 6 s stuck, or when he has left the driver seat for 1.5 s (nothing counts in the first 3 s). Use this for drive legs instead of jumping |
 | Ctrl+F6 in a chase | Host at the wheel (car or bike), rig build only: when the mission marks somebody in a vehicle within 400 m, the AI drives after him until he is gone or the key is pressed again. On foot he is put on the nearest free vehicle first |
@@ -84,6 +84,7 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 - `test-car-warp.sh X Y Z`: the menu car warp onto a spot (Host in a car); reports whether the car ends on its wheels.
 - `repeat-start.sh SAVE N`: load a checkpoint and start its mission N times, count crashes (2.5 min each). For crashes that only happen sometimes.
 - `play-biker.sh`: "No Love Lost" from `rig/faustin3-passed.save` up to the motorbike chase, both on one bike.
+- `test-bike-lean.sh`: both on a motorbike in a turn: distance while leaning, and a picture of the lean.
 - `test-room-view.sh LABEL`: Host indoors, does the Partner get the right picture for a script camera there?
 
 ## Measuring sync

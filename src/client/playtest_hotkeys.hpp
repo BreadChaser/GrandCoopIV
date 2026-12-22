@@ -39,6 +39,9 @@ public:
     // Ctrl+F11: spawn a sedan beside the Host and seat the Host as driver.
     void RequestCar(uint32_t nowMs, const ToastFn& toast) {
         carModel_ = iv::Models::DefaultFallbackCar();
+        std::ifstream wish(Logger::Instance().GetAsiDir() + "playtest-car.txt"); // a model name, e.g. pcj
+        std::string name;
+        if (wish >> name) carModel_ = iv::Joaat(name.c_str());
         iv::RequestModel(carModel_);
         carRequestedMs_ = nowMs ? nowMs : 1u;
         toast("Playtest: spawning car...");
