@@ -15,6 +15,7 @@
 #include "net_client.hpp"
 #include "ped_sync_helper.hpp"
 #include "place_double_hider.hpp"
+#include "script_effect_sync.hpp"
 #include "player_state_capture.hpp"
 #include "reload_ride_handoff.hpp"
 #include "script_env_sync.hpp"
@@ -292,6 +293,7 @@ public:
         combatHelper_.Reset();
         weaponSync_.Reset();
         placeDoubles_.Reset();
+        ScriptEffectSync::Instance().Reset();
         hostPlayerId_ = 0;
         localIsHost_  = false;
         knownNames_.clear();
@@ -354,6 +356,7 @@ public:
         if (newHostId != hostPlayerId_) {
             cutscene_.OnHostChanged(seq);
             vehicleSync_.ForgetDoors();
+            ScriptEffectSync::Instance().Reset();
             placeDoubles_.Reset(); // the new Host needs his own attendants
             worldStampHost_ = 0;
             wantedPolicy_ = {};
@@ -945,7 +948,8 @@ public:
     void OnRemoteRoom(uint32_t senderId, uint32_t key) { roomShare_.OnRoom(senderId, key); }
 
     void OnSysSyncCmd(const char* sysPayload, const CoopCmdPayload& cmd, bool isHost) {
-        if (isHost || (sysPayload && vehicleSync_.OnExtras(sysPayload))) return;
+        if (isHost || (sysPayload && (vehicleSync_.OnExtras(sysPayload) ||
+                                      ScriptEffectSync::Instance().OnMessage(sysPayload, cmd.x, cmd.y, cmd.z)))) return;
         if (sysPayload && std::strncmp(sysPayload, "VDO:", 4) == 0) {
             unsigned vehNetId = 0, maskHex = 0;
             if (std::sscanf(sysPayload + 4, "%u:%X", &vehNetId, &maskHex) == 2 && vehNetId != 0) {
@@ -1047,6 +1051,7 @@ private:
         float hlx = 0, hly = 0, hlz = 0;
         iv::GetCharCoordinates(localPed, &hlx, &hly, &hlz);
         ScriptEnvSync::Instance().TickHost(nowMs, net, hlx, hly, hlz);
+        ScriptEffectSync::Instance().TickHost(net);
 
         // 0b. Auto-regroup Partners if a mission script teleports Host > 120m in one tick
         // (e.g., scripted dates, cab skips, interior transitions outside .cut cutscenes).

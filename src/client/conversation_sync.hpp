@@ -4,6 +4,7 @@
 #include "deep_telemetry.hpp"
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
+#include "script_text.hpp"
 #include "net_client.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
@@ -609,23 +610,6 @@ private:
         for (size_t i = 0; i < 9u * sizeof(uint32_t); ++i) FnvByte(hash, base[0x2DF0u + i]);
         for (size_t i = 0; i < 9u * 64u; ++i) FnvByte(hash, base[0x2E38u + i]);
         return hash;
-    }
-
-    static bool IsReadableMemory(const void* ptr, size_t minBytes) {
-        uintptr_t a = reinterpret_cast<uintptr_t>(ptr);
-        if (a < 0x10000u || a >= 0xFFFF0000u) return false;
-        if (a + minBytes < a) return false;
-        MEMORY_BASIC_INFORMATION mbi{};
-        if (!VirtualQuery(ptr, &mbi, sizeof(mbi))) return false;
-        if (mbi.State != MEM_COMMIT) return false;
-        const DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                               PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        if ((mbi.Protect & readable) == 0) return false;
-        if ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) return false;
-        uintptr_t regionBase = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
-        uintptr_t regionEnd  = regionBase + mbi.RegionSize;
-        if (regionEnd < regionBase || regionEnd < a) return false;
-        return (regionEnd - a) >= minBytes;
     }
 
     static void CopyAscii(char* dst, size_t dstSize, const char* src, size_t maxSrc) {
