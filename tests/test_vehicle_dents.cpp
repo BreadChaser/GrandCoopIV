@@ -8,6 +8,11 @@ int main() {
     const D::Levels levels{6, 0, 1, 9, 0, 0, 0, 3, 0, 2};
     uint32_t net = 0;
     D::Levels back{};
-    assert(D::Encode(0x5DE, levels) == "VDT:5DE:6019000302" && D::Decode("VDT:5DE:6019000302", net, back) && net == 0x5DE && back == levels);
-    assert(!D::Decode("VDT:0:6019000302", net, back) && !D::Decode("VDT:5:60190", net, back) && !D::Decode("VDO:5:1", net, back));
+    int tank = 0;
+    assert(D::Encode(0x5DE, levels, -3) == "VDT:5DE:6019000302:-3" && D::Decode("VDT:5DE:6019000302:-3", net, back, tank));
+    assert(net == 0x5DE && back == levels && tank == -3);
+    assert(D::Decode("VDT:5DE:6019000302", net, back, tank) && tank == D::kTankFull);
+    assert(!D::Decode("VDT:0:6019000302:1", net, back, tank) && !D::Decode("VDT:5:60190", net, back, tank) && !D::Decode("VDO:5:1", net, back, tank));
+    assert(D::Tank(1000) == 20 && D::Tank(960) == 19 && D::Tank(-1) == -1 && D::Tank(-9999) == -20 && D::Tank(NAN) == 20);
+    assert(("@SYS:" + D::Encode(0xFFFFFFFFu, levels, -20)).size() < 63);
 }

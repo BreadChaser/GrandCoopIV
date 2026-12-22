@@ -122,6 +122,7 @@ public:
             if (iv::DoesVehicleExist(own) && !iv::IsCarDead(own)) {
                 iv::SetCarHealth(own, 1000);
                 iv::SetEngineHealth(own, 1000.0f);
+                iv::SetPetrolTankHealth(own, 1000.0f);
                 iv::ExtinguishCarFire(own);
                 for (uint32_t wheel : policy::VehicleDamageMask::kWheelIndices) iv::FixCarTyre(own, wheel);
             }

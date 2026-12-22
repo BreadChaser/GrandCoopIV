@@ -126,6 +126,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `swap_footing.hpp` — stands the Partner on the new floor when a mission replaces the building around him (`swap_footing_policy.hpp`, `test_swap_footing.cpp`).
   - `script_effect_sync.hpp` — fire, smoke and sparks a mission script puts in the world (`@SYS:FX`, `src/shared/script_effect_policy.hpp`, `test_script_effect.cpp`).
   - `script_text.hpp` — safe reading of memory and text a game script points to.
+  - `garage_sync.hpp` — doors of the garages a mission uses (`@SYS:GAR:`).
   - `script_route.hpp` — the marker a script drew the GPS route to; shared as the objective whatever its icon.
   - `mission_combat_objectives.hpp` — vehicle hit credit for story chase scripts.
   - `keep_awake_key.hpp` / `src/shared/keep_awake_key_policy.hpp` — GTA IV presses F8 by itself every 96 s against the screensaver (our ride key); changes that key to F15 (`test_keep_awake_key.cpp`).

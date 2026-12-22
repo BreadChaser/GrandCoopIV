@@ -353,6 +353,8 @@ inline void SetCarLivery(Vehicle car, int32_t paint) { Call<void>(0x2E9E149Du, c
 inline void DamageCar(Vehicle car, float x, float y, float z, float damage, float radius, bool onModel) {
     Call<void>(0x2D2B208Au, car, x, y, z, damage, radius, onModel);
 }
+inline float GetPetrolTankHealth(Vehicle car) { return Call<float>(0x2C835642u, car); }
+inline void SetPetrolTankHealth(Vehicle car, float health) { Call<void>(0x17E2319Cu, car, health); }
 inline void GetCarDeformationAtPos(Vehicle car, float x, float y, float z, Vec3Native* out) {
     Call<void>(0x1F913BC7u, car, x, y, z, out);
 }

@@ -10,7 +10,8 @@
 
 namespace gciv::policy {
 
-// Where and how deep the real car is dented: "@SYS:VDT:net:levels", one digit per measured spot. The copy
+// Where and how deep the real car is dented, and its fuel tank, which has a health of its own: shot, it leaks
+// and then burns. "@SYS:VDT:net:levels:tank", one digit per measured spot, the tank in fiftieths. The copy
 // is dented in the same spots; its own bumps never dent it.
 struct VehicleDents {
     static constexpr int kSpots = 10;
@@ -37,19 +38,27 @@ struct VehicleDents {
         return real > copy && (real - copy > 1 || copy == 0) ? static_cast<float>(real - copy) * kDamagePerLevel : 0.0f;
     }
 
-    static std::string Encode(uint32_t netId, const Levels& levels) {
-        char out[40];
+    static constexpr int kTankFull = 20;
+    static int Tank(float health) {
+        return std::isfinite(health) ? std::clamp(static_cast<int>(std::floor(health / 50.0f)), -kTankFull, kTankFull) : kTankFull;
+    }
+    static float TankHealth(int level) { return static_cast<float>(level) * 50.0f; }
+
+    static std::string Encode(uint32_t netId, const Levels& levels, int tank) {
+        char out[48];
         int at = std::snprintf(out, sizeof(out), "VDT:%X:", static_cast<unsigned>(netId));
         for (uint8_t l : levels) out[at++] = static_cast<char>('0' + std::min<int>(l, kMaxLevel));
-        out[at] = '\0';
+        std::snprintf(out + at, sizeof(out) - static_cast<size_t>(at), ":%d", tank);
         return out;
     }
 
-    static bool Decode(const char* text, uint32_t& netId, Levels& levels) {
+    static bool Decode(const char* text, uint32_t& netId, Levels& levels, int& tank) {
         unsigned net = 0;
         char digits[16] = {};
-        if (std::sscanf(text, "VDT:%X:%15[0-9]", &net, digits) != 2 || net == 0 || std::strlen(digits) != kSpots) return false;
+        int full = kTankFull;
+        if (std::sscanf(text, "VDT:%X:%15[0-9]:%d", &net, digits, &full) < 2 || net == 0 || std::strlen(digits) != kSpots) return false;
         netId = net;
+        tank = std::clamp(full, -kTankFull, kTankFull);
         for (int i = 0; i < kSpots; ++i) levels[static_cast<size_t>(i)] = static_cast<uint8_t>(digits[i] - '0');
         return true;
     }
