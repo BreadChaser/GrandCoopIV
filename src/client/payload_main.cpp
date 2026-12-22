@@ -77,7 +77,6 @@ public:
         ScriptAttackOrders::Instance().Install();
         ScriptRoute::Instance().Install();
         ScriptEffectSync::Instance().Install();
-        GarageSync::Instance().Install();
         InstallKeepAwakeKey();
         MissionResultSync::Instance().Install();
         PlayerDamageFilter::Instance().Install();
@@ -281,7 +280,6 @@ public:
         ScriptAttackOrders::Instance().Uninstall();
         ScriptRoute::Instance().Uninstall();
         ScriptEffectSync::Instance().Uninstall();
-        GarageSync::Instance().Uninstall();
         MissionResultSync::Instance().Uninstall();
         ScriptEnvSync::Instance().Uninstall();
         TickCrashGuard::Instance().Unregister();
@@ -688,7 +686,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
         gciv::ScriptAttackOrders::Instance().Uninstall();
         gciv::ScriptRoute::Instance().Uninstall();
         gciv::ScriptEffectSync::Instance().Uninstall();
-        gciv::GarageSync::Instance().Uninstall();
         gciv::MissionResultSync::Instance().Uninstall();
         gciv::ScriptEnvSync::Instance().UninstallSilent();
         gciv::TickCrashGuard::Instance().UnregisterSilent();
