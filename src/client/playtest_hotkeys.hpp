@@ -102,6 +102,14 @@ public:
         iv::AddArmourToChar(me, 100u);
         iv::SetCharInvincible(me, true);
         safeUntilMs_ = GetTickCount() + 6000u;
+        // Story buddies too: the rig leaves Jacob alone among gunmen a player would shoot first.
+        std::vector<iv::Ped> all;
+        iv::GetAllPedHandles(all);
+        for (iv::Ped p : all) {
+            if (!iv::DoesCharExist(p) || iv::IsCharDead(p) || !FactsFor(p, 0).buddyModel) continue;
+            iv::SetCharHealth(p, 200u);
+            iv::AddArmourToChar(p, 100u);
+        }
         iv::ClearWantedLevel(iv::GetPlayerId());   // the rig stands still: any star ends in an arrest
         toast("Playtest: SMG given.");
     }

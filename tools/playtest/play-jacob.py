@@ -153,6 +153,7 @@ def shoot(host, partner, done, secs):
         for role in (HOST, PARTNER):
             hold(role, "ctrl+F5", 0.3)
         hold(PARTNER, "ctrl+F4")
+        hold(HOST, "ctrl+F5", 0.3)       # Jacob needs it more often than we do
         hold(HOST, "ctrl+F4")
         m = host.wait(done + r"|MissionResult: (\w+)", 2.2)
         if m:
