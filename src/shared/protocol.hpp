@@ -108,6 +108,7 @@ enum PedFlags : uint16_t {
     NPF_IN_VEHICLE  = 1u << 5,
     NPF_ENEMY       = 1u << 7, // surely against the players: marked red or has hurt one of them
     NPF_RAGDOLL     = 1u << 6,
+    NPF_SITTING     = 1u << 8, // on a chair or bench
 };
 
 enum class CoopCmdKind : uint8_t {

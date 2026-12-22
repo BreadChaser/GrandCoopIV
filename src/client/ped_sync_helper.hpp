@@ -10,6 +10,7 @@
 #include "../shared/mission_combat_objectives.hpp"
 #include "../shared/ped_combat_policy.hpp"
 #include "../shared/ped_regroup_policy.hpp"
+#include "../shared/ped_sit_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
 #include "deep_telemetry.hpp"
@@ -74,6 +75,7 @@ struct SyncedPedEntry {
     ext::PedPoseRing poses;
     policy::MissionPedOutfit outfit;
     policy::PedKnockdown knockdown;
+    policy::PedSitPolicy::State sit;
 };
 
 class PedSyncHelper {
@@ -294,6 +296,7 @@ public:
                 if (enemy)                 f |= NPF_ENEMY;
                 if (c.vehNet != 0)         f |= NPF_IN_VEHICLE;
                 if (!(f & (NPF_DEAD | NPF_IN_VEHICLE)) && iv::IsPedRagdoll(c.ped)) f |= NPF_RAGDOLL;
+                if (!(f & (NPF_DEAD | NPF_IN_VEHICLE)) && iv::IsCharSittingIdle(c.ped)) f |= NPF_SITTING;
                 dst.flags = f;
                 if (c.isMission) SampleOutfit(c.ped, outfitComponent_, dst.reserved);
             }
@@ -705,6 +708,7 @@ public:
             e.lastKnownHealth = (e.data.health > 0) ? static_cast<uint32_t>(e.data.health) : 200u;
             e.lastKnownDead = false;
             e.knockdown = {};
+            e.sit = {};
             e.lastLocalHitMs = 0;
             e.lethalHitMs = 0;
             e.shootingAtPartner = false;
@@ -980,7 +984,20 @@ public:
                 const auto wantAimMode  = ASP::DesiredMode(false, npcCombatAim, npcShooting, desiredWep);
                 const bool gunActive    = (wantAimMode != ASP::Mode::Idle);
 
-                if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
+                using Sit = policy::PedSitPolicy;
+                const auto sitAct = Sit::Step(e.sit, Sit::Wants(e.data.flags) && !ragdolling && !inHitReact,
+                                              iv::IsCharSittingIdle(e.handle), horizD, nowMs);
+                if (sitAct == Sit::Act::Sit) {
+                    iv::TaskUseNearestScenarioToPosWarp(e.handle, target.posX, target.posY, target.posZ, Sit::kChairM);
+                    e.lastMoveTaskMs = 0;
+                } else if (sitAct == Sit::Act::StandUp) {
+                    iv::ClearCharTasksImmediately(e.handle);
+                    e.lastMoveTaskMs = 0;
+                }
+
+                if (sitAct == Sit::Act::Sit || sitAct == Sit::Act::Hold) {
+                    e.lastAimMode = ASP::Mode::Idle; // the chair holds him
+                } else if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,
                                                cz - target.posZ, e.poses.teleportSnapDist)) {
                     iv::SetCharCoordinatesNoOffset(e.handle, target.posX, target.posY, target.posZ);
                     iv::SetCharHeading(e.handle, target.heading);

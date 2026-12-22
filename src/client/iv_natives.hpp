@@ -345,6 +345,11 @@ inline bool IsPedInCover(Ped ped) {
 inline bool IsCharStopped(Ped ped) {
     return Call<bool>(0x0CA614E6u, ped);
 }
+inline bool IsCharSittingIdle(Ped ped) { return Call<bool>(0x064621F1u, ped); }
+// Puts him straight onto the nearest chair, bench or other use point within radius.
+inline void TaskUseNearestScenarioToPosWarp(Ped ped, float x, float y, float z, float radius) {
+    Call<void>(0x47787A40u, ped, x, y, z, radius);
+}
 inline bool IsCharOnScreen(Ped ped) {
     return Call<bool>(0x59471B11u, ped);
 }
