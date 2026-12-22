@@ -34,4 +34,19 @@ struct MissionBlipPolicy {
     }
 };
 
+// The last marker a script switched a route on for, until it switches that one off.
+class RoutedMarker {
+public:
+    bool OnSet(int32_t blip, bool on) { // true: changed
+        const int32_t next = on ? blip : blip == marker_ ? 0 : marker_;
+        const bool changed = next != marker_;
+        marker_ = next;
+        return changed;
+    }
+    int32_t Marker() const { return marker_; }
+
+private:
+    int32_t marker_ = 0;
+};
+
 } // namespace gciv::policy

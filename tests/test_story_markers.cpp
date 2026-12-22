@@ -20,4 +20,11 @@ int main() {
     assert(P::Duplicate(28, 28, 1.0f));
     assert(P::Duplicate(3, 4, 1.0f));
     assert(!P::Duplicate(3, 4, 3.0f));
+
+    gciv::policy::RoutedMarker route; // "Logging On": the cafe's icon is not in the list, its route is
+    assert(route.Marker() == 0 && !route.OnSet(5, false));
+    assert(route.OnSet(5, true) && route.Marker() == 5 && !route.OnSet(5, true));
+    assert(route.OnSet(6, true) && route.Marker() == 6);
+    assert(!route.OnSet(5, false) && route.Marker() == 6);
+    assert(route.OnSet(6, false) && route.Marker() == 0);
 }

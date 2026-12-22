@@ -14,6 +14,7 @@
 #include "../shared/vehicle_cleanup_policy.hpp"
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
+#include "script_route.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -158,39 +159,31 @@ inline void CaptureWorldBlips(const RemoteMap& remotes, WorldStatePayload& ws) {
 
     uint8_t count = 0;
     using Policy = policy::MissionBlipPolicy;
-    for (uint32_t sp : Policy::kSprites) {
-        if (count == MAX_SYNCED_BLIPS) break;
-        iv::Blip b = iv::GetFirstBlipInfoId(sp);
-        int guard = 0;
-        while (iv::DoesBlipExist(b) && count < MAX_SYNCED_BLIPS && guard++ < 64) {
-            if (ownBlips.find(b) == ownBlips.end() && iv::GetBlipInfoIdDisplay(b) != 0 && !IsPoliceChaseBlip(b)) {
-                Vec3Native pos{};
-                int32_t col = 0;
-                iv::GetBlipCoords(b, &pos);
-                iv::GetBlipColour(b, &col);
-                if (std::fabs(pos.x) > 0.1f || std::fabs(pos.y) > 0.1f) {
-                    const auto sprite = static_cast<uint8_t>(iv::GetBlipSprite(b));
-                    bool dup = false;
-                    for (uint8_t k = 0; k < count; ++k) {
-                        if (Policy::Duplicate(sprite, ws.blips[k].sprite, Math::Dist3D(ws.blips[k].x, ws.blips[k].y, ws.blips[k].z,
-                                         pos.x, pos.y, pos.z))) {
-                            dup = true;
-                            break;
-                        }
-                    }
-                    if (!dup) {
-                        auto& dst = ws.blips[count++];
-                        dst.x         = pos.x;
-                        dst.y         = pos.y;
-                        dst.z         = pos.z;
-                        dst.color     = policy::BlipColourPolicy::HudColourToBlipColour(col);
-                        dst.sprite    = sprite;
-                        dst.isMission = Policy::IsMissionObjective(sprite, ws.inMission != 0) ? 1 : 0;
-                    }
-                }
-            }
-            b = iv::GetNextBlipInfoId(sp);
+    auto add = [&](iv::Blip b, bool routed) {
+        if (count == MAX_SYNCED_BLIPS || ownBlips.count(b) || iv::GetBlipInfoIdDisplay(b) == 0 || IsPoliceChaseBlip(b)) return;
+        Vec3Native pos{};
+        int32_t col = 0;
+        iv::GetBlipCoords(b, &pos);
+        iv::GetBlipColour(b, &col);
+        if (std::fabs(pos.x) <= 0.1f && std::fabs(pos.y) <= 0.1f) return;
+        const auto sprite = static_cast<uint8_t>(iv::GetBlipSprite(b));
+        for (uint8_t k = 0; k < count; ++k) {
+            if (Policy::Duplicate(sprite, ws.blips[k].sprite, Math::Dist3D(ws.blips[k].x, ws.blips[k].y, ws.blips[k].z,
+                                  pos.x, pos.y, pos.z))) return;
         }
+        auto& dst = ws.blips[count++];
+        dst.x         = pos.x;
+        dst.y         = pos.y;
+        dst.z         = pos.z;
+        dst.color     = policy::BlipColourPolicy::HudColourToBlipColour(col);
+        dst.sprite    = sprite;
+        dst.isMission = routed || Policy::IsMissionObjective(sprite, ws.inMission != 0) ? 1 : 0;
+    };
+    // First, because the Partner draws his own route to the first objective.
+    if (const iv::Blip b = ScriptRoute::Instance().Marker()) add(b, true);
+    for (uint32_t sp : Policy::kSprites) {
+        int guard = 0;
+        for (iv::Blip b = iv::GetFirstBlipInfoId(sp); iv::DoesBlipExist(b) && guard++ < 64; b = iv::GetNextBlipInfoId(sp)) add(b, false);
     }
     // Contact icons do not displace the scripted car-wash objective.
     bool hasObjective = false;

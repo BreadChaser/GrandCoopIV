@@ -75,6 +75,7 @@ public:
         PartnerPhoneGuard::Instance().Install();
         PedDensityHold::Instance().Install();
         ScriptAttackOrders::Instance().Install();
+        ScriptRoute::Instance().Install();
         InstallKeepAwakeKey();
         MissionResultSync::Instance().Install();
         PlayerDamageFilter::Instance().Install();
@@ -276,6 +277,7 @@ public:
         PedDensityHold::Instance().Release(); // while the game can still be called
         PedDensityHold::Instance().Uninstall();
         ScriptAttackOrders::Instance().Uninstall();
+        ScriptRoute::Instance().Uninstall();
         MissionResultSync::Instance().Uninstall();
         ScriptEnvSync::Instance().Uninstall();
         TickCrashGuard::Instance().Unregister();
@@ -680,6 +682,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
         gciv::PartnerPhoneGuard::Instance().Uninstall();
         gciv::PedDensityHold::Instance().Uninstall();
         gciv::ScriptAttackOrders::Instance().Uninstall();
+        gciv::ScriptRoute::Instance().Uninstall();
         gciv::MissionResultSync::Instance().Uninstall();
         gciv::ScriptEnvSync::Instance().UninstallSilent();
         gciv::TickCrashGuard::Instance().UnregisterSilent();

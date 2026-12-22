@@ -117,6 +117,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     cutscene rooms, GXT/subtitles/mission titles, cash, doors, story building swaps,
     fires) + cutscene-skip lock patch.
   - `script_attack_orders.hpp` — which peds the scripts set on the player (attack orders and hate), so an enemy without a red marker can pick the Partner too.
+  - `script_route.hpp` — the marker a script drew the GPS route to; shared as the objective whatever its icon.
   - `mission_combat_objectives.hpp` — vehicle hit credit for story chase scripts.
   - `keep_awake_key.hpp` / `src/shared/keep_awake_key_policy.hpp` — GTA IV presses F8 by itself every 96 s against the screensaver (our ride key); changes that key to F15 (`test_keep_awake_key.cpp`).
   - `mission_result_sync.hpp` — tells the Partner that the Host's mission was passed or failed (`@SYS:MRES:`).

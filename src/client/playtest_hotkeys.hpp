@@ -5,6 +5,7 @@
 
 #include "iv_natives.hpp"
 #include "script_attack_orders.hpp"
+#include "script_route.hpp"
 #include "world_env_helpers.hpp"
 #include "iv_hooks.hpp"
 #include "playtest_script_launch.hpp"
@@ -752,6 +753,11 @@ private:
             }
         }
         P::Sort(targets);
+        if (const iv::Blip b = ScriptRoute::Instance().Marker()) { // the mission's own route comes first
+            Vec3Native pos{};
+            iv::GetBlipCoords(b, &pos);
+            targets.insert(targets.begin(), {iv::GetBlipSprite(b), pos.x, pos.y, pos.z});
+        }
         return targets;
     }
 
