@@ -100,6 +100,7 @@ public:
         iv::GiveWeaponToChar(me, 13u, 240u, false);
         iv::SetCharHealth(me, 200u);
         iv::AddArmourToChar(me, 100u);
+        iv::ClearWantedLevel(iv::GetPlayerId());   // the rig stands still: any star ends in an arrest
         toast("Playtest: SMG given.");
     }
 

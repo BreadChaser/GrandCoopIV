@@ -55,7 +55,7 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 | F11 | Partner: teleport to Host |
 | F12 | Unfreeze |
 | Ctrl+F4 | Either client, rig build only: face the nearest ped within 40 m that is in line of sight (preferring ones in front; never the other player) and fire real bullets at its head bone: up to 3, 0.25 s apart, until its health drops. The local player (either role) must not be seated in a car; unless he holds an SMG with ammo he is given one and switches to it first (the pistol and melee weapons did 0 damage). Peds seated in cars are skipped, and a ped that takes a whole burst unhurt is set aside for 60 s. On the Partner, synced copies of Host peds (replicas) are preferred over local ambient peds, so kills go through the sync path. Logs `Playtest: aimshot ped H dist D hp N [replica] weapon=W ammo=A`, then 0.6 s after the last shot `Playtest: aimshot result ped H hp A->B dead=0/1 shots=N` (a ped that vanished counts as dead), or `Playtest: aimshot no target (...)`. Holding the chord 0.6 s fires exactly once |
-| Ctrl+F5 | Either client, rig build only: give the local player an SMG (weapon 13, 240 ammo). On the Partner this tests that the server saves its own weapons (`@SYS:LDO:` in the plugin log, `[Weapons]` in `$GCIV_RIG/runtime/server/profiles/`) and gives them back after `stop` + `start` (no `prepare`) |
+| Ctrl+F5 | Either client, rig build only: give the local player an SMG (weapon 13, 240 ammo), full health and armour, and clear his wanted level. On the Partner this tests that the server saves its own weapons (`@SYS:LDO:` in the plugin log, `[Weapons]` in `$GCIV_RIG/runtime/server/profiles/`) and gives them back after `stop` + `start` (no `prepare`) |
 | Ctrl+F7 | Host, rig build only: testing ground. Spawns 3 armed hostile enemies (SMG/pistol, 200 hp) 15-20 m around the Host as script-created mission peds, so they stream to the Partner as replicas and fight the Host. Press again to add 3 more (max 6 alive). Logs `Playtest: arena spawned N (ids ...)` |
 | Ctrl+F8 | Host, rig build only: delete all arena enemies. Logs `Playtest: arena cleared` |
 | Ctrl+F11 | Host, rig build only: spawn a car and drive it |
@@ -65,6 +65,12 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 | Ctrl+F1 | Either client, rig build only: teleport to the `x y z` in `$GCIV_RIG/runtime/upper/ROLE/plugins/playtest-goto.txt`, without binding a room (like a mission script). Logs `Playtest: room at ... interior here/bound key` for 10 s; so does F11 |
 | Ctrl+F2 | Host, rig build only: start the story mission script named on the first line of `$GCIV_RIG/runtime/upper/MissionHost/plugins/playtest-script.txt` (e.g. `brucie1`). Logs `Playtest: started script NAME (thread T, stack S)`. It skips the contact trigger and its intro cutscene, so a mission that waits for setup done by its trigger or phone call may show no objective (brucie1 did) |
 | Ctrl+F12 | Host, rig build only: jump onto the exact centre of the next contact marker or objective blip (repeat to cycle). On a contact he lands facing the nearest road, and the mission starts by itself within a few seconds. The Host lands standing with control on, and any Ctrl chord (also with no blip to jump to) stands him up again afterwards. Only the Host moves: press F11 on the Partner afterwards (`AutoFollowHost` only follows after a cutscene, not after a jump). Jumping skips the drive, so the mission may not count it; prefer driving the last stretch |
+
+## A whole mission, unattended
+
+`rig.sh again ~/.local/share/grand-coop-iv/playtests/checkpoints/ef5bcea7/Crime-and-Punishment.save` and then
+`python3 tools/playtest/play-jacob.py` plays Little Jacob's first mission to its end with both players in about
+7 minutes (stages: `start`, `drive`, `fight`). `watch-subtitles.sh KEY` compares the dialogue on both screens.
 
 ## Measuring sync
 

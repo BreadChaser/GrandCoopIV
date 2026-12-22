@@ -138,7 +138,18 @@ def main():
             hold(role, "ctrl+F5", 0.3)
         hold(PARTNER, "ctrl+F4")
         hold(HOST, "ctrl+F4")
-        ended = host.wait(r"MissionEnd: now host hp=(\d+) dead=(\d)", 2.2)
+        ended = host.wait(r"MissionEnd: now host hp=(\d+) dead=(\d)|LJ1_HA'", 2.2)
+        if ended and "LJ1_HA" in ended.group(0):   # all dealers dead: hands off while he phones Jacob
+            say("dealers dead, closing call")
+            for n in range(6):
+                look(f"call{n}")
+                ended = host.wait(r"MissionEnd: now host hp=(\d+) dead=(\d)", 6)
+                if ended:
+                    break
+            for n in range(4):
+                look(f"result{n}")
+                time.sleep(1)
+            break
         if turn % 6 == 1:
             look(f"fight{turn}")
         if "aimshot no target" in partner.new()[-400:]:
