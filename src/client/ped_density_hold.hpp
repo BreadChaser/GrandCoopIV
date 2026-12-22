@@ -45,6 +45,12 @@ public:
         iv::SetPedDensityMultiplier(wanted_);
     }
 
+    // The session ended: whoever ends it sets the density, so an old value must not follow it.
+    void Forget() {
+        holding_ = known_ = false;
+        wanted_ = 1.0f;
+    }
+
     bool Holding() const { return holding_; }
 
 private:

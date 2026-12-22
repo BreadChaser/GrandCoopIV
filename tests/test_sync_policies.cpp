@@ -93,10 +93,17 @@ void TestPedCombatPolicy() {
     Check(!PedCombatPolicy::PicksPartner(enemy, false, false, 5.0f, 12.0f), "nor is a downed partner picked");
     Check(!PedCombatPolicy::PicksPartner(enemy, false, true, 30.0f, 50.0f), "nor one far away");
     using Mark = PedCombatPolicy::Mark;
-    Check(PedCombatPolicy::IsEnemy(false, Mark::Red, false) && PedCombatPolicy::IsEnemy(false, Mark::None, true) &&
-          !PedCombatPolicy::IsEnemy(false, Mark::None, false), "who counts as an enemy");
-    Check(!PedCombatPolicy::IsEnemy(true, Mark::Red, true) && !PedCombatPolicy::IsEnemy(false, Mark::Other, true),
+    Check(PedCombatPolicy::IsEnemy(false, Mark::Red, false, false) && PedCombatPolicy::IsEnemy(false, Mark::None, true, false) &&
+          !PedCombatPolicy::IsEnemy(false, Mark::None, false, false), "who counts as an enemy");
+    Check(!PedCombatPolicy::IsEnemy(true, Mark::Red, true, false) && !PedCombatPolicy::IsEnemy(false, Mark::Other, true, false),
           "a companion or marked friend never does, even after a stray bullet");
+    // Set on the player by a script, though he has hit nobody yet; a marked friend or group member stays one.
+    Check(PedCombatPolicy::IsEnemy(false, Mark::None, false, true) && !PedCombatPolicy::IsEnemy(false, Mark::Other, false, true) &&
+          !PedCombatPolicy::IsEnemy(true, Mark::None, false, true), "a script's attack order makes an enemy");
+    using Feeling = PedCombatPolicy::Feeling;
+    Check(PedCombatPolicy::FeelingFor(5, 0) == Feeling::Hates && PedCombatPolicy::FeelingFor(1, 0) == Feeling::Likes &&
+          PedCombatPolicy::FeelingFor(5, 24) == Feeling::Unsaid && PedCombatPolicy::FeelingFor(3, 0) == Feeling::Unsaid,
+          "a script's relationship towards the player");
 }
 
 void TestPlayerDamagePolicy() {

@@ -17,6 +17,7 @@
 #include "iv_natives.hpp"
 #include "net_client.hpp"
 #include "player_damage_filter.hpp"
+#include "script_attack_orders.hpp"
 #include "world_env_helpers.hpp"
 #include "world_sync_ext.hpp"
 
@@ -323,6 +324,7 @@ public:
         if (hooks_.collectMarkedPeds && nowMs - markedPedsMs_ >= 500u) {
             markedPedsMs_ = nowMs;
             hooks_.collectMarkedPeds(markedPeds_);
+            ScriptAttackOrders::Instance().Prune();
         }
     }
 
@@ -334,7 +336,8 @@ public:
         const auto mark = markedPeds_.find(p);
         return policy::PedCombatPolicy::IsEnemy(
             iv::IsGroupMember(p, group), mark != markedPeds_.end() ? mark->second : policy::PedCombatPolicy::Mark::None,
-            hurt != hostHurtByMs_.end() && policy::PedCombatPolicy::IsRecent(hurt->second, nowMs, 30000u));
+            hurt != hostHurtByMs_.end() && policy::PedCombatPolicy::IsRecent(hurt->second, nowMs, 30000u),
+            ScriptAttackOrders::Instance().Has(p));
     }
 
     // Partner: does this enemy, who is shooting on the Host's screen, shoot at the Partner here?

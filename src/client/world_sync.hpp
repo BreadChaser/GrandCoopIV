@@ -915,6 +915,7 @@ public:
     }
 
     bool IsRegrouping() const { return fadeRegroup_.Active(); }
+    bool IsRegroupHeld() const { return cutscene_.RegroupHeld(); }
     bool IsPartnerPlaybackActive() const {
         return cutscene_.IsPartnerPlaybackActive();
     }

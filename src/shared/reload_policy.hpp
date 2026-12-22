@@ -62,6 +62,12 @@ struct Interiors {
     }
 };
 
+// An update waits for a scene, a script camera and every regroup, also one that waits for the Partner's body:
+// the reload would forget it and leave him where the scene ended.
+inline constexpr bool CanSwap(bool cutscene, bool regrouping, bool regroupHeld, bool scriptedCamera) {
+    return !cutscene && !regrouping && !regroupHeld && !scriptedCamera;
+}
+
 inline bool KeepDuringReload(MsgType type) {
     // Welcome and the new roster supersede these. The world and active
     // cutscene have their own snapshots. Never replay a stale STOP/regroup.

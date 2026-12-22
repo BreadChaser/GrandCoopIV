@@ -33,6 +33,9 @@ int main() {
     assert(!reload::KeepDuringReload(MsgType::PlayerLeave));
     assert(!reload::KeepDuringReload(MsgType::RoleUpdate));
     assert(!reload::KeepDuringReload(MsgType::CutsceneEvent));
+    assert(reload::CanSwap(false, false, false, false));
+    assert(!reload::CanSwap(true, false, false, false) && !reload::CanSwap(false, true, false, false));
+    assert(!reload::CanSwap(false, false, true, false) && !reload::CanSwap(false, false, false, true));
     reload::Interiors interiors;
     assert(!interiors.Add(""));
     char longName[64]{};

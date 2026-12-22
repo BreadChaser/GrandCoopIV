@@ -56,6 +56,7 @@ public:
     bool PartnerIn()  const { return partnerInCutscene_; }
     bool AnyActive()  const { return hostCutsceneActive_ || partnerInCutscene_; }
 
+    bool RegroupHeld() const { return heldRegroup_.active; }
     bool HasPartnerWork() const {
         return partnerInCutscene_ || pendingRegroupAfterCutscene_.active || heldRegroup_.active;
     }

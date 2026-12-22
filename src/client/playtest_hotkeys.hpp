@@ -4,6 +4,7 @@
 #ifdef GCIV_PLAYTEST
 
 #include "iv_natives.hpp"
+#include "script_attack_orders.hpp"
 #include "world_env_helpers.hpp"
 #include "iv_hooks.hpp"
 #include "playtest_script_launch.hpp"
@@ -642,6 +643,7 @@ private:
             iv::SetCharRelationship(e, 5, 0);    // hate the player group
             iv::SetCharRelationship(e, 5, 1);    // and the co-op avatar group
             iv::TaskCombat(e, me);
+            ScriptAttackOrders::Instance().Note(e);
             arena_.push_back(e);
             ++made;
             char b[48];

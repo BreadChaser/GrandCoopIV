@@ -9,6 +9,7 @@
 // through lightweight std::function hooks, so there is ZERO circular include.
 
 #include "iv_natives.hpp"
+#include "script_attack_orders.hpp"
 #include "../shared/sync_policies.hpp"
 #include "../shared/reinforcement_policy.hpp"
 
@@ -217,6 +218,7 @@ private:
         iv::SetCharRelationshipGroup(clone, 25); // RG_MISSION_ENEMY
         iv::SetCharRelationship(clone, 5, 0);    // HATE player
         iv::TaskCombat(clone, localPed);
+        ScriptAttackOrders::Instance().Note(clone);
         hostReinforcementPeds_.push_back(clone);
         return true;
     }

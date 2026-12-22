@@ -74,6 +74,7 @@ public:
         StoryMissionGuard::Instance().Install();
         PartnerPhoneGuard::Instance().Install();
         PedDensityHold::Instance().Install();
+        ScriptAttackOrders::Instance().Install();
         InstallKeepAwakeKey();
         MissionResultSync::Instance().Install();
         PlayerDamageFilter::Instance().Install();
@@ -187,6 +188,7 @@ public:
         if (wasConnected_ && !isConn) {
             firstPerson_.Reset(world_.IsCutsceneActive());
             scriptedCamera_.ResetSession(world_.IsCutsceneActive());
+            PedDensityHold::Instance().Forget(); // ResetAll puts the streets back to normal
             world_.ResetAll();
             ride_.Reset();
             studio_.OnDisconnected();
@@ -230,7 +232,7 @@ public:
                           scriptedCamera_.IsActive(), pauseMenuOpen,
                           hud_.IsCharStudioOpen() || studio_.HasPendingModelLoad());
         IVHooks::Instance().SetTickPhase("idle");
-        canHotSwap_ = !cutsceneActive && !world_.IsRegrouping() && !scriptedCamera_.IsActive();
+        canHotSwap_ = reload::CanSwap(cutsceneActive, world_.IsRegrouping(), world_.IsRegroupHeld(), scriptedCamera_.IsActive());
         if (isConn && canHotSwap_ && !pauseMenuOpen && !pendingClientHash_ &&
             !studio_.HasPendingModelLoad() && loaderUpdater_.Tick(net_, nowMs)) {
             hud_.PushToast("Co-op loader updated - restart GTA IV to finish");
@@ -273,6 +275,7 @@ public:
         PartnerPhoneGuard::Instance().Uninstall();
         PedDensityHold::Instance().Release(); // while the game can still be called
         PedDensityHold::Instance().Uninstall();
+        ScriptAttackOrders::Instance().Uninstall();
         MissionResultSync::Instance().Uninstall();
         ScriptEnvSync::Instance().Uninstall();
         TickCrashGuard::Instance().Unregister();
@@ -676,6 +679,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpReserved) {
         gciv::StoryMissionGuard::Instance().Uninstall();
         gciv::PartnerPhoneGuard::Instance().Uninstall();
         gciv::PedDensityHold::Instance().Uninstall();
+        gciv::ScriptAttackOrders::Instance().Uninstall();
         gciv::MissionResultSync::Instance().Uninstall();
         gciv::ScriptEnvSync::Instance().UninstallSilent();
         gciv::TickCrashGuard::Instance().UnregisterSilent();

@@ -130,8 +130,16 @@ struct PedCombatPolicy {
     // A companion shoots in missions too, so the Host has to say who is an enemy.
     // One marked as a friend stays a friend, whomever his bullets hit.
     enum class Mark { None, Red, Other };
-    static bool IsEnemy(bool inPlayerGroup, Mark mark, bool hurtPlayer) {
-        return !inPlayerGroup && (mark == Mark::Red || (mark == Mark::None && hurtPlayer));
+    static bool IsEnemy(bool inPlayerGroup, Mark mark, bool hurtPlayer, bool orderedAtPlayer) {
+        return !inPlayerGroup && (mark == Mark::Red || (mark == Mark::None && (hurtPlayer || orderedAtPlayer)));
+    }
+
+    // What SET_CHAR_RELATIONSHIP(ped, level, group) says about the player: group 0 is his, 5 is hate,
+    // 0 to 2 are respect, like and companion.
+    enum class Feeling { Unsaid, Likes, Hates };
+    static Feeling FeelingFor(uint32_t level, uint32_t group) {
+        if (group != 0) return Feeling::Unsaid;
+        return level == 5 ? Feeling::Hates : level <= 2 ? Feeling::Likes : Feeling::Unsaid;
     }
 
     static bool PicksPartner(uint16_t flags, bool picked, bool targetAlive, float toPartner, float toHost) {
