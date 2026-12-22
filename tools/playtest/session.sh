@@ -44,6 +44,20 @@ for r in host:MissionHost partner:MissionPartner; do
   tail -n0 -F "$root/${r#*:}/game/plugins/GrandCoopIV.log" >> "$root/raw/${r%%:*}-plugin.log" 2>/dev/null & pids+=($!)
 done
 (cd "$root/runtime/server" && exec stdbuf -oL -eL ./GrandCoopIV.Server --debug-telemetry) > "$root/raw/server.log" 2>&1 & pids+=($!)
+printf 'nameserver 10.0.2.3\n' > "$root/runtime/resolv.conf"
+printf 'hosts: files dns\n' > "$root/runtime/nsswitch.conf"
+mount --bind "$root/runtime/resolv.conf" "$(readlink -f /etc/resolv.conf)"
+mount --bind "$root/runtime/nsswitch.conf" /etc/nsswitch.conf
+python3 -I "$here/steam-bridge.py" inner "$root/steam.sock" >> "$root/raw/net.log" 2>&1 & pids+=($!)
+# Is a role's real game (not its launcher stub) running?
+game_up() {
+  local e
+  for e in $(pgrep -f 'GTAIV[.]exe' | sed 's|.*|/proc/&|'); do
+    grep -qz "^TEST_PROFILE=$root/$1$" "$e/environ" 2>/dev/null || continue
+    tr '\0' ' ' < "$e/cmdline" | grep -q -- '-skipPatcherCheck' && return 0
+  done
+  return 1
+}
 launch() (
   role=$1; export TEST_PROFILE="$root/$role"
   export XDG_RUNTIME_DIR; XDG_RUNTIME_DIR=$(mktemp -d "$TEST_PROFILE/runtime.XXXXXX")
@@ -71,7 +85,20 @@ if [[ "${GCIV_RIG_MUTE:-1}" == "1" ]] && command -v pactl >/dev/null 2>&1; then
     done
   ) & pids+=($!)
 fi
+wait_game() { until game_up "$1"; do [[ -e "$root/stop" ]] && exit 0; sleep 0.3; done; echo "$1 game up" >> "$root/raw/net.log"; }
+# One at a time: both sign in with the same account.
+until ip link show tap0 2>/dev/null | grep -q UP; do [[ -e "$root/stop" ]] && exit 1; sleep 0.1; done
 launch MissionHost > "$root/raw/host-proton.log" 2>&1 & pids+=($!)
-for _ in $(seq 1 40); do [[ -s "$root/MissionHost/display" ]] && break; sleep 0.25; done
+wait_game MissionHost
 launch MissionPartner > "$root/raw/partner-proton.log" 2>&1 & pids+=($!)
+wait_game MissionPartner
+# Cut the network for good, and only then put the test saves in place.
+touch "$root/net-closed"
+until [[ -e "$root/net-gone" ]]; do sleep 0.1; done
+ip link show tap0 >/dev/null 2>&1 && { echo "network still up" >&2; exit 1; }
+for role in MissionHost MissionPartner; do
+  d=$(cat "$root/$role/save-dir")
+  rm -f "$d"/SGTA4*; cp "$root/test.save" "$d/SGTA412"
+done
+echo "network cut, test saves in place" >> "$root/raw/net.log"
 while [[ ! -e "$root/stop" ]]; do sleep 1; done

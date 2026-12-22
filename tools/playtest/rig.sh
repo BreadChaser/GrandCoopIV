@@ -22,8 +22,14 @@ set -Eeuo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 export GCIV_RIG=${GCIV_RIG:-/tmp/gciv-rig}
 export GCIV_SRC=${GCIV_SRC:-$(cd "$here/../.." && pwd)}
-export GCIV_GAME=${GCIV_GAME:-/home/tony/Games/gtaiv-de/game}
-GCIV_PREFIX=${GCIV_PREFIX:-/home/tony/Games/gtaiv-de/pfx}
+# The owned Steam install (1.2.0.59, the build players run) and its Proton prefix. Both are only copied
+# or mounted read-only. slirp4netns lets the Rockstar launcher sign in; it is killed for good before a test save is in place, so
+# a test save can never reach the owner's cloud saves.
+GCIV_STEAM=${GCIV_STEAM:-/home/tony/.steam/debian-installation}
+export GCIV_STEAM GCIV_GAME=${GCIV_GAME:-$GCIV_STEAM/steamapps/common/Grand Theft Auto IV/GTAIV}
+GCIV_PREFIX=${GCIV_PREFIX:-$GCIV_STEAM/steamapps/compatdata/12210}
+# From `apt-get download slirp4netns libslirp0`, unpacked with dpkg -x (no install needed).
+GCIV_SLIRP=${GCIV_SLIRP:-/home/tony/.local/share/grand-coop-iv/playtests/slirp}
 GCIV_RIG_MAX_MIN=${GCIV_RIG_MAX_MIN:-90}
 root=$GCIV_RIG
 
@@ -31,6 +37,14 @@ die() { echo "rig: $*" >&2; exit 1; }
 role_ok() { [[ "${1:-}" == MissionHost || "${1:-}" == MissionPartner ]] || die "ROLE must be MissionHost or MissionPartner"; }
 outer() { [[ -s "$root/outer-pid" ]] || die "rig is not running"; cat "$root/outer-pid"; }
 in_ns() { local pid; pid=$(outer); nsenter -t "$pid" --user --mount --net --preserve-credentials "$@"; }
+
+# The Social Club profile folder that holds a role's saves.
+save_dir_of() {
+  local d
+  d=$(find "$root/$1/pfx/pfx/drive_c/users/steamuser/Documents/Rockstar Games/GTA IV/Profiles" -mindepth 1 -maxdepth 1 -type d | head -n1)
+  [[ -n "$d" ]] || die "no GTA IV profile in the copied prefix; start the Steam game once first"
+  echo "$d"
+}
 
 cmd_build() {
   local out="$root/build"; mkdir -p "$out/server/client"
@@ -54,11 +68,12 @@ cmd_prepare() {
   [[ -f "$root/build/GrandCoopIV.asi" ]] || die "run rig.sh build first"
   [[ ! -e "$root/MissionHost" && ! -e "$root/runtime" ]] || die "old profiles exist; run rig.sh clean first"
   mkdir -p "$root/raw" "$root/captures"
+  cp "$save" "$root/test.save"
   for role in MissionHost MissionPartner; do
     mkdir -p "$root/$role/game" "$root/$role/pfx" "$root/runtime/upper/$role/plugins" "$root/runtime/work/$role"
     cp -a "$GCIV_PREFIX/." "$root/$role/pfx/"
-    local save_dir="$root/$role/pfx/pfx/drive_c/users/steamuser/AppData/Roaming/Goldberg SocialClub Emu Saves/GTA IV/0F74F4C4"
-    mkdir -p "$save_dir"; cp "$save" "$save_dir/SGTA412"
+    # The real saves stay in the copy until the network gate is closed (session.sh swaps them).
+    save_dir_of "$role" > "$root/$role/save-dir"
     cp "$root/build/GrandCoopIV.asi" "$root/runtime/upper/$role/plugins/GrandCoopIV.asi"
     local user=RigHost; [[ $role == MissionPartner ]] && user=RigPartner
     cat > "$root/runtime/upper/$role/plugins/GrandCoopIV.ini" <<INI
@@ -96,18 +111,27 @@ INI
 cmd_start() {
   [[ -d "$root/runtime" ]] || die "run rig.sh prepare first"
   [[ ! -e "$root/run-active" ]] || die "already running"
-  rm -f "$root/stop" "$root/outer-pid" "$root"/Mission*/display
+  rm -f "$root/stop" "$root/outer-pid" "$root/net-gone" "$root"/Mission*/display
   # pick up the latest `build` payload (prepare only copied the one it saw)
   [[ -f "$root/build/server/client/GrandCoopIV.Client.dll" ]] &&
     cp "$root/build/server/client/GrandCoopIV.Client.dll" "$root/runtime/server/client/"
   touch "$root/run-active"
-  local session_pid watchdog_pid
+  local session_pid watchdog_pid bridge_pid
+  local net_pid
+  rm -f "$root/net-closed"; : > "$root/raw/net.log"
+  python3 -I "$here/steam-bridge.py" outer "$root/steam.sock" >> "$root/raw/net.log" 2>&1 & bridge_pid=$!
   unshare --user --map-root-user --mount --net --fork "$here/session.sh" > "$root/raw/session.out" 2>&1 & session_pid=$!
   (sleep $((GCIV_RIG_MAX_MIN * 60)); touch "$root/stop") & watchdog_pid=$!
   trap 'touch "$root/stop"' INT TERM HUP
+  until [[ -s "$root/outer-pid" ]]; do kill -0 "$session_pid" 2>/dev/null || die "session failed; see raw/session.out"; sleep 0.1; done
+  local ns; ns=/proc/$(cat "$root/outer-pid")/ns
+  LD_LIBRARY_PATH="$GCIV_SLIRP/usr/lib/x86_64-linux-gnu" "$GCIV_SLIRP/usr/bin/slirp4netns" --configure --mtu=1500 \
+    --disable-host-loopback --userns-path="$ns/user" --netns-type=path "$ns/net" tap0 >> "$root/raw/net.log" 2>&1 & net_pid=$!
+  (until [[ -e "$root/net-closed" || -e "$root/stop" ]]; do sleep 0.2; done
+   kill -KILL "$net_pid" 2>/dev/null; touch "$root/net-gone") &
   while [[ ! -e "$root/stop" ]] && kill -0 "$session_pid" 2>/dev/null; do sleep 1; done
   touch "$root/stop"; wait "$session_pid" 2>/dev/null || true
-  kill "$watchdog_pid" 2>/dev/null || true
+  kill "$watchdog_pid" "$bridge_pid" 2>/dev/null || true
   rm -f "$root/run-active" "$root/outer-pid"
   echo "rig stopped"
 }
@@ -156,7 +180,7 @@ cmd_answer() {
 # the written file to checkpoints/rig/NAME.save, ready for `prepare`.
 cmd_save() {
   local name=${1:?usage: rig.sh save NAME}
-  local dir="$root/MissionHost/pfx/pfx/drive_c/users/steamuser/AppData/Roaming/Goldberg SocialClub Emu Saves/GTA IV/0F74F4C4"
+  local dir; dir=$(save_dir_of MissionHost)
   local stamp; stamp=$(mktemp); sleep 1
   cmd_hold MissionHost 0.6 ctrl+F3; sleep 3
   cmd_key MissionHost key Return; sleep 2
