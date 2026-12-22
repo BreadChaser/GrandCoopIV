@@ -10,6 +10,7 @@
 #include "partner_text.hpp"
 #include "script_obj_pickup_sync.hpp"
 #include "script_native_hook.hpp"
+#include "swap_footing.hpp"
 #include "../shared/host_text_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/landmark_interior.hpp"
@@ -709,6 +710,7 @@ public:
                 iv::SwapNearestBuildingModel(cmd.x, cmd.y, cmd.z, rad, fromM, toM);
                 bool hasTo = HasBuildingModelNear(cmd.x, cmd.y, cmd.z, rad, toM);
                 if (!partnerInCutscene) swap.RestoreInterior();
+                if (hadFrom) footing_.OnSwap(nowMs, cmd.x, cmd.y);
                 if (partnerSwaps_.size() < 32u || partnerSwaps_.count(key)) {
                     partnerSwaps_[key] = swap;
                 }
@@ -768,6 +770,7 @@ public:
     void TickPartner(uint32_t nowMs, float lx, float ly, float lz, bool partnerInCutscene, NetClient* net = nullptr) {
         objPickup_.TickPartner(nowMs, lx, ly, lz, partnerInCutscene);
         texts_.Tick(partnerInCutscene, nowMs);
+        if (!partnerInCutscene) footing_.Tick(nowMs, lx, ly, lz);
         if (!partnerInCutscene) bowlingProps_.TickPartner(nowMs, lx, ly, lz);
         hostTexts_.Tick(nowMs,
             [](uint32_t slot, const std::string& name) { return iv::HasThisAdditionalTextLoaded(name.c_str(), slot); },
@@ -1466,6 +1469,7 @@ private:
     uint32_t    lastPrintMs_ = 0;
     std::string lastHelpKey_;
     PartnerText texts_;
+    SwapFooting footing_;
     uint32_t    lastHelpMs_ = 0;
     std::string lastBigKey_;
     uint32_t    lastBigMs_ = 0;
