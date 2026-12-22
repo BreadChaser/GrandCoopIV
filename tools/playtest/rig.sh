@@ -6,7 +6,8 @@
 #
 #   rig.sh build              build dev payload/loader/server from GCIV_SRC
 #   rig.sh prepare SAVE       make fresh profiles that start from SAVE
-#   rig.sh start              launch server + both clients (background it)
+#   rig.sh up                 launch server + both clients in the background, wait until both are in
+#   rig.sh start              the same in the foreground (used by up)
 #   rig.sh key ROLE ARGS...   xdotool into a client (key/keydown/keyup/type...)
 #   rig.sh hold ROLE SECS KEY...  hold keys down for SECS (needed for hotkeys)
 #   rig.sh fire ROLE [N]      aim (auto-lock) and fire N shots
@@ -137,6 +138,25 @@ cmd_start() {
   echo "rig stopped"
 }
 
+# Start in the background as its own systemd user service (an agent's or terminal's exit must not
+# end the run) and wait until both players are in the session.
+cmd_up() {
+  [[ ! -e "$root/run-active" ]] || die "already running"
+  rm -f "$root"/raw/*-plugin.log
+  systemctl --user reset-failed gciv-rig 2>/dev/null || true
+  systemd-run --user --quiet --collect --unit=gciv-rig -p TimeoutStopSec=30 \
+    -E PATH="$PATH" -E GCIV_RIG="$root" -E GCIV_SRC="$GCIV_SRC" -E GCIV_STEAM="$GCIV_STEAM" -E GCIV_GAME="$GCIV_GAME" \
+    -E GCIV_RIG_MAX_MIN="$GCIV_RIG_MAX_MIN" bash "$here/rig.sh" start
+  local t0=$SECONDS
+  sleep 3
+  until grep -qs Welcome "$root/raw/host-plugin.log" && grep -qs Welcome "$root/raw/partner-plugin.log"; do
+    [[ -e "$root/run-active" ]] || die "the rig ended; see raw/session.out and journalctl --user -u gciv-rig"
+    (( SECONDS - t0 < 240 )) || die "no session after 240 s; see raw/net.log and the captures"
+    sleep 1
+  done
+  echo "both players in after $((SECONDS - t0)) s"
+}
+
 cmd_key() {
   role_ok "${1:-}"; local role=$1; shift
   # The game polls key state, so an instant xdotool tap is often missed: turn taps into short holds.
@@ -214,7 +234,7 @@ cmd_status() {
 
 cmd_stop() {
   touch "$root/stop"
-  for _ in $(seq 1 30); do [[ -e "$root/run-active" ]] || break; sleep 1; done
+  for _ in $(seq 1 30); do [[ -e "$root/run-active" ]] || break; systemctl --user --quiet is-active gciv-rig || rm -f "$root/run-active"; sleep 1; done
   [[ -e "$root/run-active" ]] && die "still running after 30 s" || echo "stopped"
 }
 
@@ -227,6 +247,6 @@ cmd_clean() {
 
 c=${1:-}; shift || true
 case "$c" in
-  build|prepare|start|key|hold|fire|answer|save|shot|look|status|stop|clean) "cmd_$c" "$@" ;;
-  *) sed -n '2,21p' "$0"; exit 1 ;;
+  build|prepare|up|start|key|hold|fire|answer|save|shot|look|status|stop|clean) "cmd_$c" "$@" ;;
+  *) sed -n '2,22p' "$0"; exit 1 ;;
 esac

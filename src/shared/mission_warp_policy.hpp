@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 namespace gciv::policy {
@@ -89,12 +90,27 @@ struct MissionWarpPolicy {
         return wantedHostCar && !seatedInHostCar && drivingOwnCar;
     }
 
-    // A spot kEscortGap metres behind the Host along the street heading (degrees, game convention:
-    // forward = (-sin h, cos h)).
-    static void BesideHost(float hx, float hy, float roadHeadingDeg, float* ox, float* oy) {
+    static constexpr int   kEscortTries = 5;         // spots tried, one kEscortGap farther back each
+    static constexpr float kCarClearance = 5.5f;     // centre to centre, about one car length
+
+    struct CarSpot { float x, y, z; };
+
+    // The first free spot behind the Host along the street heading (degrees, game convention:
+    // forward = (-sin h, cos h)). `others` are the cars already standing around; with every spot
+    // taken the farthest one is used, which is no worse than landing in the car right behind him.
+    static void BesideHost(float hx, float hy, float hz, float roadHeadingDeg, const CarSpot* others,
+                           size_t count, float* ox, float* oy) {
         const float r = roadHeadingDeg * 0.0174532925f;
-        *ox = hx + std::sin(r) * kEscortGap;
-        *oy = hy - std::cos(r) * kEscortGap;
+        for (int n = 1; n <= kEscortTries; ++n) {
+            *ox = hx + std::sin(r) * kEscortGap * n;
+            *oy = hy - std::cos(r) * kEscortGap * n;
+            bool free = true;
+            for (size_t i = 0; i < count && free; ++i) {
+                const float dx = others[i].x - *ox, dy = others[i].y - *oy;
+                free = dx * dx + dy * dy > kCarClearance * kCarClearance || std::fabs(others[i].z - hz) > 5.0f;
+            }
+            if (free) return;
+        }
     }
 };
 

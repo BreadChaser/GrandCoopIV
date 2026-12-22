@@ -372,7 +372,17 @@ public:
                         iv::GetCarHeading(own, &hd);
                         if (iv::GetClosestCarNodeWithHeading(state_.x, state_.y, state_.z, &nx, &ny, &nz, &nh)) {
                             hd = nh;
-                            policy::MissionWarpPolicy::BesideHost(state_.x, state_.y, nh, &px, &py);
+                            std::vector<iv::Vehicle> cars;
+                            std::vector<policy::MissionWarpPolicy::CarSpot> spots;
+                            iv::GetAllVehicleHandles(cars);
+                            for (iv::Vehicle c : cars) {
+                                if (c == own || !iv::DoesVehicleExist(c)) continue;
+                                policy::MissionWarpPolicy::CarSpot at{};
+                                iv::GetCarCoordinates(c, &at.x, &at.y, &at.z);
+                                spots.push_back(at);
+                            }
+                            policy::MissionWarpPolicy::BesideHost(state_.x, state_.y, state_.z, nh,
+                                                                 spots.data(), spots.size(), &px, &py);
                         }
                         iv::SetCarCoordinates(own, px, py, state_.z);
                         iv::SetCarHeading(own, hd);

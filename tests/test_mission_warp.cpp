@@ -1,3 +1,4 @@
+#include <vector>
 #include "../src/shared/mission_warp_policy.hpp"
 
 #include <cmath>
@@ -52,10 +53,18 @@ int main() {
     CHECK(!MissionWarpPolicy::KeepOwnCar(true, false, false));  // on foot / passenger: old behaviour
     CHECK(!MissionWarpPolicy::KeepOwnCar(false, false, true));  // plain position regroup
     float bx, by;
-    MissionWarpPolicy::BesideHost(100, 200, 0, &bx, &by);       // heading north: gap lies to the south
+    MissionWarpPolicy::BesideHost(100, 200, 30, 0, nullptr, 0, &bx, &by);       // heading north: gap lies to the south
     CHECK(std::fabs(bx - 100) < 0.01f && std::fabs(by - 193) < 0.01f);
-    MissionWarpPolicy::BesideHost(100, 200, 90, &bx, &by);      // heading west: gap lies to the east
+    MissionWarpPolicy::BesideHost(100, 200, 30, 90, nullptr, 0, &bx, &by);      // heading west: gap lies to the east
     CHECK(std::fabs(bx - 107) < 0.01f && std::fabs(by - 200) < 0.01f);
+    // Traffic behind the Host: the car goes to the next free spot, never into another car.
+    const MissionWarpPolicy::CarSpot traffic[] = {{100, 191, 30}, {101, 187, 30}, {100, 179, 12}};
+    MissionWarpPolicy::BesideHost(100, 200, 30, 0, traffic, 3, &bx, &by);
+    CHECK(std::fabs(by - 179) < 0.01f);                          // the car on the road below is no obstacle
+    std::vector<MissionWarpPolicy::CarSpot> jam;
+    for (int i = 0; i < 12; ++i) jam.push_back({100, 200.0f - 5 * i, 30});
+    MissionWarpPolicy::BesideHost(100, 200, 30, 0, jam.data(), jam.size(), &bx, &by);
+    CHECK(std::fabs(by - 165) < 0.01f);                          // full street: farthest spot
 
     // Warped car: held until the ground is known, then placed on it; never held for ever.
     using SA = MissionWarpPolicy::SettleAction;
