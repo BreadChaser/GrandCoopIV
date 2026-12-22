@@ -15,5 +15,8 @@ bash "$R" hold MissionHost 0.4 ctrl+F7; sleep 3
 # The Partner does nothing: enemies must pick him by themselves when he is the nearer one.
 for i in 1 2 3; do sleep 5; bash "$R" look "fire$i" >/dev/null; done
 bash "$R" hold MissionHost 0.4 ctrl+F8
-echo "== host";    tail -n +"$h" "$root/raw/host-plugin.log" | grep -iE "Playtest: hurt|arena spawned" | cut -c1-170 | tail -25
-echo "== partner"; tail -n +"$p" "$root/raw/partner-plugin.log" | grep -iE "Playtest: hurt|targets partner|shooting, flags" | cut -c1-170 | tail -25
+hn=$(tail -n +"$h" "$root/raw/host-plugin.log"); pn=$(tail -n +"$p" "$root/raw/partner-plugin.log")
+count() { grep -cE "$2" <<<"$1" || true; }
+echo "Host hurt $(count "$hn" 'Playtest: hurt')x, Partner hurt $(count "$pn" 'Playtest: hurt')x, enemies turned on the Partner $(count "$pn" 'targets partner')x"
+echo "shooters not known as enemies: $(grep 'shooting, flags' <<<"$pn" | grep -vcE 'flags [89A-F][0-9A-F],' || true) (want 0)"
+grep 'shooting, flags' <<<"$pn" | cut -c1-150 | tail -8
