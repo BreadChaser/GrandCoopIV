@@ -5,6 +5,23 @@
 int main() {
     using namespace gciv::policy;
     char buf[48]{};
+
+    { // Looking at a gun in the shop does not count; the bought one does.
+        WeaponSyncPolicy::SlotSnapshot own[WeaponSyncPolicy::kSlotCount]{}, look[WeaponSyncPolicy::kSlotCount]{};
+        own[3] = {13, 200};
+        look[3] = {12, 50};
+        HostInventoryGate g;
+        assert(!g.Ready(1000, false, own));
+        assert(g.Ready(1500, false, own));
+        assert(!g.Ready(2000, false, look));  // the poll just before the shop view is known
+        assert(!g.Ready(2500, true, look));
+        assert(!g.Ready(9000, true, look));
+        assert(!g.Ready(9500, false, own));   // put back
+        assert(g.Ready(10000, false, own));
+        assert(!g.Ready(11000, true, look));
+        assert(!g.Ready(11500, false, look)); // bought
+        assert(g.Ready(12000, false, look));
+    }
     assert(WeaponLoadoutPolicy::Format(11, 5, buf, sizeof(buf)));
     assert(std::strcmp(buf, "WPL:11:5") == 0);
     assert(!WeaponLoadoutPolicy::Format(0, 5, buf, sizeof(buf)));

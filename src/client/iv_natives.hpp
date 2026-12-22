@@ -657,6 +657,11 @@ inline bool IsCarDoorDamaged(Vehicle veh, int32_t doorIdx) {
 inline bool IsCarDoorFullyOpen(Vehicle veh, int32_t doorIdx) {
     return Call<bool>(0x55444602u, veh, doorIdx);
 }
+inline float GetDoorAngleRatio(Vehicle veh, uint32_t doorIdx) {
+    float ratio = 0.0f;
+    Call<void>(0x44EA2669u, veh, doorIdx, &ratio);
+    return ratio;
+}
 inline void OpenCarDoor(Vehicle veh, uint32_t doorIdx) {
     Call<void>(0x1E352CEFu, veh, doorIdx);
 }
@@ -1029,6 +1034,17 @@ inline void GetInteriorAtCoords(float x, float y, float z, uint32_t* outInterior
 }
 inline void ActivateInterior(uint32_t interior, bool activate) {
     Call<void>(0x66DD4F67u, interior, activate ? 1 : 0);
+}
+inline uint32_t GetGameViewportId() {
+    uint32_t id = 0;
+    Call<void>(0x57F7558Bu, &id);
+    return id;
+}
+inline void SetRoomForViewportByKey(uint32_t viewport, uint32_t roomKey) {
+    Call<void>(0x07EE2A45u, viewport, roomKey);
+}
+inline void ClearRoomForViewport(uint32_t viewport) {
+    Call<void>(0x7A583068u, viewport);
 }
 inline void GetRootCam(uint32_t* outCam) {
     Call<void>(0x75E005F1u, outCam);

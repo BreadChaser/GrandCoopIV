@@ -65,6 +65,7 @@ public:
 
     void Reset() {
         diff_.Reset();
+        gate_ = {};
         pendingGrants_.clear();
         ledger_.Clear();
         lastPollMs_ = 0;
@@ -98,6 +99,9 @@ public:
         return l;
     }
 
+    // Host: a scripted view (gun shop shelf) is on screen, see HostInventoryGate.
+    void SetScriptedView(bool on) { scriptedView_ = on; }
+
     // Host polls its own slots 1..8 every 500ms; broadcasts @SYS:WPN:<id>:<ammo>:<notify>
     // whenever Host acquires a new weapon or gains significant ammo.
     void TickHost(uint32_t nowMs, iv::Ped localPed, NetClient& net, bool hasRemotePlayers) {
@@ -110,6 +114,7 @@ public:
         policy::WeaponSyncPolicy::SlotSnapshot cur[policy::WeaponSyncPolicy::kSlotCount]{};
         if (validForPoll) {
             ReadSlots(localPed, cur);
+            validForPoll = gate_.Ready(nowMs, Browsing(), cur);
         }
 
         policy::WeaponSyncPolicy::WeaponGrantMsg events[policy::WeaponSyncPolicy::kSlotCount]{};
@@ -140,7 +145,7 @@ public:
     // Host replays its current weapons silently (notify=0) to a newly joined Partner.
     void ReplayHostWeaponsToPartner(iv::Ped localPed, NetClient& net, uint32_t targetPlayerId) {
         if (!net.IsConnected() || targetPlayerId == 0) return;
-        if (!iv::DoesCharExist(localPed) || iv::IsCharDead(localPed)) {
+        if (!iv::DoesCharExist(localPed) || iv::IsCharDead(localPed) || Browsing()) {
             GCIV_LOG("WeaponSync: Host loadout replay to player %u deferred (ped not ready)", targetPlayerId);
             pendingReplayTarget_ = targetPlayerId;
             return;
@@ -341,6 +346,10 @@ private:
     }
 
     policy::WeaponInventoryDiff diff_;
+    bool Browsing() const { return scriptedView_ || !iv::IsPlayerControlOn(iv::GetPlayerId()); }
+
+    policy::HostInventoryGate gate_;
+    bool scriptedView_ = false;
     std::unordered_map<uint32_t, policy::WeaponSyncPolicy::WeaponGrantMsg> pendingGrants_;
     policy::PartnerLoadoutLedger ledger_;
     uint32_t lastPollMs_ = 0;

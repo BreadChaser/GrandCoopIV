@@ -25,7 +25,7 @@ public:
     }
 
     void Tick(uint32_t nowMs, NetClient& net, bool enabled, bool namedScene, bool regrouping,
-              bool paused, bool bowling, iv::Camera ignoredLocalCam = 0) {
+              bool paused, bool bowling, uint32_t hostRoom, iv::Camera ignoredLocalCam = 0) {
         if (!net.IsConnected()) return;
         if (net.GetHostPlayerId() != sourceHost_) {
             sourceHost_ = net.GetHostPlayerId();
@@ -36,8 +36,8 @@ public:
             ReleaseCamera(scene.preservesNativeCamera);
             TickHost(nowMs, net, enabled, scene.blocksPlayback, paused, bowling, ignoredLocalCam);
         } else {
-            broadcasting_ = false;
-            TickPartner(nowMs, enabled, scene, paused, ignoredLocalCam);
+            broadcasting_ = hostView_ = false;
+            TickPartner(nowMs, enabled, scene, paused, hostRoom, ignoredLocalCam);
         }
     }
 
@@ -45,6 +45,9 @@ public:
         ReleaseCamera(preserveLocalCamera);
         *this = {};
     }
+
+    // Host: a script (gun shop, mission) owns the view, in or out of a mission.
+    bool HostScriptedView() const { return hostView_; }
 
     bool IsActive() const { return broadcasting_ || camera_ != 0; }
 
@@ -72,6 +75,7 @@ private:
         const iv::Camera draw = (!nativeScene && !paused && ScriptCameraBranchActive())
                                     ? ActiveDrawCamera() : 0;
         const bool hasMissionCam = draw != 0 && draw != ignoredLocalCam;
+        hostView_ = hasMissionCam;
         if (!enabled || !Policy::ShouldBroadcast(iv::GetMissionFlag() || bowling, nativeScene, paused,
                                                  hasMissionCam)) {
             if (broadcasting_) {
@@ -104,7 +108,7 @@ private:
     }
 
     void TickPartner(uint32_t nowMs, bool enabled, Policy::SceneBlock scene, bool paused,
-                     iv::Camera ignoredLocalCam) {
+                     uint32_t hostRoom, iv::Camera ignoredLocalCam) {
         const bool blocked = !enabled || scene.blocksPlayback || paused || !iv::IsScreenFadedIn() ||
                              remotePose_.episode != LocalEpisode();
         const bool hadPose = remotePose_.active != 0;
@@ -154,6 +158,29 @@ private:
             iv::ActivateScriptedCams(true);
             GCIV_LOG("Mission camera: displaying host scripted view");
         }
+        BindRoom(hostRoom);
+    }
+
+    // The game draws an interior only for a view bound to one of its rooms; this player may be
+    // standing outside while the Host's view is indoors.
+    void BindRoom(uint32_t hostRoom) {
+        uint32_t interior = 0;
+        iv::GetInteriorAtCoords(remotePose_.posX, remotePose_.posY, remotePose_.posZ, &interior);
+        const uint32_t room = interior ? hostRoom : 0u;
+        if (room == viewRoom_) return;
+        if (!room) {
+            ClearRoom();
+            return;
+        }
+        iv::ActivateInterior(interior, true);
+        iv::SetRoomForViewportByKey(iv::GetGameViewportId(), room);
+        viewRoom_ = room;
+        GCIV_LOG("Mission camera: view bound to host room 0x%08X", room);
+    }
+
+    void ClearRoom() {
+        if (viewRoom_) iv::ClearRoomForViewport(iv::GetGameViewportId());
+        viewRoom_ = 0;
     }
 
     // Why a Host scripted view is not shown here (relayed to the server log, once per reason).
@@ -169,6 +196,7 @@ private:
     void ReleaseCamera(bool preserveLocalCamera) {
         const iv::Camera owned = camera_;
         camera_ = 0;
+        ClearRoom();
         if (!iv::DoesCamExist(owned)) return;
         const bool restoreGameplay = !preserveLocalCamera && ScriptCameraBranchActive() &&
                                      ActiveDrawCamera() == owned;
@@ -187,6 +215,8 @@ private:
     iv::Camera camera_ = 0;
     bool poseChanged_ = false;
     bool broadcasting_ = false;
+    bool hostView_ = false;
+    uint32_t viewRoom_ = 0;
     int whyLogged_ = 0;
 };
 

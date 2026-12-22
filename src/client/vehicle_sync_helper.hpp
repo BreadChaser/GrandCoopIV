@@ -265,6 +265,22 @@ public:
         }
     }
 
+    static void ShutStuckDoors(SyncedVehicleEntry& e, uint32_t nowMs) {
+        using P = policy::StuckDoorPolicy;
+        if (!e.stuckDoors.Due(nowMs, std::hypot(e.data.velX, e.data.velY))) return;
+        uint8_t open = 0;
+        for (uint32_t d = 0; d < 6u; ++d) {
+            if (!iv::IsCarDoorDamaged(e.handle, static_cast<int32_t>(d)) &&
+                iv::GetDoorAngleRatio(e.handle, d) > P::kOpenRatio) open |= static_cast<uint8_t>(1u << d);
+        }
+        const uint8_t shut = e.stuckDoors.ToShut(open, e.lastAppliedOpenDoorMask);
+        if (!shut) return;
+        for (uint32_t d = 0; d < 6u; ++d) {
+            if (shut & (1u << d)) iv::ShutCarDoor(e.handle, d);
+        }
+        GCIV_LOG("CarDoors: net=%u shut doors %X left open on the copy", e.netId, static_cast<unsigned>(shut));
+    }
+
     // --- Partner: @SYS:VDO: open/shut door mask apply ---
     void ApplySysDoorMask(uint32_t vehNetId, uint32_t maskHex) {
         auto it = partnerVehicles_.find(vehNetId);
@@ -819,6 +835,7 @@ public:
                 e.parts = {};
                 e.lastAppliedEngineHealth = 1000.f;
                 e.lastAppliedOpenDoorMask = 0;
+                e.stuckDoors = {};
                 e.lastBrokenWindowMask = 0;
                 e.lastEngineOn = e.lastLightsOn = e.lastSirenOn = e.lastDoorsLocked = false;
                 e.damagePending = true;
@@ -957,6 +974,7 @@ public:
             float cx = 0, cy = 0, cz = 0;
             iv::GetCarCoordinates(e.handle, &cx, &cy, &cz);
             PlayVehicleMotion(e, nowMs, dt, isHost, distToLocal, cx, cy, cz);
+            ShutStuckDoors(e, nowMs);
 
             // Steady lights, engine, siren, colors (only update on change / gentle refresh so zero flicker)
             bool lightsOn = (e.data.flags & VF_LIGHTS_ON) != 0;

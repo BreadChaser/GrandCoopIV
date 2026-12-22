@@ -58,6 +58,7 @@ public:
             const auto it = announced_.find(kv.first);
             if (it == announced_.end()) continue;
             const uint32_t key = it->second.RoomAt(st.posX, st.posY);
+            current_[kv.first] = key;
 
             // The copy.
             if (iv::DoesCharExist(rp.ped) && !iv::IsCharInAnyCar(rp.ped) && !(st.flags & PF_IN_VEHICLE)) {
@@ -93,6 +94,12 @@ public:
         }
     }
 
+    // Room a teammate is in now (0 = outdoors or unknown).
+    uint32_t RoomOf(uint32_t id) const {
+        const auto it = current_.find(id);
+        return it == current_.end() ? 0u : it->second;
+    }
+
     void Reset() { *this = {}; }
 
 private:
@@ -111,6 +118,7 @@ private:
     uint32_t teleportMs_ = 0;
     std::unordered_map<uint32_t, uint32_t> incoming_; // received since the last tick
     std::unordered_map<uint32_t, policy::RoomSharePolicy::Announced> announced_;
+    std::unordered_map<uint32_t, uint32_t> current_;
     policy::RoomSharePolicy::Sender sender_;
     uint32_t lastMs_ = 0, unboundSinceMs_ = 0, lastRepairMs_ = 0;
 };

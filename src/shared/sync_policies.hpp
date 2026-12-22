@@ -627,6 +627,31 @@ struct VehicleDoorOpenPolicy {
     }
 };
 
+// A copy's own get-in animation can leave a door open that the real car has shut; no mask change
+// ever tells it to close. While the car drives, a door open on two checks in a row is shut.
+struct StuckDoorPolicy {
+    static constexpr uint32_t kCheckMs = 1000u;
+    static constexpr float kMovingSpeed = 3.0f;
+    static constexpr float kOpenRatio = 0.1f;
+
+    uint32_t lastCheckMs = 0;
+    uint8_t  seenOpen = 0;
+
+    bool Due(uint32_t nowMs, float speed) {
+        if (speed < kMovingSpeed) { seenOpen = 0; return false; }
+        if (nowMs - lastCheckMs < kCheckMs) return false;
+        lastCheckMs = nowMs;
+        return true;
+    }
+    // openMask: doors open on the copy; realMask: doors known to be open on the real car.
+    uint8_t ToShut(uint8_t openMask, uint8_t realMask) {
+        const uint8_t wrong = static_cast<uint8_t>(openMask & static_cast<uint8_t>(~realMask));
+        const uint8_t shut = static_cast<uint8_t>(wrong & seenOpen);
+        seenOpen = static_cast<uint8_t>(wrong & static_cast<uint8_t>(~shut));
+        return shut;
+    }
+};
+
 // ---------------------------------------------------------------------------
 // WeaponPolicy: portable whitelist for weapon ids that can be handed straight
 // to GIVE_DELAYED_WEAPON_TO_CHAR / GIVE_WEAPON_TO_CHAR / SET_CURRENT_CHAR_WEAPON.

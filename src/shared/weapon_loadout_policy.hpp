@@ -16,6 +16,29 @@
 
 namespace gciv::policy {
 
+// A gun shop puts the weapon in the Host's hands while it is only being looked at. The inventory
+// counts once no shop view or script holds the Host any more and two polls in a row agree on it.
+struct HostInventoryGate {
+    static constexpr uint32_t kSettleMs = 1000u;
+
+    bool Ready(uint32_t nowMs, bool browsing, const WeaponSyncPolicy::SlotSnapshot cur[WeaponSyncPolicy::kSlotCount]) {
+        bool same = seen_;
+        for (uint32_t i = 0; i < WeaponSyncPolicy::kSlotCount; ++i) {
+            same = same && ids_[i] == cur[i].weaponId;
+            ids_[i] = cur[i].weaponId;
+        }
+        seen_ = true;
+        if (browsing) { browsed_ = true; browsedMs_ = nowMs; }
+        if (browsed_ && nowMs - browsedMs_ >= kSettleMs) browsed_ = false;
+        return same && !browsed_;
+    }
+
+private:
+    uint32_t ids_[WeaponSyncPolicy::kSlotCount]{};
+    uint32_t browsedMs_ = 0;
+    bool seen_ = false, browsed_ = false;
+};
+
 struct WeaponLoadoutPolicy {
     static constexpr uint32_t kHostAnnounceMs  = 15000u;
     static constexpr uint32_t kPartnerCheckMs  = 2000u;

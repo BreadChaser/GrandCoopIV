@@ -146,7 +146,20 @@ static void TestGrounded() {
     assert(!P::ShouldUseVelocityDrive(15.f, 15.f, 1.f, 0.1f, 2.0f));
 }
 
+void TestStuckDoors() {
+    gciv::policy::StuckDoorPolicy d;
+    assert(!d.Due(5000, 1.f));            // parked: people get in and out
+    assert(d.Due(5000, 10.f));
+    assert(d.ToShut(0x2, 0) == 0);        // may just be closing
+    assert(!d.Due(5500, 10.f));
+    assert(d.Due(6000, 10.f) && d.ToShut(0x2, 0) == 0x2);
+    assert(d.ToShut(0x2, 0x2) == 0 && d.ToShut(0x2, 0x2) == 0); // really open
+    assert(d.ToShut(0x1, 0) == 0);
+    assert(!d.Due(7000, 0.f) && d.ToShut(0x1, 0) == 0);         // stopping starts over
+}
+
 int main() {
+    TestStuckDoors();
     TestGrounded();
     TestRecovery();
     for (int fps : {30, 60, 120}) {
