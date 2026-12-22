@@ -596,22 +596,31 @@ public:
             }
         }
 
-        size_t activeSpawnedVehs = 0;
-        size_t activeVehStreams  = 0;
-        for (const auto& kv : partnerVehicles_) {
-            if (iv::DoesVehicleExist(kv.second.handle)) ++activeSpawnedVehs;
-            if (kv.second.streamingModel != 0) ++activeVehStreams;
-        }
-        static constexpr size_t kMaxPartnerSpawnedVehs   = 24;
-        static constexpr size_t kMaxConcurrentVehStreams = 3;
-
-        // Snapshot Host vehicle/seat state once for dual-driver seat arbitration
+        // Snapshot Host vehicle/seat state once for dual-driver seat arbitration and priority streaming
         bool hostInVeh = false;
         uint32_t hostVehNetId = 0u, hostLastStateMs = 0u;
         int8_t hostSeatIndex = -2;
         const bool hasHostState = (!isHost && hooks_.getHostVehicleState)
             ? hooks_.getHostVehicleState(hostInVeh, hostVehNetId, hostSeatIndex, hostLastStateMs)
             : false;
+
+        size_t activeSpawnedVehs = 0;
+        size_t activeVehStreams  = 0;
+        bool priorityVehStreaming = false;
+        const uint32_t hostPlayerId = net.GetHostPlayerId();
+        for (const auto& kv : partnerVehicles_) {
+            const bool exists = iv::DoesVehicleExist(kv.second.handle);
+            if (exists) ++activeSpawnedVehs;
+            if (kv.second.streamingModel != 0) ++activeVehStreams;
+            if (!isHost && !exists) {
+                const bool prio = (kv.second.data.ownerPlayerId == localId) ||
+                    (hostPlayerId != 0 && kv.second.data.ownerPlayerId == hostPlayerId) ||
+                    (hasHostState && hostInVeh && kv.first == hostVehNetId);
+                if (prio) priorityVehStreaming = true;
+            }
+        }
+        static constexpr size_t kMaxPartnerSpawnedVehs   = 24;
+        static constexpr size_t kMaxConcurrentVehStreams = 3;
 
         // Only expire stale vehicles while Host is actively streaming batches; if Host opens
         // the Pause Menu / Map, keep existing synced vehicles alive instead of despawning them.
@@ -733,7 +742,8 @@ public:
                     continue;
                 }
                 bool isMyWingman = (e.data.ownerPlayerId == localId);
-                bool isHostCar = (!isHost && net.GetHostPlayerId() != 0 && e.data.ownerPlayerId == net.GetHostPlayerId());
+                bool isHostCar = (!isHost && ((hostPlayerId != 0 && e.data.ownerPlayerId == hostPlayerId) ||
+                                              (hasHostState && hostInVeh && e.netId == hostVehNetId)));
                 if (!isHost && !isMyWingman && !isHostCar &&
                     (distToLocal > maxSpawnDist ||
                      (!isImportantVeh && (activeSpawnedVehs >= kMaxPartnerSpawnedVehs || telem::GetAvailVirtualMB() < 950u)))) {
@@ -749,9 +759,10 @@ public:
                     model = iv::Models::DefaultFallbackCar();
                 }
                 if (e.streamingModel != model) {
-                    // Cap concurrent ambient RequestModel calls so heavy character loads (M_Y_Multiplayer) never starve
+                    // Cap concurrent ambient RequestModel calls so heavy character loads (M_Y_Multiplayer)
+                    // and Host/Wingman cars never starve behind ambient traffic streaming.
                     if (!isHost && !isMyWingman && !isHostCar &&
-                        (pauseAmbientStreams || activeVehStreams >= kMaxConcurrentVehStreams)) {
+                        (pauseAmbientStreams || priorityVehStreaming || activeVehStreams >= kMaxConcurrentVehStreams)) {
                         ++it;
                         continue;
                     }
