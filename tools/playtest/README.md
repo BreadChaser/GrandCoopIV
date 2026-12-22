@@ -83,6 +83,7 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 - `test-enemy-fire.sh X Y Z`: three enemies attack both players on an open street (1338 -835 8.5); who is shot at, who is hurt.
 - `test-car-warp.sh X Y Z`: the menu car warp onto a spot (Host in a car); reports whether the car ends on its wheels.
 - `repeat-start.sh SAVE N`: load a checkpoint and start its mission N times, count crashes (2.5 min each). For crashes that only happen sometimes.
+- `next-mission.sh`: after a passed mission, answer every call that rings and jump to the next contact.
 - `play-biker.sh`: "No Love Lost" from `rig/faustin3-passed.save` up to the motorbike chase, both on one bike.
 - `test-bike-lean.sh`: both on a motorbike in a turn: distance while leaning, and a picture of the lean.
 - `test-warp-passenger.sh N [keep]`: the Host warps his vehicle across town, does the Partner still sit in it? In a mission.
