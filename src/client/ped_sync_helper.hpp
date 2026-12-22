@@ -8,6 +8,7 @@
 
 #include "../shared/mission_ped_outfit.hpp"
 #include "../shared/mission_combat_objectives.hpp"
+#include "../shared/gone_peds_policy.hpp"
 #include "../shared/ped_combat_policy.hpp"
 #include "../shared/ped_regroup_policy.hpp"
 #include "../shared/ped_sit_policy.hpp"
@@ -37,6 +38,7 @@ struct SyncedPedEntry {
     uint32_t      netId = 0;
     SyncedPedData data{};
     uint32_t      lastRecvMs = 0;
+    bool          gone = false; // no longer exists on the Host
     policy::LatestSequence stateSequence;
     iv::Ped       handle = 0;
     uint32_t      streamingModel = 0;
@@ -114,11 +116,22 @@ public:
             if (!entry.stateSequence.Accept(sequence)) continue;
             entry.netId      = pd.netId;
             entry.data       = pd;
+            entry.gone       = false;
             entry.lastRecvMs = nowMs;
             if ((pd.flags & (NPF_IN_COMBAT | NPF_SHOOTING)) != 0) entry.lastCombatMs = nowMs ? nowMs : 1u;
             if ((pd.flags & NPF_MISSION_PED) != 0) entry.outfit.Observe(pd.modelHash, sequence, pd.reserved);
             PushPedPose(entry, pd, nowMs);
         }
+    }
+
+    // Partner. True: text was ours. A body stays its usual time: he may be looking at it.
+    bool OnGone(const char* text) {
+        if (std::strncmp(text, "PGN:", 4) != 0) return false;
+        for (uint32_t id : policy::GonePeds::Decode(text)) {
+            const auto it = partnerPeds_.find(id);
+            if (it != partnerPeds_.end() && !(it->second.data.flags & NPF_DEAD)) it->second.gone = true;
+        }
+        return true;
     }
 
     // Latch single-frame Host NPC gunshots every tick so 15 Hz PedBatch never misses semi-auto fire
@@ -136,6 +149,7 @@ public:
     void SendHostPedBatch(uint32_t nowMs, iv::Ped localPed, NetClient& net) {
         for (auto it = hostPedHandleToNet_.begin(); it != hostPedHandleToNet_.end();) {
             if (!iv::DoesCharExist(it->first)) {
+                if (gonePeds_.size() < 64u) gonePeds_.push_back(it->second);
                 hostPedNetToHandle_.erase(it->second);
                 hostPedLastShotMs_.erase(it->first);
                 hostHurtByMs_.erase(it->first);
@@ -152,6 +166,14 @@ public:
             } else {
                 ++it;
             }
+        }
+
+        if (!gonePeds_.empty()) {
+            CoopCmdPayload cmd{};
+            cmd.kind = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
+            std::snprintf(cmd.text, sizeof(cmd.text), "@SYS:%s", policy::GonePeds::Encode(gonePeds_).c_str());
+            net.SendReliable(MsgType::CoopCmd, cmd);
+            gonePeds_.erase(gonePeds_.begin(), gonePeds_.begin() + std::min(gonePeds_.size(), policy::GonePeds::kPerMessage));
         }
 
         ObserveHostility(nowMs, localPed);
@@ -542,7 +564,7 @@ public:
             uint32_t expiryMs = policy::VehiclePedSeatPolicy::PartnerPedExpiryMs(
                 isSpawnedOrStreaming, isDeadPed, isHighPrio, isInVehData, distToLocal, totalPedPool);
 
-            bool staleExpired = hostStreamingPeds && (nowMs - e.lastRecvMs > expiryMs);
+            bool staleExpired = e.gone || (hostStreamingPeds && (nowMs - e.lastRecvMs > expiryMs));
             if (staleExpired || (distToLocal > maxSpawnDist + 30.0f)) {
                 if (e.streamingModel != 0) {
                     iv::MarkModelAsNoLongerNeeded(e.streamingModel);
@@ -1211,6 +1233,7 @@ public:
         hostVehSeatPedNet_.clear();
         hostPedLastShotMs_.clear();
         hostHurtByMs_.clear();
+        gonePeds_.clear();
         markedPeds_.clear();
         outfitComponent_ = 0;
         outfitSource_ = 0;
@@ -1397,6 +1420,7 @@ private:
     std::unordered_map<iv::Ped, uint32_t>         hostPedLastShotMs_;
     std::unordered_map<iv::Ped, uint32_t>         hostHurtByMs_;
     std::unordered_map<iv::Ped, policy::PedCombatPolicy::Mark> markedPeds_;
+    std::vector<uint32_t>                         gonePeds_; // Host: not yet told to the Partner
     uint32_t                                      markedPedsMs_ = 0;
     std::vector<iv::Ped>                         tmpPeds_;
     uint32_t                                     lastAnyPedBatchRecvMs_ = 0;
