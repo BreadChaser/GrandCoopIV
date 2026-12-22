@@ -289,6 +289,7 @@ public:
 
     // Keep a just-warped car still until the street under it exists, then stand it on the ground.
     void BeginSettle(iv::Vehicle car, float x, float y, float z, uint32_t nowMs) {
+        landing_.active = false;
         ReleaseSettle();
         settle_ = {car, x, y, z, nowMs, 0, true};
         iv::FreezeCarPosition(car, true);
@@ -296,6 +297,7 @@ public:
 
     void TickSettle(uint32_t nowMs) {
         using P = policy::MissionWarpPolicy;
+        TickLanding(nowMs);
         if (!settle_.active) return;
         if (!iv::DoesVehicleExist(settle_.car)) { settle_.active = false; return; }
         if (nowMs - settle_.nextMs < P::kSettleStepMs) return;
@@ -306,13 +308,53 @@ public:
         const bool found = iv::GetGroundZFor3dCoord(settle_.x, settle_.y, probeZ, &groundZ);
         const auto act = P::SettleStep(found, groundZ, probeZ, nowMs - settle_.startMs);
         if (act == P::SettleAction::Wait) return;
-        if (act == P::SettleAction::Place) {
-            iv::SetCarCoordinates(settle_.car, settle_.x, settle_.y, groundZ + P::kCarCentreAboveGround);
-            iv::SetCarOnGroundProperly(settle_.car);
-        }
+        if (act == P::SettleAction::Place) PlaceOnGround(settle_.car, settle_.x, settle_.y, groundZ);
         GCIV_LOG("FadeRegroup: car %s (ground z %.1f, target z %.1f)",
                  act == P::SettleAction::Place ? "placed on the ground" : "settle gave up", found ? groundZ : 0.0f, settle_.z);
         ReleaseSettle();
+        if (act == P::SettleAction::Place) BeginLandingWatch(nowMs, groundZ);
+    }
+
+    static void PlaceOnGround(iv::Vehicle car, float x, float y, float groundZ) {
+        iv::SetCarCoordinates(car, x, y, groundZ + policy::MissionWarpPolicy::kCarCentreAboveGround);
+        iv::SetCarOnGroundProperly(car);
+    }
+
+    void BeginLandingWatch(uint32_t nowMs, float groundZ) {
+        landing_ = {settle_.car, settle_.x, settle_.y, groundZ, 0.0f, 0.0f, nowMs, 0, true};
+        iv::GetCarHeading(landing_.car, &landing_.heading);
+        float x = 0, y = 0;
+        iv::GetCarCoordinates(landing_.car, &x, &y, &landing_.restZ);
+    }
+
+    void TickLanding(uint32_t nowMs) {
+        using P = policy::MissionWarpPolicy;
+        if (!landing_.active) return;
+        if (!iv::DoesVehicleExist(landing_.car)) { landing_.active = false; return; }
+        float x = 0, y = 0, z = 0, qx = 0, qy = 0, qz = 0, qw = 1;
+        iv::GetCarCoordinates(landing_.car, &x, &y, &z);
+        iv::GetVehicleQuaternion(landing_.car, &qx, &qy, &qz, &qw);
+        const auto step = P::LandingStep(P::UpZ(qx, qy), z - landing_.restZ, std::hypot(x - landing_.x, y - landing_.y),
+                                         nowMs - landing_.sinceMs, landing_.tries);
+        if (step == P::Landing::Watch) return;
+        if (step == P::Landing::Done) {
+            landing_.active = false;
+#ifdef GCIV_PLAYTEST
+            GCIV_LOG("Landing: up=%.2f rise=%.2f moved=%.1f tries=%d", P::UpZ(qx, qy), z - landing_.restZ,
+                     std::hypot(x - landing_.x, y - landing_.y), landing_.tries);
+#endif
+            return;
+        }
+        float dx = 0, dy = 0, groundZ = landing_.groundZ;
+        P::LandingOffset(++landing_.tries, landing_.heading, &dx, &dy);
+        iv::GetGroundZFor3dCoord(landing_.x + dx, landing_.y + dy, landing_.groundZ + P::kProbeAbove, &groundZ);
+        const float half = landing_.heading * 0.00872664626f;
+        iv::SetVehicleQuaternion(landing_.car, 0.0f, 0.0f, std::sin(half), std::cos(half));
+        PlaceOnGround(landing_.car, landing_.x + dx, landing_.y + dy, groundZ);
+        iv::SetCarForwardSpeed(landing_.car, 0.0f);
+        iv::GetCarCoordinates(landing_.car, &x, &y, &landing_.restZ);
+        landing_.sinceMs = nowMs;
+        GCIV_LOG("FadeRegroup: car tipped over on landing, try %d at (%.1f, %.1f)", landing_.tries, x, y);
     }
 
     void ReleaseSettle() {
@@ -456,6 +498,14 @@ private:
     };
     State state_{};
     Settle settle_{};
+    struct LandingWatch {
+        iv::Vehicle car = 0;
+        float x = 0, y = 0, groundZ = 0, restZ = 0, heading = 0;
+        uint32_t sinceMs = 0;
+        int tries = 0;
+        bool active = false;
+    };
+    LandingWatch landing_{};
 };
 
 // ---------------------------------------------------------------------------

@@ -100,6 +100,32 @@ struct MissionWarpPolicy {
         return elapsedMs >= kSettleMaxMs ? SettleAction::GiveUp : SettleAction::Wait;
     }
 
+    // The exact spot can be blocked by a lamp post or a kerb: the physics then throws the car onto its
+    // side. For a moment after landing it is watched, and stood up again a little to the side.
+    static constexpr uint32_t kWatchMs = 2500;
+    static constexpr float kTiltedUpZ = 0.7f;       // up vector's height: about 45 degrees over
+    static constexpr float kThrownUpM = 0.8f;       // risen this far above where it was put
+    static constexpr float kLeftSpotM = 8.0f;       // he drove off: leave the car alone
+    static constexpr int   kLandingTries = 4;
+
+    enum class Landing { Watch, Retry, Done };
+
+    static float UpZ(float qx, float qy) { return 1.0f - 2.0f * (qx * qx + qy * qy); }
+
+    static Landing LandingStep(float upZ, float riseM, float movedM, uint32_t sinceMs, int tries) {
+        if (movedM > kLeftSpotM || sinceMs >= kWatchMs) return Landing::Done;
+        if (upZ >= kTiltedUpZ && riseM <= kThrownUpM) return Landing::Watch;
+        return tries < kLandingTries ? Landing::Retry : Landing::Done;
+    }
+
+    // Try n (1..kLandingTries): 1.5 m left, 1.5 m right, 3 m left, 3 m right of the street heading.
+    static void LandingOffset(int n, float headingDeg, float* dx, float* dy) {
+        const float r = headingDeg * 0.0174532925f;
+        const float side = 1.5f * static_cast<float>((n + 1) / 2) * (n % 2 ? -1.0f : 1.0f);
+        *dx = std::cos(r) * side;
+        *dy = std::sin(r) * side;
+    }
+
     // Partner side of a Host car warp / regroup: he wanted a seat in the Host's car but it is full and he
     // is driving his own (Wingman) car. Leaving him on foot 600 m from that car strands him, so the
     // regroup moves his car, with him in it, next to the Host's instead.

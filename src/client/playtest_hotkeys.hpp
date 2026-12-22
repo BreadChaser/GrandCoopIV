@@ -337,13 +337,19 @@ public:
 
     // Ctrl+F1 (either role): plain teleport to the "x y z" in playtest-goto.txt, as a mission script
     // would do it (no room binding), to test interiors and regroups anywhere on the map.
-    void GoTo(uint32_t nowMs, const ToastFn& toast) {
+    // In a car on the Host it uses the real vehicle warp (warpCar), to test landings.
+    template <class WarpCar>
+    void GoTo(uint32_t nowMs, const ToastFn& toast, const WarpCar& warpCar) {
         std::ifstream in(Logger::Instance().GetAsiDir() + "playtest-goto.txt");
         std::stringstream text;
         text << in.rdbuf();
         float x = 0, y = 0, z = 0;
         if (!policy::PlaytestScriptPolicy::ParseCoords(text.str(), x, y, z)) {
             toast("Playtest: put \"x y z\" in plugins/playtest-goto.txt");
+            return;
+        }
+        if (warpCar(x, y, z)) {
+            GCIV_LOG("Playtest: car warp to (%.1f, %.1f, %.1f)", x, y, z);
             return;
         }
         WarpLocal(x, y, z);

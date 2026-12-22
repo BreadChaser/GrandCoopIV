@@ -11,6 +11,23 @@ static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++g_fail; } } while (0)
 
 int main() {
+    { // Regression (faustin2): warped onto the drop-off beside a lamp post, thrown onto its side.
+        using W = MissionWarpPolicy;
+        using L = W::Landing;
+        CHECK(W::LandingStep(1.0f, 0.0f, 0.1f, 100, 0) == L::Watch);
+        CHECK(W::LandingStep(0.1f, 0.4f, 0.5f, 900, 0) == L::Retry);
+        CHECK(W::LandingStep(0.95f, 1.1f, 0.3f, 400, 1) == L::Retry);
+        CHECK(W::LandingStep(0.1f, 0.4f, 0.5f, 900, W::kLandingTries) == L::Done);
+        CHECK(W::LandingStep(0.1f, 0.0f, 12.0f, 900, 0) == L::Done);
+        CHECK(W::LandingStep(1.0f, 0.0f, 0.0f, W::kWatchMs, 0) == L::Done);
+        CHECK(std::fabs(W::UpZ(0.0f, 0.0f) - 1.0f) < 0.001f && std::fabs(W::UpZ(0.0f, 0.70711f)) < 0.001f);
+        float dx = 0, dy = 0;
+        W::LandingOffset(1, 0.0f, &dx, &dy);
+        CHECK(std::fabs(dx + 1.5f) < 0.01f && std::fabs(dy) < 0.01f);
+        W::LandingOffset(4, 0.0f, &dx, &dy);
+        CHECK(std::fabs(dx - 3.0f) < 0.01f);
+    }
+
     // On foot, free roam: plain warp.
     CHECK(MissionWarpPolicy::Decide({true, false, false, 0}) == Plan::Foot);
     // Driving mid-mission with the companion seated (followersLeftBehind 0): warp the car.

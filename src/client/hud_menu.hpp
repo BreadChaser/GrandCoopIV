@@ -150,7 +150,14 @@ public:
             if (kF1 || kF3 || kF4 || kF5 || kF6 || kF7 || kF8 || kF2 || kF10 || kF11 || kF12) PlaytestHotkeys::Instance().NoteChord(nowMs);
             if (!ctrlDown && (GetAsyncKeyState(VK_F11) & 0x8000)) PlaytestHotkeys::Instance().TraceRoom(nowMs);
             if (kF1) {
-                PlaytestHotkeys::Instance().GoTo(nowMs, playtestToast);
+                PlaytestHotkeys::Instance().GoTo(nowMs, playtestToast, [&](float x, float y, float z) {
+                    const iv::Ped me = iv::GetLocalPlayerPed();
+                    if (!net.IsHost() || !iv::IsCharInAnyCar(me)) return false;
+                    float nx = 0, ny = 0, nz = 0, heading = 0;
+                    iv::GetClosestCarNodeWithHeading(x, y, z, &nx, &ny, &nz, &heading);
+                    world.BeginVehicleWarp(x, y, z + 0.5f, heading, nowMs);
+                    return true;
+                });
             } else if (kF3) {
                 if (net.IsHost()) PlaytestHotkeys::Instance().OpenSaveMenu(playtestToast);
             } else if (kF4) {
