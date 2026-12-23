@@ -50,7 +50,7 @@ for platform in linux windows; do
     cp dist/client/GrandCoopIV.{Client.dll,asi} "dist/server/$platform/client/"
 done
 
-RELEASE_VER="${RELEASE_VER:-v1_0_13}"
+RELEASE_VER="${RELEASE_VER:-v1_0_14}"
 rm -rf dist/tools dist/server-template dist/.pkg "dist/GrandCoopIV-${RELEASE_VER}.zip"
 mkdir -p dist/tools
 cp tools/setup-{client,server}.{bat,ps1,sh} dist/tools/
