@@ -13,6 +13,7 @@
 #include <deque>
 #include <functional>
 #include <string>
+#include <utility>
 #include <unordered_set>
 #include <vector>
 
@@ -159,6 +160,7 @@ public:
             }
         }
         bool wasActive = (state_ != NetState::Disconnected);
+        if (notifyServer) left_ = true;
         state_          = NetState::Disconnected;
         localPlayerId_     = 0;
         features_          = 0;
@@ -409,10 +411,23 @@ public:
             if (nowMs >= lastRecvMs_ && (nowMs - lastRecvMs_ >= 45000)) {
                 GCIV_LOG("NetClient: Server heartbeat timeout");
                 Disconnect(false);
-                lastStatus_ = "Lost connection to server";
+                lastStatus_ = "Lost connection to server - reconnecting";
+                lost_ = true;
                 return;
             }
         }
+    }
+
+    // True once after the connection broke off.
+    bool TakeLost() { return std::exchange(lost_, false); }
+    // True once after leaving on purpose.
+    bool TakeLeft() { return std::exchange(left_, false); }
+    // The address in use, as numbers: looking a name up while the internet is down would stop the game.
+    std::string ServerAddress() const {
+        const auto* ip = reinterpret_cast<const uint8_t*>(&serverAddr_.sin_addr);
+        char text[20];
+        std::snprintf(text, sizeof(text), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+        return text;
     }
 
     NetState GetState() const         { return state_; }
@@ -489,6 +504,8 @@ private:
     sockaddr_in serverAddr_{};
 
     NetState    state_           = NetState::Disconnected;
+    bool        lost_            = false;
+    bool        left_            = false;
     uint32_t    localPlayerId_   = 0;
     uint16_t    features_        = 0;
     bool        resuming_        = false;

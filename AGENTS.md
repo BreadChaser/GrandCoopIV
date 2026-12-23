@@ -11,6 +11,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
   - `reload_policy.hpp` — v1 hot-reload markers, five-second resume eligibility, queued event policy and mission interiors (`test_reload.cpp`).
   - `loader_update.hpp` — file IDs, loader PE/version checks and chunk assembly (host test `test_loader_update.cpp`, also run against both compiled binaries).
   - `manifest_attempts.hpp` — loader retry timing and local UDP send diagnostics.
+  - `reconnect_policy.hpp` — when the client tries again by itself after the connection broke off (`test_reconnect.cpp`).
   - `loader_api.hpp` — `LoaderHostApi` C ABI bridge + payload entry-point typedefs.
   - `deferred_gameplay_packets.hpp` — reliable gameplay events held while the game is loading or recovering.
   - `scripted_camera_policy.hpp` — scripted-camera pose bounds and partner viewing limits (an indoor view is shown only to a Partner inside that building).

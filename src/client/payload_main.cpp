@@ -23,6 +23,7 @@
 #include "hud_menu.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/loader_api.hpp"
+#include "../shared/reconnect_policy.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -198,6 +199,12 @@ public:
             hud_.PushToast(net_.GetStatusText());
         }
         wasConnected_ = isConn;
+        if (net_.TakeLost()) reconnect_.Lost(nowMs);
+        if (net_.TakeLeft() || isConn) reconnect_.Stop();
+        if (net_.GetState() == NetState::Disconnected && reconnect_.Due(nowMs)) {
+            net_.Connect(net_.ServerAddress(), cfg_.serverPort, cfg_.username,
+                         static_cast<uint8_t>(IVHooks::Instance().GetCurrentEpisodeMemory()));
+        }
 
         // Tick subsystems (skip HUD menu hotkeys/drawing while GTA pause menu is open)
         IVHooks::Instance().SetTickPhase("studio.Tick");
@@ -619,6 +626,7 @@ private:
     HANDLE            keepaliveThread_    = nullptr;
     std::atomic<bool> inTick_{ false };
     bool              wasConnected_       = false;
+    policy::Reconnect reconnect_;
     bool              hotReloadTriggered_ = false;
     bool              canHotSwap_          = false;
     uint64_t          pendingClientHash_   = 0;
