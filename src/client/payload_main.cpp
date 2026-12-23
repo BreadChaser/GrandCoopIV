@@ -192,6 +192,7 @@ public:
         if (wasConnected_ && !isConn) {
             firstPerson_.Reset(world_.IsCutsceneActive());
             scriptedCamera_.ResetSession(world_.IsCutsceneActive());
+            ride_.RememberRide(world_);
             PedDensityHold::Instance().Forget(); // ResetAll puts the streets back to normal
             world_.ResetAll();
             ride_.Reset();
@@ -200,7 +201,9 @@ public:
         }
         wasConnected_ = isConn;
         if (net_.TakeLost()) reconnect_.Lost(nowMs);
-        if (net_.TakeLeft() || isConn) reconnect_.Stop();
+        const bool left = net_.TakeLeft();
+        if (left) ride_.ForgetRide();
+        if (left || isConn) reconnect_.Stop();
         if (net_.GetState() == NetState::Disconnected && reconnect_.Due(nowMs)) {
             net_.Connect(net_.ServerAddress(), cfg_.serverPort, cfg_.username,
                          static_cast<uint8_t>(IVHooks::Instance().GetCurrentEpisodeMemory()));
@@ -599,6 +602,7 @@ private:
             case MsgType::Disconnect: {
                 firstPerson_.Reset(world_.IsCutsceneActive());
                 scriptedCamera_.ResetSession(world_.IsCutsceneActive());
+                ride_.RememberRide(world_);
                 world_.ResetAll();
                 ride_.Reset();
                 studio_.OnDisconnected();

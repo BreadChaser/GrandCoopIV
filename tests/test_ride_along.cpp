@@ -5,6 +5,12 @@
 int main() {
     using R = gciv::policy::RideAlongPolicy;
     int failures = 0;
+    if (R::OnBack(false, false, 0, 100) != R::Back::Wait || R::OnBack(true, false, 5, 100) != R::Back::Wait ||
+        R::OnBack(true, true, 5, 100) != R::Back::Seat || R::OnBack(true, true, 300, 100) != R::Back::Regroup ||
+        R::OnBack(true, false, 5, R::kBackWindowMs) != R::Back::Drop) {
+        std::puts("FAIL back in the car after a broken connection");
+        ++failures;
+    }
     auto check = [&](bool ok, const char* name) {
         if (!ok) { std::printf("FAIL %s\n", name); ++failures; }
     };

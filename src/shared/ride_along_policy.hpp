@@ -64,6 +64,15 @@ struct RideAlongPolicy {
         return next == Wait::TrySeat && seated ? Wait::Keep : next;
     }
 
+    // The connection broke off while he rode with the Host, and is back: into the car again, wherever it is now.
+    enum class Back { Wait, Seat, Regroup, Drop };
+    static constexpr uint32_t kBackWindowMs = 15000u;
+    static Back OnBack(bool hostKnown, bool hostInVehicle, float distToHost, uint32_t sinceConnectedMs) {
+        if (sinceConnectedMs >= kBackWindowMs) return Back::Drop;
+        if (!hostKnown || !hostInVehicle) return Back::Wait;
+        return distToHost > 65.0f ? Back::Regroup : Back::Seat;
+    }
+
     static bool RetryDue(uint32_t lastTryMs, uint32_t nowMs) {
         return lastTryMs == 0u || nowMs - lastTryMs >= kRetryEveryMs;
     }

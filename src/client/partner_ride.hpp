@@ -41,6 +41,17 @@ public:
         wingmanReqMs_       = 0;
     }
 
+    // Before the copies of the session go: does he sit in the Host's car?
+    void RememberRide(WorldSync& world) {
+        const RemotePlayer* host = world.GetHostRemotePlayer();
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        if (!host || !host->hasState || !(host->state.flags & PF_IN_VEHICLE) || !iv::DoesCharExist(me)) return;
+        const iv::Vehicle car = world.GetLocalVehicleByNetId(host->state.vehNetId, false);
+        if (car == 0 || !iv::DoesVehicleExist(car) || !policy::RideAlongPolicy::IsTrulySeated(SeatingOf(me, car))) return;
+        rideBack_ = {true, car, 0u};
+    }
+    void ForgetRide() { rideBack_ = {}; }
+
     // F8 Smart Ride-Along
     void TriggerRideAlong(NetClient& net, WorldSync& world, uint32_t nowMs) {
         if (!net.IsConnected()) {
@@ -681,6 +692,7 @@ public:
         if (net.IsHost()) {
             TickHostWingmanSpawns(nowMs, net, world);
         } else {
+            TickRideBack(nowMs, world);
             TickPendingRide(nowMs, world);
             TickPartnerWingmanSeat(nowMs, world);
             TickFullVehicleHelpToast(world);
@@ -746,6 +758,12 @@ private:
         uint32_t startMs   = 0;
         uint32_t lastTryMs = 0;
         bool     afterRegroup = false; // nobody asked: no messages while he sits
+    };
+
+    struct RideBack {
+        bool        want = false;
+        iv::Vehicle left = 0; // his copy of the car from before; nobody else needs it
+        uint32_t    sinceMs = 0;
     };
 
     struct PendingSeatSwap {
@@ -1088,6 +1106,32 @@ private:
         return policy::RideAlongPolicy::IsTrulySeated(SeatingOf(me, hostVeh));
     }
 
+    void TickRideBack(uint32_t nowMs, WorldSync& world) {
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        if (!iv::DoesCharExist(me)) return;
+        if (rideBack_.left != 0 && !rideBack_.want && !pendingRide_.active) {
+            // Seated in the new copy, or it came to nothing. The old one stays if he still sits in it.
+            if (iv::DoesVehicleExist(rideBack_.left) && !iv::IsCharInCar(me, rideBack_.left)) iv::DeleteCar(&rideBack_.left);
+            rideBack_.left = 0;
+        }
+        if (!rideBack_.want) return;
+        if (rideBack_.sinceMs == 0) rideBack_.sinceMs = nowMs ? nowMs : 1u;
+        const RemotePlayer* host = world.GetHostRemotePlayer();
+        const bool known = host && host->hasState;
+        float x = 0, y = 0, z = 0;
+        iv::GetCharCoordinates(me, &x, &y, &z);
+        using Ride = policy::RideAlongPolicy;
+        const auto next = Ride::OnBack(known, known && (host->state.flags & PF_IN_VEHICLE) && host->state.vehNetId != 0,
+                                       known ? Math::Dist3D(x, y, z, host->state.posX, host->state.posY, host->state.posZ) : 0.0f,
+                                       nowMs - rideBack_.sinceMs);
+        if (next == Ride::Back::Wait) return;
+        rideBack_.want = false;
+        GCIV_LOG("RideBack: %s", next == Ride::Back::Drop ? "the Host is not driving any more" : "into the Host's car again");
+        if (next == Ride::Back::Seat) pendingRide_ = {true, host->state.vehNetId, nowMs, 0u, true};
+        if (next == Ride::Back::Regroup)
+            world.BeginFadeRegroup(host->state.posX, host->state.posY, host->state.posZ, host->state.vehNetId, 0, nowMs);
+    }
+
     void TickPendingRide(uint32_t nowMs, WorldSync& world) {
         const uint32_t ride = world.TakeRideToCheck();
         if (ride != 0 && !pendingRide_.active) pendingRide_ = {true, ride, nowMs, 0u, true};
@@ -1276,6 +1320,7 @@ private:
     std::vector<PendingWingmanSpawn> pendingWingmanSpawns_;
     PendingWingmanSeat               pendingSeat_{};
     PendingRide                      pendingRide_{};
+    RideBack                         rideBack_{};
     PendingSeatSwap                  pendingSwap_{};
     DeferredPassengerEntry           deferredPassEntry_{};
     uint32_t                         lastFullVehHintMs_ = 0;
