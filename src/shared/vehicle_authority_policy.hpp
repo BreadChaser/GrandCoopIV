@@ -7,17 +7,17 @@ namespace gciv::policy {
 // Damage belongs to a physical car. A new replica of the same network ID
 // starts intact, and local collisions may change tyres between snapshots.
 struct ReplicaParts {
-    uint8_t applied = 0;
+    uint16_t applied = 0;
     uint32_t lastCheckMs = 0;
 
     template<class ReadTyre>
-    uint8_t Observe(uint32_t now, uint8_t wanted, ReadTyre readTyre) {
+    uint16_t Observe(uint32_t now, uint16_t wanted, ReadTyre readTyre) {
         if (applied == wanted && now - lastCheckMs < 500u) return applied;
         lastCheckMs = now;
-        uint8_t actual = applied & 0xf0u;
-        for (int i = 0; i < 4; ++i) {
+        uint16_t actual = applied & 0xf0u;
+        for (int i = 0; i < VehicleDamageMask::kTyres; ++i) {
             if (readTyre(VehicleDamageMask::kWheelIndices[i]))
-                actual |= static_cast<uint8_t>(1u << i);
+                actual |= VehicleDamageMask::kTyreBits[i];
         }
         applied = wanted;
         return actual;
@@ -114,8 +114,8 @@ struct VehicleAuthority {
     }
 
     // A body-only repair can restore doors without changing engine health.
-    static bool FullRepair(float previous, float engine, uint8_t oldMask,
-                           uint8_t mask, uint16_t flags) {
+    static bool FullRepair(float previous, float engine, uint16_t oldMask,
+                           uint16_t mask, uint16_t flags) {
         if (engine < 990.f || (flags & (VF_ON_FIRE | VF_DEAD))) return false;
         return previous < 850.f || (VehicleDamageMask::DoorBits(oldMask) != 0 &&
                mask == 0 && DecodeBody(flags) == 1000);

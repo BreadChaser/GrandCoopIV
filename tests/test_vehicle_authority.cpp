@@ -16,13 +16,13 @@ static void TestReplicaParts() {
     // One broken door and one rear tyre. Preserve the door event while
     // checking for physical tyre drift without refreshing every frame.
     assert(parts.Observe(1000, 0x14, check) == 0);
-    assert(reads == 4);
+    assert(reads == gciv::policy::VehicleDamageMask::kTyres);
     flat = true;
     assert(parts.Observe(1450, 0x14, check) == 0x14);
-    assert(reads == 4);
+    assert(reads == gciv::policy::VehicleDamageMask::kTyres);
     flat = false;
     assert(parts.Observe(1500, 0x14, check) == 0x10);
-    assert(reads == 8);
+    assert(reads == 2 * gciv::policy::VehicleDamageMask::kTyres);
     parts = {};
     assert(parts.Observe(1510, 0x14, check) == 0);
     flat = true;

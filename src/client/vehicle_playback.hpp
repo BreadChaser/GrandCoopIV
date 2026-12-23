@@ -1,5 +1,6 @@
 #pragma once
 
+#include "vehicle_controls.hpp"
 #include "vehicle_sync_state.hpp"
 #include "world_env_helpers.hpp"
 
@@ -66,6 +67,10 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
         e.loadCollisionPinned = false;
     }
 
+    if (!VehicleControls::Show(e.handle, target.steer, (e.data.flags & VF_BRAKELIGHTS) != 0)) {
+        iv::SetVehicleSteerBias(e.handle, Math::Clamp(target.steer, -0.55f, 0.55f));
+    }
+
     const bool onWheels = iv::IsVehicleOnAllWheels(e.handle);
     const bool wasCorrecting = e.correctingSlide;
     e.correctingSlide = false;
@@ -79,7 +84,6 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
         iv::SetCarForwardSpeed(e.handle, (speed >= 0.35f) ?
             policy::VehicleAuthority::ForwardSpeed(tqx, tqy, tqz, tqw, target.velX, target.velY) : 0.0f);
     } else if (speed < 0.35f) {
-        iv::SetVehicleSteerBias(e.handle, 0.f);
         float a = 1.0f - std::exp(-10.0f * dt);
         if (dist > 0.15f || policy::VehicleWheelDrivePolicy::NeedsFloatFix(cz, target.posZ, onWheels)) {
             const float xy = policy::VehicleMotion::PositionBlend(
@@ -135,7 +139,6 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
             iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
             iv::SetCarForwardSpeed(e.handle,
                 policy::VehicleWheelDrivePolicy::ComputeCorrectedForwardSpeed(fwdDotVel, alongErr));
-            iv::SetVehicleSteerBias(e.handle, Math::Clamp(target.steer, -0.55f, 0.55f));
         } else {
             e.correctingSlide = true;
             const float sideways = fwdX * target.velY - fwdY * target.velX;
@@ -148,9 +151,6 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
             iv::SetVehicleQuaternion(e.handle, nqx, nqy, nqz, nqw);
             iv::SetCarForwardSpeed(e.handle, policy::VehicleAuthority::ForwardSpeed(
                 nqx, nqy, nqz, nqw, target.velX, target.velY));
-            if (horizSpeed > 0.5f) {
-                iv::SetVehicleSteerBias(e.handle, Math::Clamp(target.steer, -0.55f, 0.55f));
-            }
         }
     }
 }

@@ -16,6 +16,7 @@
 #include "net_client.hpp"
 #include "vehicle_sync_state.hpp"
 #include "vehicle_damage_sync.hpp"
+#include "vehicle_controls.hpp"
 #include "vehicle_extras_sync.hpp"
 #include "vehicle_playback.hpp"
 #include "world_env_helpers.hpp"
@@ -1250,7 +1251,7 @@ private:
         auto ride = partnerVehicles_.find(netId);
         if (ride != partnerVehicles_.end() && ride->second.handle == v) {
             ride->second.lastAppliedEngineHealth = batch.vehicles[0].engineHealth;
-            ride->second.parts.applied = batch.vehicles[0].reserved;
+            ride->second.parts.applied = policy::VehicleDamageMask::Unpack(batch.vehicles[0].reserved, batch.vehicles[0].seatCount);
         }
         net.SendUnreliable(MsgType::VehicleBatch, batch);
     }
@@ -1270,7 +1271,7 @@ private:
         dst.velY = vel.y;
         dst.velZ = vel.z;
 
-        // Cosmetic steering/brake cues derived from motion history (zero wire change).
+        // Without the real steering and brake pedal (unknown game build) they are estimated from the motion.
         float curHeading = 0.0f;
         iv::GetCarHeading(v, &curHeading);
         float speedMps = std::sqrt(vel.x * vel.x + vel.y * vel.y);
@@ -1290,7 +1291,9 @@ private:
         Math::QuatNormalize(dst.qx, dst.qy, dst.qz, dst.qw);
         const float forward = policy::VehicleAuthority::ForwardSpeed(
             dst.qx, dst.qy, dst.qz, dst.qw, vel.x, vel.y);
-        dst.steerAngle = policy::VehicleVisualPolicy::EstimateSteerBias(yawRate, forward);
+        bool brakeLamps = false;
+        const bool realControls = VehicleControls::Read(v, dst.steerAngle, brakeLamps);
+        if (!realControls) dst.steerAngle = policy::VehicleVisualPolicy::EstimateSteerBias(yawRate, forward);
 
         int32_t c1 = 0, c2 = 0, c3 = 0, c4 = 0;
         iv::GetCarColours(v, &c1, &c2);
@@ -1302,21 +1305,22 @@ private:
 
         uint32_t maxP = 0;
         iv::GetMaximumNumberOfPassengers(v, &maxP);
-        dst.seatCount    = static_cast<int8_t>(std::min<uint32_t>(maxP + 1, 16));
         dst.engineHealth = iv::GetEngineHealth(v);
 
-        // Pack 4 burst tyres (FL/FR/RL/RR) + 4 broken/damaged doors into reserved byte (zero protocol break)
-        uint8_t tyreBits = 0;
+        uint16_t tyreBits = 0;
         uint8_t doorBits = 0;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < policy::VehicleDamageMask::kTyres; ++i) {
             if (iv::IsCarTyreBurst(v, policy::VehicleDamageMask::kWheelIndices[i])) {
-                tyreBits |= static_cast<uint8_t>(1u << i);
+                tyreBits |= policy::VehicleDamageMask::kTyreBits[i];
             }
+        }
+        for (int i = 0; i < 4; ++i) {
             if (iv::IsCarDoorDamaged(v, i)) {
                 doorBits |= static_cast<uint8_t>(1u << i);
             }
         }
-        dst.reserved = policy::VehicleDamageMask::Pack(tyreBits, doorBits);
+        dst.reserved = policy::VehicleDamageMask::Pack(static_cast<uint8_t>(tyreBits), doorBits);
+        dst.seatCount = policy::VehicleDamageMask::PackSeats(maxP + 1, tyreBits);
 
         uint16_t flags = VF_NONE;
         iv::Ped drv = 0;
@@ -1334,7 +1338,8 @@ private:
         if (isWingman) flags |= VF_WINGMAN_CAR;
         if (iv::IsCarDead(v)) flags |= VF_DEAD;
         if (iv::IsCarOnFire(v)) flags |= VF_ON_FIRE;
-        if (policy::VehicleVisualPolicy::ShouldShowBrakeLights(prev.lastSpeed, speedMps, dtSec, hasDriver)) {
+        if (!realControls) brakeLamps = policy::VehicleVisualPolicy::ShouldShowBrakeLights(prev.lastSpeed, speedMps, dtSec, hasDriver);
+        if (brakeLamps) {
             flags |= VF_BRAKELIGHTS;
         }
         uint32_t hp = 0;

@@ -512,9 +512,21 @@ private:
 // VehicleDamageMask: packs 4 main burst tyres (FL, FR, RL, RR -> bits 0..3)
 // and 4 main broken/damaged doors (FL, FR, RL, RR -> bits 4..7) into the
 // existing 1-byte SyncedVehicleData::reserved slot (zero protocol change).
+// The middle wheels of a three-axle truck (bits 8, 9) travel above the seat
+// count, which nobody reads.
 // ---------------------------------------------------------------------------
 struct VehicleDamageMask {
-    static constexpr uint32_t kWheelIndices[4] = { 0u, 1u, 4u, 5u };
+    static constexpr int kTyres = 6;
+    static constexpr uint32_t kWheelIndices[kTyres] = { 0u, 1u, 4u, 5u, 2u, 3u };
+    static constexpr uint16_t kTyreBits[kTyres] = { 1u, 2u, 4u, 8u, 0x100u, 0x200u };
+    static constexpr int kSeatBits = 5;
+
+    static int8_t PackSeats(uint32_t seats, uint16_t mask) {
+        return static_cast<int8_t>(std::min<uint32_t>(seats, 16u) | ((mask >> 8 & 3u) << kSeatBits));
+    }
+    static uint16_t Unpack(uint8_t reserved, int8_t seats) {
+        return static_cast<uint16_t>(reserved | ((static_cast<uint8_t>(seats) >> kSeatBits & 3u) << 8));
+    }
 
     static uint8_t Pack(uint8_t tyreBits4, uint8_t doorBits4) {
         return static_cast<uint8_t>((tyreBits4 & 0x0Fu) | ((doorBits4 & 0x0Fu) << 4));
@@ -524,16 +536,15 @@ struct VehicleDamageMask {
         return static_cast<uint8_t>(packed & 0x0Fu);
     }
 
-    static uint8_t DoorBits(uint8_t packed) {
+    static uint8_t DoorBits(uint16_t packed) {
         return static_cast<uint8_t>((packed >> 4) & 0x0Fu);
     }
 
-    static bool IsTyreBurst(uint8_t packed, int idx) {
-        if (idx < 0 || idx >= 4) return false;
-        return ((packed >> idx) & 1u) != 0;
+    static bool IsTyreBurst(uint16_t packed, int idx) {
+        return idx >= 0 && idx < kTyres && (packed & kTyreBits[idx]) != 0;
     }
 
-    static bool IsDoorBroken(uint8_t packed, int idx) {
+    static bool IsDoorBroken(uint16_t packed, int idx) {
         if (idx < 0 || idx >= 4) return false;
         return ((packed >> (idx + 4)) & 1u) != 0;
     }

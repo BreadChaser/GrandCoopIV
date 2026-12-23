@@ -30,11 +30,10 @@ static void TestCoast(float speed) {
     const auto t = start + ring.renderDelayMs;
     Near(Render(ring, t + 100).velY, speed);
     Near(Render(ring, t + 150).velY, speed * 0.5f);
-    Near(Render(ring, t + 150).steer, 0.25f);
     Near(Render(ring, t + 200).velY, 0.f);
     Near(Render(ring, t + 200).posY, 0.15f * speed);
     Near(Render(ring, t + 3000).posY, 0.15f * speed);
-    Near(Render(ring, t + 3000).steer, 0.f);
+    Near(Render(ring, t + 3000).steer, 0.5f);
     float prev = 0;
     for (unsigned i = 1; i <= 500; ++i) {
         const auto pos = Render(ring, t + i).posY;

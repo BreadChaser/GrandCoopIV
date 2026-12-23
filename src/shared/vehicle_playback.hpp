@@ -73,7 +73,7 @@ struct VehicleMotion {
         out.velX = mix(a.velX, b.velX) * (1.f - fade);
         out.velY = mix(a.velY, b.velY) * (1.f - fade);
         out.velZ = mix(a.velZ, b.velZ) * (1.f - fade);
-        out.steer = mix(a.steer, b.steer) * (1.f - fade);
+        out.steer = mix(a.steer, b.steer); // a standing car keeps its wheels turned
     }
 };
 

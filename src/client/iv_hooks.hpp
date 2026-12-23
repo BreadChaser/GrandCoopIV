@@ -738,7 +738,11 @@ public:
     }
 
     const uint8_t* PedAddress(int32_t handle) const { return EntityAddress(pPedPool_, handle); }
-    const uint8_t* VehicleAddress(int32_t handle) const { return EntityAddress(pVehiclePool_, handle); }
+    // Null also when a vehicle is smaller than the caller needs.
+    const uint8_t* VehicleAddress(int32_t handle, size_t needed = 0) const {
+        const uint8_t* at = EntityAddress(pVehiclePool_, handle);
+        return at && static_cast<size_t>((*pVehiclePool_)->m_nEntrySize) >= needed ? at : nullptr;
+    }
 
     const uint8_t* EntityAddress(fwBasePool** ppPool, int32_t handle) const {
         if (!ppPool || !*ppPool || !IsPoolHandleValid(ppPool, handle)) return nullptr;
