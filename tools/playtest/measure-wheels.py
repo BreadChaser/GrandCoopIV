@@ -53,8 +53,9 @@ def hold(seconds, *keys):
 
 
 # Only a player's own steering key moves the field at +0x1080.
-key("key", driver, "keydown", "a"); time.sleep(0.5)
-mine = next((c for c in real.cars() if abs(real.read("f", c[0] + 0x1080)[0]) > 0.5), None)
+steered = lambda: {c[0]: abs(real.read("f", c[0] + 0x1080)[0]) > 0.5 for c in real.cars()}
+before = steered(); key("key", driver, "keydown", "a"); time.sleep(0.5); after = steered()
+mine = next((c for c in real.cars() if after.get(c[0]) and not before.get(c[0])), None)
 key("key", driver, "keyup", "a")
 if not mine: sys.exit(driver + " is not at the wheel of a car")
 theirs = copy.nearest(mine[1])

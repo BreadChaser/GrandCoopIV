@@ -77,6 +77,7 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
         iv::SetVehicleSteerBias(e.handle, Math::Clamp(target.steer, -0.55f, 0.55f));
     }
 
+    const VehicleControls::KeepSpinning wheels(e.handle);
     const bool onWheels = iv::IsVehicleOnAllWheels(e.handle);
     const bool wasCorrecting = e.correctingSlide;
     e.correctingSlide = false;

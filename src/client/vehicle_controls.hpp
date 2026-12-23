@@ -43,6 +43,33 @@ public:
         return true;
     }
 
+    // The game stops the wheels of a vehicle that is put somewhere, even a centimetre further: while this
+    // lives, they keep turning.
+    class KeepSpinning {
+    public:
+        explicit KeepSpinning(iv::Vehicle car) : car_(car) { Each([](float& kept, float& spin) { kept = spin; }); }
+        ~KeepSpinning() { Each([](float& kept, float& spin) { if (spin == 0.0f) spin = kept; }); }
+        KeepSpinning(const KeepSpinning&) = delete;
+        KeepSpinning& operator=(const KeepSpinning&) = delete;
+
+    private:
+        template <typename Do>
+        void Each(Do act) {
+            uint8_t* at = Address(car_);
+            if (!at) return;
+            uint8_t* wheels = nullptr;
+            uint32_t count = 0;
+            std::memcpy(&wheels, at + Layout::kWheels, sizeof(wheels));
+            std::memcpy(&count, at + Layout::kWheelCount, sizeof(count));
+            if (reinterpret_cast<uintptr_t>(wheels) < 0x10000u || count > Layout::kMaxWheels) return;
+            for (uint32_t i = 0; i < count; ++i) {
+                act(spin_[i], *reinterpret_cast<float*>(wheels + i * Layout::kWheelSize + Layout::kWheelSpin));
+            }
+        }
+        iv::Vehicle car_;
+        float spin_[Layout::kMaxWheels]{};
+    };
+
     // Start of every tick and before unloading: a vehicle that is no longer played as a copy, because it was
     // left alone or a player here took it, is the game's again.
     static void Release() {

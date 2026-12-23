@@ -65,6 +65,9 @@ struct VehicleControlsLayout {
     // leaves the controls alone. Otherwise it brakes a car whose driver has no task, or that has none: copies
     // slid along on locked, smoking wheels.
     static constexpr size_t kOwner = 0xF10u;
+    static constexpr size_t kWheels = 0xF80u, kWheelCount = 0xF84u; // array of wheels and its length
+    static constexpr size_t kWheelSize = 0x170u, kWheelSpin = 0x80u;
+    static constexpr uint32_t kMaxWheels = 10u;
     static constexpr uint8_t kNobody = 0xFFu, kSomeoneElse = 5u;
 
     // code: the function behind the native. "movss [eax+bias], xmm0; ret" ends it.
