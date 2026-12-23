@@ -140,7 +140,7 @@ public:
 
         if (activeNow) {
             hostCutsceneEndPendingMs_ = 0;
-            room_.TickHost(nowMs, net);
+            room_.TickHost(nowMs, curName, net);
             auto FillCutsceneCamOrPedPos = [&](CutsceneEventPayload& ce) {
                 float cx = 0, cy = 0, cz = 0;
                 uint32_t cam = 0;
@@ -270,6 +270,7 @@ public:
 
             if (HasQueuedCutscene() && queuedCutscene_.name == reqName) {
                 queuedCutscene_.confirmed = true;
+                CorrectPlace(ceX, ceY, ceZ, queuedCutscene_.x, queuedCutscene_.y, queuedCutscene_.z);
                 return;
             }
 
@@ -280,7 +281,8 @@ public:
                 if (!partnerStartConfirmed_) {
                     partnerStartConfirmed_ = true;
                     GCIV_LOG("WorldSync: Host confirmed start for cutscene '%s'", nameBuf);
-                    BringToScene(ceX, ceY, ceZ); // the preload only knew where the Host stood
+                    if (CorrectPlace(ceX, ceY, ceZ, partnerCutsceneX_, partnerCutsceneY_, partnerCutsceneZ_) &&
+                        partnerScene_.requested) BringToScene(ceX, ceY, ceZ); // else the request does it
                 }
                 return;
             }
@@ -391,6 +393,12 @@ private:
         float    x = 0, y = 0, z = 0;
         uint32_t vehNetId  = 0;
         int8_t   seatIndex = -2;
+    };
+
+    struct CameFrom {
+        bool     active = false;
+        float    x = 0, y = 0, z = 0;
+        uint32_t room = 0;
     };
 
     struct PartnerSceneLoad {
@@ -567,7 +575,7 @@ private:
         // Do NOT call LoadScene/StartLoadScene/LoadAllObjectsNow during active cutscene playback:
         // blocking streaming stalls the video thread while cutscene audio runs ahead!
         // Only activate an interior if the cutscene camera enters a new interior room.
-        room_.TickPartner(nowMs);
+        room_.TickPartner(nowMs, partnerCutsceneName_);
         if (nowMs - partnerLastCutCamCheckMs_ >= 1000) {
             partnerLastCutCamCheckMs_ = nowMs;
             uint32_t cam = 0;
@@ -750,6 +758,7 @@ private:
         iv::SetCameraControlsDisabledWithPlayerControls(false);
         const iv::Ped ped = iv::GetLocalPlayerPed();
         if (iv::DoesCharExist(ped)) {
+            LeaveScene(ped);
             iv::FreezeCharPosition(ped, false);
             iv::SetCharCollision(ped, true);
             iv::SetCharVisible(ped, true);
@@ -781,6 +790,34 @@ private:
         if (beginRegroup_) beginRegroup_(rg.x, rg.y, rg.z, rg.vehNetId, rg.seatIndex, nowMs);
     }
 
+    // The preload only knew where the Host stood. True: the scene is somewhere else, and that is noted.
+    static bool CorrectPlace(float x, float y, float z, float& px, float& py, float& pz) {
+        using Room = policy::CutsceneRoomPolicy;
+        if (!Room::HasSceneAnchor(x, y, z) || Room::IsNearScene(x, y, z, px, py, pz)) return false;
+        px = x; py = y; pz = z;
+        return true;
+    }
+
+    // The place of a scene is a camera in mid-air, or a house he has no business in. Before he is let go he is
+    // put where he will be: with the Host if he follows him, else where he was.
+    void LeaveScene(iv::Ped me) {
+        if (!cameFrom_.active) return;
+        const auto& follow = pendingRegroupAfterCutscene_;
+        // Beside the Host's car, not in it: the regroup seats him.
+        const CameFrom to = follow.active ? CameFrom{true, follow.x + (follow.vehNetId ? 3.0f : 0.0f), follow.y, follow.z, 0u} : cameFrom_;
+        cameFrom_ = {};
+        iv::LoadScene(to.x, to.y, to.z);
+        iv::RequestCollisionAtPosn(to.x, to.y, to.z);
+        iv::SetCharCoordinatesNoOffset(me, to.x, to.y, to.z);
+        uint32_t house = 0;
+        iv::GetInteriorAtCoords(to.x, to.y, to.z, &house);
+        if (house != 0 && to.room != 0) {
+            iv::ActivateInterior(house, true);
+            iv::SetCharRoomKey(me, to.room);
+        }
+        GCIV_LOG("WorldSync: left the scene for (%.1f,%.1f,%.1f)%s", to.x, to.y, to.z, follow.active ? " with the Host" : ", where he was");
+    }
+
     // From across the town the Partner saw the actors without their room. After the scene he is brought to the
     // Host anyway. Held still, because the ground there may not be loaded yet; RestoreLocalPlayer lets him go.
     void BringToScene(float x, float y, float z) {
@@ -790,6 +827,7 @@ private:
         iv::GetCharCoordinates(me, &mx, &my, &mz);
         if (!policy::CutsceneRoomPolicy::BringToScene(x, y, z, mx, my, mz)) return;
         partnerControlSuppressed_ = true; // so that he is let go however this ends
+        if (!cameFrom_.active) cameFrom_ = {true, mx, my, mz, iv::GetCharRoomKey(me)};
         iv::FreezeCharPosition(me, true);
         iv::SetCharCoordinatesNoOffset(me, x, y, z);
         GCIV_LOG("WorldSync: brought to the scene at (%.1f,%.1f,%.1f) from (%.1f,%.1f,%.1f)", x, y, z, mx, my, mz);
@@ -866,7 +904,6 @@ private:
         partnerCutsceneFinishPendingMs_ = 0;
         partnerCutsceneStage_   = 1;
         partnerScene_          = {};
-        room_.Reset();
         partnerCutsceneHostEnded_ = false;
         partnerLastCutCamCheckMs_ = 0;
         partnerInCutscene_      = true;
@@ -919,6 +956,7 @@ private:
     uint32_t    partnerBusySinceMs_ = 0;
     bool        partnerCutscenePlaybackStarted_ = false;
     SceneRoomSync room_;
+    CameFrom    cameFrom_{}; // where he was before BringToScene
     bool        partnerCutsceneSwappedModel_ = false;
     bool        partnerCutsceneHostEnded_ = false;
     PartnerSceneLoad partnerScene_{};

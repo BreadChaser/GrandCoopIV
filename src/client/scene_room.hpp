@@ -4,16 +4,17 @@
 #include "net_client.hpp"
 #include "../shared/scene_room_policy.hpp"
 
+#include <string>
+
 namespace gciv {
 
 // During a scene the Partner's camera is in the same room as the Host's (SceneRoom).
 class SceneRoomSync {
 public:
     bool OnMessage(const char* text) { return room_.OnMessage(text); }
-    void Reset() { *this = {}; }
 
     // Host, while a scene plays: every change, and all again each second.
-    void TickHost(uint32_t nowMs, NetClient& net) {
+    void TickHost(uint32_t nowMs, const std::string& scene, NetClient& net) {
 #ifdef GCIV_PLAYTEST
         Trace("host", nowMs);
 #endif
@@ -23,15 +24,15 @@ public:
         sentMs_ = nowMs ? nowMs : 1u;
         CoopCmdPayload cmd{};
         cmd.kind = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
-        policy::SceneRoom::Format(cmd.text, sizeof(cmd.text), key);
+        policy::SceneRoom::Format(cmd.text, sizeof(cmd.text), key, policy::SceneRoom::Scene(scene.c_str()));
         net.SendReliable(MsgType::CoopCmd, cmd);
     }
 
-    void TickPartner(uint32_t nowMs) {
+    void TickPartner(uint32_t nowMs, const std::string& scene) {
 #ifdef GCIV_PLAYTEST
         Trace("partner", nowMs);
 #endif
-        const uint32_t key = room_.Tick(Own(), nowMs);
+        const uint32_t key = room_.Tick(Own(), policy::SceneRoom::Scene(scene.c_str()), nowMs);
         if (key == 0) return;
         iv::SetRoomForViewportByKey(iv::GetGameViewportId(), key);
         GCIV_LOG("SceneRoom: camera had no room, put into %08X (now %08X)", key, Own());
