@@ -462,7 +462,8 @@ private:
         return clients_.begin()->first;
     }
 
-    void removeClient(uint32_t clientId, const char* reason) {
+    // replaced: the same player takes the seat over at once, so nobody else becomes the Host in between.
+    void removeClient(uint32_t clientId, const char* reason, bool replaced = false) {
         auto it = clients_.find(clientId);
         if (it == clients_.end()) return;
 
@@ -489,7 +490,7 @@ private:
             hostManuallySwapped_ = false;
             clearCachedHostState();
 
-            if (!clients_.empty()) {
+            if (!clients_.empty() && !replaced) {
                 if (config_.autoAssignFirstHost) {
                     uint32_t nextHost = selectNextHostId();
                     setHost(nextHost, true);
@@ -707,14 +708,14 @@ private:
         if (isReliable) sendAck(from, hdr.seq);
 
         // Somebody whose connection broke off is back before his old seat timed out (a live client is heard
-        // every two seconds). His address may have changed meanwhile.
+        // every two seconds). From another address it could be somebody else with the same name.
         bool wasHost = false;
         if (!marked && !name.empty()) {
             for (const auto& entry : clients_) {
                 const auto& old = entry.second;
-                if (old.username != name || old.reload.until || now - old.lastSeenMs < 6000u) continue;
+                if (old.endpoint.ip != ep.ip || old.username != name || old.reload.until || now - old.lastSeenMs < 6000u) continue;
                 wasHost = old.id == hostPlayerId_;
-                removeClient(old.id, "came back");
+                removeClient(old.id, "came back", true);
                 break;
             }
         }

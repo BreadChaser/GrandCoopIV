@@ -412,6 +412,9 @@ public:
         return dead && !mission && !sentBefore && minDist > kFreshBodyM;
     }
 
+    // Bodies only use the room that the living leave in a batch.
+    static constexpr float kBodyPenalty = 5000.0f;
+
     static float ScorePed(float minDist, bool inCombat, bool shooting,
                           bool hasWeapon, bool inSyncedVeh, bool isMission = false) {
         float score = minDist;
@@ -664,7 +667,7 @@ struct DoorReconcilePolicy {
             if (realOpen != ((lastReal & bit) != 0)) tries[d] = holds[d] = 0;
             if (copyOpen == realOpen || (!realKnown && !moving)) {
                 differs[d] = 0;
-                if (holds[d] < kHolds && ++holds[d] == kHolds) tries[d] = 0;
+                if (copyOpen == realOpen && holds[d] < kHolds && ++holds[d] == kHolds) tries[d] = 0;
                 continue;
             }
             holds[d] = 0;

@@ -174,6 +174,11 @@ void TestDoors() {
     int opened = 0;
     for (int i = 0; i < 200; ++i) opened += f.Check(i % 3 == 0 ? 0x8 : 0, 0x8, 0.f, true).open == 0x8;
     assert(opened == P::kTries);
+    // Unknown real doors: parking with the door still open is no agreement.
+    P s;
+    int shut = 0;
+    for (int i = 0; i < 400; ++i) shut += s.Check(0x1, 0, i / 20 % 2 ? 0.f : 9.f, false).shut;
+    assert(shut == P::kTries);
     // The real door is shut and opened again: a new attempt.
     f.Check(0, 0, 0.f, true);
     f.Check(0, 0x8, 0.f, true);

@@ -68,8 +68,17 @@ int testComeBack(uint16_t port) {
     again.sendHello(0);
     ok &= check(waitFor({&host, &again}, [&] { return again.isWelcomed() && !again.isHost(); }, 1500), "A silent player gets his seat back on a full server");
     silence(again);
+    again.clearInbox();
     host2.sendHello(0);
     ok &= check(waitFor({&host2, &again}, [&] { return host2.isHost() && again.hostPlayerId() == host2.playerId(); }, 1500), "A silent Host comes back as the Host");
+    bool promoted = false;
+    for (const auto& p : again.inbox()) {
+        gciv::RoleUpdatePayload r{};
+        if (p.hdr.type != static_cast<uint8_t>(gciv::MsgType::RoleUpdate) || p.payload.size() < sizeof(r)) continue;
+        std::memcpy(&r, p.payload.data(), sizeof(r));
+        promoted |= r.hostPlayerId == again.playerId();
+    }
+    ok &= check(!promoted, "The Partner is not made Host in between");
     partner.sendPing(); // his seat went to the one who came back
     ok &= check(waitFor({&partner, &host2, &again}, [&] {
         const auto& in = partner.inbox();
