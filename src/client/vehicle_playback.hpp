@@ -85,7 +85,7 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
     }
 
     const VehicleControls::KeepSpinning wheels(e.handle);
-    const bool onWheels = iv::IsVehicleOnAllWheels(e.handle);
+    const bool onWheels = VehicleControls::HasWheels(e.handle) && iv::IsVehicleOnAllWheels(e.handle);
     const bool wasCorrecting = e.correctingSlide;
     e.correctingSlide = false;
     if (policy::ShouldTeleportSnap(cx - target.posX, cy - target.posY,

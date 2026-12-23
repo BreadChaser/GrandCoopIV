@@ -43,6 +43,14 @@ public:
         return true;
     }
 
+    // A boat has none, and the game then calls it "on all wheels".
+    static bool HasWheels(iv::Vehicle car) {
+        const uint8_t* at = Address(car);
+        uint32_t count = 1;
+        if (at) std::memcpy(&count, at + Layout::kWheelCount, sizeof(count));
+        return count != 0;
+    }
+
     // The game stops the wheels of a vehicle that is put somewhere, even a centimetre further: while this
     // lives, they keep turning.
     class KeepSpinning {
