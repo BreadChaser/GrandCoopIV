@@ -476,6 +476,9 @@ void TestPriorityRanker() {
     CheckNear(EntityPriorityRanker::ScoreVehicle(d, true, true, true, true),
               50.0f - 17500.0f, "rank.veh.stacked");
 
+    Check(!EntityPriorityRanker::SkipBody(true, false, false, 3.0f), "a fresh body at a player's feet is sent");
+    Check(EntityPriorityRanker::SkipBody(true, false, false, 60.0f), "a far body nobody knew stays unsent");
+    Check(!EntityPriorityRanker::SkipBody(true, false, true, 60.0f), "a known ped who died is still sent");
     float pPlain  = EntityPriorityRanker::ScorePed(d, false, false, false, false);
     float pVeh    = EntityPriorityRanker::ScorePed(d, false, false, false, true);
     float pWeapon = EntityPriorityRanker::ScorePed(d, false, false, true, false);

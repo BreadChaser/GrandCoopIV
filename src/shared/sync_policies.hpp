@@ -405,6 +405,13 @@ public:
         return score;
     }
 
+    // A body that was never sent while alive (shot right after a jump, for example) matters only where a
+    // player can see it: it lay at the Host's feet and the Partner's street was empty.
+    static constexpr float kFreshBodyM = 35.0f;
+    static bool SkipBody(bool dead, bool mission, bool sentBefore, float minDist) {
+        return dead && !mission && !sentBefore && minDist > kFreshBodyM;
+    }
+
     static float ScorePed(float minDist, bool inCombat, bool shooting,
                           bool hasWeapon, bool inSyncedVeh, bool isMission = false) {
         float score = minDist;

@@ -253,8 +253,7 @@ public:
                 }
             }
 
-            // Skip uninteresting dead ambient peds unless already tracked
-            if (dead && !isMission && hostPedHandleToNet_.find(p) == hostPedHandleToNet_.end()) continue;
+            if (policy::EntityPriorityRanker::SkipBody(dead, isMission, hostPedHandleToNet_.count(p) != 0, minDist)) continue;
 
             float score = policy::EntityPriorityRanker::ScorePed(
                 minDist, combat, shooting, wep != 0, vehNet != 0, isMission);
