@@ -539,7 +539,13 @@ private:
         }
 
         if (epIt == endpointToId_.end()) {
-            return; // Unknown sender
+            // Only a client who thinks he is connected pings: his seat timed out, or this server was restarted.
+            // One who is just swapping his DLL may have a late ping under way.
+            const bool swapping = std::any_of(clients_.begin(), clients_.end(), [&](const auto& entry) {
+                return entry.second.reload.until && entry.second.endpoint == ep;
+            });
+            if (msgType == gciv::MsgType::Ping && !swapping) sendUnreliableRaw(from, gciv::MsgType::Disconnect, 0, 0, nullptr, 0);
+            return;
         }
 
         auto cIt = clients_.find(epIt->second);
@@ -700,6 +706,19 @@ private:
         if (marked && stillActive) return; // Retry after a reordered Disconnect.
         if (isReliable) sendAck(from, hdr.seq);
 
+        // Somebody whose connection broke off is back before his old seat timed out (a live client is heard
+        // every two seconds). His address may have changed meanwhile.
+        bool wasHost = false;
+        if (!marked && !name.empty()) {
+            for (const auto& entry : clients_) {
+                const auto& old = entry.second;
+                if (old.username != name || old.reload.until || now - old.lastSeenMs < 6000u) continue;
+                wasHost = old.id == hostPlayerId_;
+                removeClient(old.id, "came back");
+                break;
+            }
+        }
+
         if (clients_.size() >= static_cast<size_t>(config_.maxPlayers)) {
             std::printf("[GrandCoopIV] Rejected %s:%u (server full)\n",
                         formatIp(ep.ip).c_str(), static_cast<unsigned>(ep.port));
@@ -737,9 +756,11 @@ private:
         endpointToId_[ep] = newId;
         ClientSession& newClient = clients_[newId];
 
-        bool shouldBecomeHost = false;
+        bool shouldBecomeHost = wasHost;
 
-        if (!config_.hostUsername.empty() && equalsIgnoreCase(newClient.username, config_.hostUsername)) {
+        if (wasHost) {
+            // still his mission
+        } else if (!config_.hostUsername.empty() && equalsIgnoreCase(newClient.username, config_.hostUsername)) {
             if (hostPlayerId_ != newId) {
                 shouldBecomeHost = true;
             }

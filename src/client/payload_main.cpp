@@ -602,7 +602,7 @@ private:
                 world_.ResetAll();
                 ride_.Reset();
                 studio_.OnDisconnected();
-                hud_.PushToast("Disconnected by server.");
+                if (!net_.IsConnected()) hud_.PushToast("Server refused the connection."); // a lost one is told in OnTick
                 break;
             }
             default:

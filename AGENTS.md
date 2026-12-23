@@ -159,7 +159,8 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
 - `tests/` — standalone `test_*.cpp` programs gate the build except the network peer. Suites include `session_policy_cases.hpp`,
   `vehicle_policy_cases.hpp` (seat, driving, and vehicle snapshots), `test_peer.cpp` with `udp_peer.hpp` (protocol test peer).
   Run `dist/tests/test_peer --reload PORT` against an empty, disposable local relay with
-  `MaxPlayers=2` for the resume scenarios in `reload_peer_cases.hpp`.
+  `MaxPlayers=2` for the resume scenarios in `reload_peer_cases.hpp`; `--come-back PORT` (same server settings) for
+  players who return after their connection broke off.
 
 ## Build & test
 

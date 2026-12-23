@@ -43,6 +43,41 @@ void handleSignal(int) {
     g_running = 0;
 }
 
+// MaxPlayers=2. A player whose connection broke off gets his seat and role back at once; nobody can take
+// the seat of a live player by using his name.
+int testComeBack(uint16_t port) {
+    UdpPeer host("BackHost", false), partner("BackPartner", false), again("BackPartner", false), thief("BackHost", false), host2("BackHost", false);
+    for (auto* peer : {&host, &partner, &again, &thief, &host2}) if (!peer->open("127.0.0.1", port)) return 1;
+    const auto silence = [](UdpPeer& alive) {
+        for (int i = 0; i < 14; ++i) {
+            alive.sendPing();
+            waitFor({&alive}, [] { return false; }, 500);
+        }
+    };
+    const auto check = [](bool ok, const char* label) {
+        std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", label);
+        return ok;
+    };
+    host.sendHello(0);
+    if (!waitFor({&host}, [&] { return host.isHost(); }, 1500)) return 1;
+    partner.sendHello(0);
+    if (!waitFor({&host, &partner}, [&] { return partner.isWelcomed(); }, 1500)) return 1;
+    thief.sendHello(0);
+    bool ok = check(!waitFor({&host, &partner, &thief}, [&] { return thief.isWelcomed(); }, 600), "A live player keeps his seat");
+    silence(host);
+    again.sendHello(0);
+    ok &= check(waitFor({&host, &again}, [&] { return again.isWelcomed() && !again.isHost(); }, 1500), "A silent player gets his seat back on a full server");
+    silence(again);
+    host2.sendHello(0);
+    ok &= check(waitFor({&host2, &again}, [&] { return host2.isHost() && again.hostPlayerId() == host2.playerId(); }, 1500), "A silent Host comes back as the Host");
+    partner.sendPing(); // his seat went to the one who came back
+    ok &= check(waitFor({&partner, &host2, &again}, [&] {
+        const auto& in = partner.inbox();
+        return std::any_of(in.begin(), in.end(), [](const auto& p) { return p.hdr.type == static_cast<uint8_t>(gciv::MsgType::Disconnect); });
+    }, 1000), "Who has no seat any more is told so");
+    return ok ? 0 : 1;
+}
+
 int testPreferredHostJoin(uint16_t port) {
     UdpPeer partner("PeerPartner", false);
     UdpPeer host("PeerHost", false);
@@ -1296,6 +1331,12 @@ int main(int argc, char** argv) {
         const long port = std::strtol(argv[2], nullptr, 10);
         if (port < 1 || port > 65535) return 1;
         return testReload(static_cast<uint16_t>(port));
+    }
+
+    if (argc == 3 && std::string(argv[1]) == "--come-back") {
+        const long port = std::strtol(argv[2], nullptr, 10);
+        if (port < 1 || port > 65535) return 1;
+        return testComeBack(static_cast<uint16_t>(port));
     }
 
     if (argc == 3 && std::string(argv[1]) == "--preferred-host-join") {

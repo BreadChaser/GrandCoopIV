@@ -370,8 +370,9 @@ public:
 
             if (type == MsgType::Disconnect) {
                 if (!deferGameplay && onPacket) onPacket(hdr, payload, payloadLen);
+                if (IsConnected()) lost_ = true; // else: it refused us
                 Disconnect(false);
-                lastStatus_ = "Disconnected by server";
+                lastStatus_ = lost_ ? "Lost connection to server - reconnecting" : "Disconnected by server";
                 return;
             }
 
