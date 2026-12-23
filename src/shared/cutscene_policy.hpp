@@ -190,6 +190,13 @@ struct CutsceneRoomPolicy {
         }
     }
 
+    // A script that names the scene's room right before the scene means this one, however far away the Host still
+    // stands. An older room may belong to another scene. The Partner stood in the open city without the room.
+    static constexpr uint32_t kFreshRoomMs = 5000u;
+    static bool RoomIsForScene(bool known, uint32_t namedMs, uint32_t nowMs) {
+        return known && nowMs - namedMs <= kFreshRoomMs;
+    }
+
     static bool IsNearScene(float sceneX, float sceneY, float sceneZ,
                             float roomX, float roomY, float roomZ) {
         if (!HasSceneAnchor(sceneX, sceneY, sceneZ) || !HasSceneAnchor(roomX, roomY, roomZ)) {

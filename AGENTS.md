@@ -118,6 +118,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     start relay, and the Partner playback state machine. Wired into `WorldSync` through small
     callbacks (vehicle-net-id allocator, fade-regroup starter, notifier, Host probe) so it
     has no circular header dependency.
+  - `scene_room.hpp` — puts the Partner's scene camera into the room of the Host's when the game did not find it (`@SYS:VRM:`, `src/shared/scene_room_policy.hpp`, `test_scene_room.cpp`).
   - `scripted_camera_sync.hpp` — relays the host's active mission camera and owns the partner's temporary view.
   - `first_person_camera.hpp` — optional built-in first-person head camera (`F3` / `F7`, `FirstPerson` INI) using scripting natives only, with automatic suspend/cleanup.
   - `script_env_sync.hpp` — reload-safe persistent native-table trampolines (IPLs,

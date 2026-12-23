@@ -12,6 +12,7 @@
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
 #include "net_client.hpp"
+#include "scene_room.hpp"
 #include "script_env_sync.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/cutscene_policy.hpp"
@@ -139,6 +140,7 @@ public:
 
         if (activeNow) {
             hostCutsceneEndPendingMs_ = 0;
+            room_.TickHost(nowMs, net);
             auto FillCutsceneCamOrPedPos = [&](CutsceneEventPayload& ce) {
                 float cx = 0, cy = 0, cz = 0;
                 uint32_t cam = 0;
@@ -221,6 +223,8 @@ public:
             if (namedReplacement) SendPreload(net, curName, localPed);
         }
     }
+
+    bool OnRoom(const char* text) { return room_.OnMessage(text); }
 
     void OnPreload(const CoopCmdPayload& cmd, const ClientConfig& cfg, CharStudio& studio,
                    uint32_t nowMs, uint32_t seq) {
@@ -562,6 +566,7 @@ private:
         // Do NOT call LoadScene/StartLoadScene/LoadAllObjectsNow during active cutscene playback:
         // blocking streaming stalls the video thread while cutscene audio runs ahead!
         // Only activate an interior if the cutscene camera enters a new interior room.
+        room_.TickPartner(nowMs);
         if (nowMs - partnerLastCutCamCheckMs_ >= 1000) {
             partnerLastCutCamCheckMs_ = nowMs;
             uint32_t cam = 0;
@@ -845,6 +850,7 @@ private:
         partnerCutsceneFinishPendingMs_ = 0;
         partnerCutsceneStage_   = 1;
         partnerScene_          = {};
+        room_.Reset();
         partnerCutsceneHostEnded_ = false;
         partnerLastCutCamCheckMs_ = 0;
         partnerInCutscene_      = true;
@@ -860,6 +866,7 @@ private:
         CoopCmdPayload cmd{};
         cmd.kind = static_cast<uint8_t>(CoopCmdKind::NotifyToast);
         iv::GetCharCoordinates(localPed, &cmd.x, &cmd.y, &cmd.z);
+        ScriptEnvSync::Instance().FreshExtraRoom(name, GetTickCount(), cmd.x, cmd.y, cmd.z);
         policy::CutsceneRoomPolicy::ApplyPreloadAnchor(name, cmd.x, cmd.y, cmd.z);
         if (!policy::CutsceneRoomPolicy::HasSceneAnchor(cmd.x, cmd.y, cmd.z)) return;
         ScriptEnvSync::Instance().BindHostExtraRoomToCutscene(name);
@@ -895,6 +902,7 @@ private:
     bool        partnerControlSuppressed_ = false;
     uint32_t    partnerBusySinceMs_ = 0;
     bool        partnerCutscenePlaybackStarted_ = false;
+    SceneRoomSync room_;
     bool        partnerCutsceneSwappedModel_ = false;
     bool        partnerCutsceneHostEnded_ = false;
     PartnerSceneLoad partnerScene_{};

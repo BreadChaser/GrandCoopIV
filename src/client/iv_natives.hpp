@@ -224,6 +224,19 @@ inline uint32_t GetCharRoomKey(Ped ped) {
     Call<void>(0x266D0801u, ped, &key);
     return key;
 }
+inline int32_t GetGameViewportId() {
+    int32_t id = 0;
+    Call<void>(0x57F7558Bu, &id);
+    return id;
+}
+inline uint32_t GetKeyForViewportInRoom(int32_t viewport) {
+    uint32_t key = 0;
+    Call<void>(0x10776AAEu, viewport, &key);
+    return key;
+}
+inline void SetRoomForViewportByKey(int32_t viewport, uint32_t key) {
+    Call<void>(0x07EE2A45u, viewport, key);
+}
 inline void SetCharRoomKey(Ped ped, uint32_t key) {
     Call<void>(0x620C26D8u, ped, key);
 }

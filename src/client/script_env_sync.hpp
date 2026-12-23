@@ -280,6 +280,7 @@ public:
                     hasExtraRoom_ = true;
                     extraRoomScene_.clear();
                     extraRoomX_ = ev.x; extraRoomY_ = ev.y; extraRoomZ_ = ev.z;
+                    extraRoomMs_ = nowMs;
                     GCIV_LOG("ScriptEnvSync: Host script SET_CUTSCENE_EXTRA_ROOM_POS(%.1f,%.1f,%.1f) -> relaying",
                              ev.x, ev.y, ev.z);
                     SendSysCmd(net, 0, "XRM", ev.x, ev.y, ev.z, 0, 0);
@@ -836,6 +837,14 @@ public:
             return;
         }
         extraRoomScene_ = name;
+    }
+
+    // Host: where the scene about to start takes place, if its script has just said so.
+    bool FreshExtraRoom(const std::string& name, uint32_t nowMs, float& x, float& y, float& z) const {
+        if (!extraRoomScene_.empty() && extraRoomScene_ != name) return false;
+        if (!policy::CutsceneRoomPolicy::RoomIsForScene(hasExtraRoom_, extraRoomMs_, nowMs)) return false;
+        x = extraRoomX_; y = extraRoomY_; z = extraRoomZ_;
+        return true;
     }
 
     void EndHostCutsceneExtraRoom(const std::string& name) {
@@ -1432,6 +1441,7 @@ private:
     std::string lastBigKey_;
     uint32_t    lastBigMs_ = 0;
     bool     hasExtraRoom_ = false;
+    uint32_t extraRoomMs_ = 0;
     std::string extraRoomScene_;
     float    extraRoomX_ = 0.0f, extraRoomY_ = 0.0f, extraRoomZ_ = 0.0f;
     bool     partnerHasExtraRoom_ = false;

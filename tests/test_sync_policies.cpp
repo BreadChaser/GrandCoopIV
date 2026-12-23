@@ -964,6 +964,8 @@ void TestCutsceneRoomPolicy() {
     using Progress = CutsceneRoomPolicy::LoadProgress;
     Check(CutsceneRoomPolicy::AfterStagedLoadUpdate(true, false, 100u, 1899u) == Progress::Wait,
           "cutRoom.waitForOwnedStagedLoad");
+    Check(CutsceneRoomPolicy::RoomIsForScene(true, 1000, 1200) && !CutsceneRoomPolicy::RoomIsForScene(false, 1000, 1200) &&
+              !CutsceneRoomPolicy::RoomIsForScene(true, 1000, 9000), "a room named right before a scene is that scene's");
     Check(CutsceneRoomPolicy::AfterStagedLoadUpdate(true, true, 100u, 450u) == Progress::Ready,
           "cutRoom.useLoadedScene");
     Check(CutsceneRoomPolicy::AfterStagedLoadUpdate(false, true, 100u, 450u) == Progress::LoadSynchronously,
