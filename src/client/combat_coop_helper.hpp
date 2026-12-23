@@ -220,6 +220,8 @@ private:
         iv::TaskCombat(clone, localPed);
         ScriptAttackOrders::Instance().Note(clone);
         hostReinforcementPeds_.push_back(clone);
+        GCIV_LOG("CombatCoop: extra enemy ped=%d model=0x%08X at (%.1f,%.1f,%.1f), %u alive", clone, model, x, y, ground,
+                 static_cast<unsigned>(hostReinforcementPeds_.size()));
         return true;
     }
 
