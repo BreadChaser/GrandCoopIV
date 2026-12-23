@@ -33,6 +33,9 @@ struct VehicleMotion {
     float posX = 0, posY = 0, posZ = 0;
     float velX = 0, velY = 0, velZ = 0;
     float steer = 0;
+    // What the driver did at this moment, as it came over the wire (VehicleControls).
+    float pedals = 0;
+    bool hasPedals = false, lampsLit = false, handbrake = false;
 
     // Keep the old 150 ms travel bound. For a longer outage ease the speed
     // to zero instead of continuing to drive into a fixed position target.
@@ -74,6 +77,11 @@ struct VehicleMotion {
         out.velY = mix(a.velY, b.velY) * (1.f - fade);
         out.velZ = mix(a.velZ, b.velZ) * (1.f - fade);
         out.steer = mix(a.steer, b.steer); // a standing car keeps its wheels turned
+        const VehicleMotion& now = alpha < 0.5f ? a : b;
+        out.pedals = now.pedals;
+        out.hasPedals = now.hasPedals;
+        out.lampsLit = now.lampsLit;
+        out.handbrake = now.handbrake;
     }
 };
 

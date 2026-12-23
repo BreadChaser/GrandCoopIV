@@ -42,6 +42,14 @@ int main() {
         }
     }
 
+    for (const float full : {1.0f, -1.0f, 2.5f, 0.0f, -0.0f}) { // a boat's rudder; the receiver's clamp ate the pedals
+        Controls in, out;
+        in.steer = full;
+        in.brake = 1.0f;
+        out.UnpackPedals(gciv::policy::WireSanitizer::SanitizeFinite(in.Pack(), 0.0f, -1.0f, 1.0f));
+        assert(out.gas == 0.0f && out.brake == 1.0f);
+    }
+
     // An older client sends no pedals. A standing copy lit its lamps for good, a rolling one slid on locked wheels.
     assert(!Mask::HasPedals(4) && !Mask::HasPedals(16) && Mask::HasPedals(Mask::PackSeats(4, 0, true)));
     assert(!Controls::Guess(false, 0).Lit() && Controls::Guess(false, 0).brake > 0 && Controls::Guess(false, 0).handbrake);

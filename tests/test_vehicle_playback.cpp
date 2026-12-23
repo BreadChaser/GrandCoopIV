@@ -188,12 +188,15 @@ int main() {
     a.steer = -0.3f;
     b.posY = 0.2f;
     b.steer = 0.3f;
+    b.handbrake = b.hasPedals = true;
     ring.Push(a, 100);
     ring.Push(b, 150);
     const auto middle = Render(ring, 125 + ring.renderDelayMs);
     Near(middle.velY, 4.f);
     Near(middle.posY, 0.1f);
     Near(middle.steer, 0.f);
+    // The handbrake comes on where the driver pulled it, not when the news arrives.
+    assert(!Render(ring, 110 + ring.renderDelayMs).handbrake && Render(ring, 145 + ring.renderDelayMs).handbrake);
     Near(Render(ring, 150 + ring.renderDelayMs).velY, 0.f);
     for (int speed = 1; speed <= 55; ++speed) {
         for (int i = -25; i <= 25; ++i) {

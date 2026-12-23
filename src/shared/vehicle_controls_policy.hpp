@@ -12,6 +12,7 @@ namespace gciv::policy {
 // turns, spins, locks and lights everything else from these, on the real car and on its copy.
 struct VehicleControls {
     static constexpr float kMaxSteer = 1.0f;   // as the wire allows; cars reach 0.61
+    static constexpr float kMaxPacked = 0.999f; // with the pedals added still below that: a receiver clamps
     static constexpr float kLampPedal = 0.1f;  // the game lights the brake lamps above this
     static constexpr float kRollingSpeed = 0.35f;
     static constexpr uint8_t kHandbrake = 0x80;
@@ -31,7 +32,7 @@ struct VehicleControls {
     float Pack() const {
         const int g = 8 + static_cast<int>(std::lround(std::clamp(gas, -1.0f, 1.0f) * 7.0f));
         const int b = static_cast<int>(std::lround(std::clamp(brake, 0.0f, 1.0f) * 15.0f));
-        const float angle = std::clamp(steer, -kMaxSteer, kMaxSteer);
+        const float angle = std::clamp(steer, -kMaxPacked, kMaxPacked);
         uint32_t bits = 0;
         std::memcpy(&bits, &angle, sizeof(bits));
         bits = (bits & ~0xFFu) | static_cast<uint32_t>(g << 4 | b);

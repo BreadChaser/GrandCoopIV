@@ -131,6 +131,7 @@ public:
         if (inTick_.exchange(true)) return;
 
         canHotSwap_ = false;
+        VehicleControls::Release(); // before anything can end this tick early: loading, a caught fault, a pause
         const uint32_t nowMs = GetTickCount();
         if (TickCrashGuard::Instance().IsTickPaused(nowMs)) {
             PollNetwork(nowMs, true);
@@ -210,7 +211,6 @@ public:
         }
         if (isConn) world_.KeepPedRoom();
         IVHooks::Instance().SetTickPhase("world.Tick");
-        VehicleControls::Release();
         world_.Tick(nowMs, dt, net_, studio_, cfg_);
         const bool cutsceneActive = world_.IsCutsceneActive();
         loadout_.Tick(nowMs, isConn, net_.IsHost(), cutsceneActive, studio_.HasPendingModelLoad(),

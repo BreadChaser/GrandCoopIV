@@ -6,6 +6,13 @@
 
 namespace gciv {
 
+inline void SetPoseControls(ext::VehiclePose& pose, const SyncedVehicleData& data) {
+    pose.steer = pose.pedals = data.steerAngle;
+    pose.hasPedals = policy::VehicleDamageMask::HasPedals(data.seatCount);
+    pose.lampsLit = (data.flags & VF_BRAKELIGHTS) != 0;
+    pose.handbrake = (data.flags & VF_HANDBRAKE) != 0;
+}
+
 // Called only after local driver, seat transition and stale ownership checks.
 inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, bool isHost,
                               float distToLocal, float cx, float cy, float cz) {
@@ -23,7 +30,7 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
         target.velX = e.data.velX;
         target.velY = e.data.velY;
         target.velZ = e.data.velZ;
-        target.steer = e.data.steerAngle;
+        SetPoseControls(target, e.data);
         target.qx = e.data.qx;
         target.qy = e.data.qy;
         target.qz = e.data.qz;
@@ -67,10 +74,10 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
         e.loadCollisionPinned = false;
     }
 
-    auto controls = policy::VehicleControls::Guess((e.data.flags & VF_BRAKELIGHTS) != 0, speed);
-    if (policy::VehicleDamageMask::HasPedals(e.data.seatCount)) {
-        controls.UnpackPedals(e.data.steerAngle);
-        controls.handbrake = (e.data.flags & VF_HANDBRAKE) != 0;
+    auto controls = policy::VehicleControls::Guess(target.lampsLit, speed);
+    if (target.hasPedals) {
+        controls.UnpackPedals(target.pedals);
+        controls.handbrake = target.handbrake;
     }
     controls.steer = target.steer;
     if (!VehicleControls::Show(e.handle, controls)) {

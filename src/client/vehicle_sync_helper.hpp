@@ -1359,7 +1359,7 @@ private:
         vp.velX = vd.velX;
         vp.velY = vd.velY;
         vp.velZ = vd.velZ;
-        vp.steer = vd.steerAngle;
+        SetPoseControls(vp, vd);
         vp.qx = vd.qx;
         vp.qy = vd.qy;
         vp.qz = vd.qz;
