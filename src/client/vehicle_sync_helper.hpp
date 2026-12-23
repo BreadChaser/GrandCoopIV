@@ -1291,9 +1291,9 @@ private:
         Math::QuatNormalize(dst.qx, dst.qy, dst.qz, dst.qw);
         const float forward = policy::VehicleAuthority::ForwardSpeed(
             dst.qx, dst.qy, dst.qz, dst.qw, vel.x, vel.y);
-        bool brakeLamps = false;
-        const bool realControls = VehicleControls::Read(v, dst.steerAngle, brakeLamps);
-        if (!realControls) dst.steerAngle = policy::VehicleVisualPolicy::EstimateSteerBias(yawRate, forward);
+        policy::VehicleControls controls;
+        const bool realControls = VehicleControls::Read(v, controls);
+        dst.steerAngle = realControls ? controls.Pack() : policy::VehicleVisualPolicy::EstimateSteerBias(yawRate, forward);
 
         int32_t c1 = 0, c2 = 0, c3 = 0, c4 = 0;
         iv::GetCarColours(v, &c1, &c2);
@@ -1320,7 +1320,7 @@ private:
             }
         }
         dst.reserved = policy::VehicleDamageMask::Pack(static_cast<uint8_t>(tyreBits), doorBits);
-        dst.seatCount = policy::VehicleDamageMask::PackSeats(maxP + 1, tyreBits);
+        dst.seatCount = policy::VehicleDamageMask::PackSeats(maxP + 1, tyreBits, realControls);
 
         uint16_t flags = VF_NONE;
         iv::Ped drv = 0;
@@ -1338,10 +1338,10 @@ private:
         if (isWingman) flags |= VF_WINGMAN_CAR;
         if (iv::IsCarDead(v)) flags |= VF_DEAD;
         if (iv::IsCarOnFire(v)) flags |= VF_ON_FIRE;
-        if (!realControls) brakeLamps = policy::VehicleVisualPolicy::ShouldShowBrakeLights(prev.lastSpeed, speedMps, dtSec, hasDriver);
-        if (brakeLamps) {
-            flags |= VF_BRAKELIGHTS;
-        }
+        const bool lampsLit = realControls ? controls.Lit()
+            : policy::VehicleVisualPolicy::ShouldShowBrakeLights(prev.lastSpeed, speedMps, dtSec, hasDriver);
+        if (lampsLit) flags |= VF_BRAKELIGHTS;
+        if (controls.handbrake) flags |= VF_HANDBRAKE;
         uint32_t hp = 0;
         iv::GetCarHealth(v, &hp);
         dst.flags = flags | policy::VehicleAuthority::EncodeBody(hp);

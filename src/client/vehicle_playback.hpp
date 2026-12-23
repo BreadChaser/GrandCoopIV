@@ -67,7 +67,13 @@ inline void PlayVehicleMotion(SyncedVehicleEntry& e, uint32_t nowMs, float dt, b
         e.loadCollisionPinned = false;
     }
 
-    if (!VehicleControls::Show(e.handle, target.steer, (e.data.flags & VF_BRAKELIGHTS) != 0)) {
+    auto controls = policy::VehicleControls::Guess((e.data.flags & VF_BRAKELIGHTS) != 0, speed);
+    if (policy::VehicleDamageMask::HasPedals(e.data.seatCount)) {
+        controls.UnpackPedals(e.data.steerAngle);
+        controls.handbrake = (e.data.flags & VF_HANDBRAKE) != 0;
+    }
+    controls.steer = target.steer;
+    if (!VehicleControls::Show(e.handle, controls)) {
         iv::SetVehicleSteerBias(e.handle, Math::Clamp(target.steer, -0.55f, 0.55f));
     }
 

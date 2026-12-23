@@ -42,13 +42,6 @@ class Game:
 driver = sys.argv[1]
 other = "MissionPartner" if driver == "MissionHost" else "MissionHost"
 real, copy = Game(driver), Game(other)
-log = f"{os.environ.get('GCIV_RIG', '/tmp/gciv-rig')}/raw/{'host' if driver == 'MissionHost' else 'partner'}-plugin.log"
-me = [l for l in open(log, errors="replace") if " me at (" in l][-1].split(" me at (")[1].split(")")[0]
-mine = real.nearest(tuple(float(x) for x in me.split(",")))
-theirs = copy.nearest(mine[1])
-print("copy is %.2f m from the real car" % math.dist(mine[1], theirs[1]))
-
-
 def key(*args):
     subprocess.run([RIG, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -58,6 +51,17 @@ def hold(seconds, *keys):
     time.sleep(seconds)
     for k in reversed(keys): key("key", driver, "keyup", k)
 
+
+# Only a player's own steering key moves the field at +0x1080.
+key("key", driver, "keydown", "a"); time.sleep(0.5)
+mine = next((c for c in real.cars() if abs(real.read("f", c[0] + 0x1080)[0]) > 0.5), None)
+key("key", driver, "keyup", "a")
+if not mine: sys.exit(driver + " is not at the wheel of a car")
+theirs = copy.nearest(mine[1])
+gap = math.dist(mine[1], theirs[1])
+print("copy is %.2f m from the real car" % gap)
+if gap > 3: sys.exit("the other game has no copy of it")
+time.sleep(1)
 
 parts = [("stand left", 1.2, "a"), ("stand right", 1.2, "d"), ("stand", 1.0), ("launch", 2.0, "w"), ("drive left", 1.5, "w", "a"),
          ("drive right", 1.5, "w", "d"), ("brake", 1.5, "s"), ("reverse left", 1.8, "s", "a"), ("launch 2", 1.8, "w"),

@@ -82,7 +82,7 @@ hot-reloadable client payload DLL, talking UDP to a small authoritative relay se
     `WorldSync` through small hooks (zero circular include).
   - `vehicle_playback.hpp` — drive remote replicas after seat and authority checks; lowers a replica that hovers off its wheels (its per-frame speed writes cancel gravity).
   - `vehicle_dents_sync.hpp` — the Host measures the dents of his vehicles, the Partner's copies get the same (`@SYS:VDT:`, `src/shared/vehicle_dents_policy.hpp`, `test_vehicle_dents.cpp`).
-  - `vehicle_controls.hpp` — real steering angle and brake lamps of a vehicle, sent and shown on its copy (`src/shared/vehicle_controls_policy.hpp`, `test_vehicle_controls.cpp`).
+  - `vehicle_controls.hpp` — steering angle, pedals and handbrake of a vehicle, read from the game and held on its copy, which the game treats like the car of an online player (`src/shared/vehicle_controls_policy.hpp`, `test_vehicle_controls.cpp`).
   - `vehicle_extras_sync.hpp` — optional parts and paint scheme of the Host's vehicles (`@SYS:VXT:`, `src/shared/vehicle_extras_policy.hpp`, `test_vehicle_extras.cpp`).
   - `vehicle_damage_sync.hpp` — apply driver body and engine health, tyres, doors and fire to replicas.
   - `vehicle_sync_state.hpp` — tracked vehicle snapshots and occupied-car handoffs

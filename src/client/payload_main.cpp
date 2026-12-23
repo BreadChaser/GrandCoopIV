@@ -210,6 +210,7 @@ public:
         }
         if (isConn) world_.KeepPedRoom();
         IVHooks::Instance().SetTickPhase("world.Tick");
+        VehicleControls::Release();
         world_.Tick(nowMs, dt, net_, studio_, cfg_);
         const bool cutsceneActive = world_.IsCutsceneActive();
         loadout_.Tick(nowMs, isConn, net_.IsHost(), cutsceneActive, studio_.HasPendingModelLoad(),
@@ -282,6 +283,7 @@ public:
         ScriptEffectSync::Instance().Uninstall();
         MissionResultSync::Instance().Uninstall();
         ScriptEnvSync::Instance().Uninstall();
+        VehicleControls::Release();
         TickCrashGuard::Instance().Unregister();
 
         // Preserve local player's current vehicle across hot-reload BEFORE disconnecting/cleaning up

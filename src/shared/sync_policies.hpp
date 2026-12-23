@@ -521,9 +521,12 @@ struct VehicleDamageMask {
     static constexpr uint16_t kTyreBits[kTyres] = { 1u, 2u, 4u, 8u, 0x100u, 0x200u };
     static constexpr int kSeatBits = 5;
 
-    static int8_t PackSeats(uint32_t seats, uint16_t mask) {
-        return static_cast<int8_t>(std::min<uint32_t>(seats, 16u) | ((mask >> 8 & 3u) << kSeatBits));
+    static constexpr uint8_t kPedals = 0x80u; // the steering angle carries the pedals (VehicleControls)
+
+    static int8_t PackSeats(uint32_t seats, uint16_t mask, bool pedals = false) {
+        return static_cast<int8_t>(std::min<uint32_t>(seats, 16u) | ((mask >> 8 & 3u) << kSeatBits) | (pedals ? kPedals : 0u));
     }
+    static bool HasPedals(int8_t seats) { return (static_cast<uint8_t>(seats) & kPedals) != 0; }
     static uint16_t Unpack(uint8_t reserved, int8_t seats) {
         return static_cast<uint16_t>(reserved | ((static_cast<uint8_t>(seats) >> kSeatBits & 3u) << 8));
     }

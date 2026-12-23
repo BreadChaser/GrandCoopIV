@@ -87,7 +87,7 @@ enum PlayerFlags : uint32_t {
 enum VehicleFlags : uint16_t {
     VF_NONE         = 0,
     VF_LIGHTS_ON    = 1u << 0,
-    VF_HIGHBEAMS    = 1u << 1,
+    VF_HANDBRAKE    = 1u << 1, // was "high beams", never sent before 1.0.13
     VF_BRAKELIGHTS  = 1u << 2,
     VF_SIREN_ON     = 1u << 3,
     VF_ENGINE_ON    = 1u << 4,
