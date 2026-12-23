@@ -637,11 +637,15 @@ struct DoorReconcilePolicy {
     static constexpr float kRealOpenRatio = 0.3f;  // and the real car's, when it is reported
     static constexpr uint8_t kChecksOpen = 2, kChecksShutMoving = 3, kChecksShutParked = 6;
     static constexpr int kDoors = 6;
+    // Something holds the copy's door (a wall, another car): it flapped every second for good. After this
+    // many corrections it is left alone until the real door changes or the copy agrees for kHolds checks.
+    static constexpr uint8_t kTries = 4, kHolds = 10;
 
     struct Fix { uint8_t open = 0, shut = 0; };
 
     uint32_t lastCheckMs = 0;
-    uint8_t  differs[kDoors]{};
+    uint8_t  differs[kDoors]{}, tries[kDoors]{}, holds[kDoors]{};
+    uint8_t  lastReal = 0;
 
     bool Due(uint32_t nowMs) {
         if (nowMs - lastCheckMs < kCheckMs) return false;
@@ -657,12 +661,21 @@ struct DoorReconcilePolicy {
         for (int d = 0; d < kDoors; ++d) {
             const uint8_t bit = static_cast<uint8_t>(1u << d);
             const bool copyOpen = (copyMask & bit) != 0, realOpen = realKnown && (realMask & bit) != 0;
-            if (copyOpen == realOpen || (!realKnown && !moving)) { differs[d] = 0; continue; }
+            if (realOpen != ((lastReal & bit) != 0)) tries[d] = holds[d] = 0;
+            if (copyOpen == realOpen || (!realKnown && !moving)) {
+                differs[d] = 0;
+                if (holds[d] < kHolds && ++holds[d] == kHolds) tries[d] = 0;
+                continue;
+            }
+            holds[d] = 0;
+            if (tries[d] >= kTries) continue;
             const uint8_t need = realOpen ? kChecksOpen : moving ? kChecksShutMoving : kChecksShutParked;
             if (++differs[d] < need) continue;
             differs[d] = 0;
+            ++tries[d];
             (realOpen ? fix.open : fix.shut) |= bit;
         }
+        lastReal = realKnown ? realMask : 0;
         return fix;
     }
 };

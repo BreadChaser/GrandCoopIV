@@ -169,6 +169,15 @@ void TestDoors() {
     for (int i = 0; i < 9; ++i) assert(!h.Check(0x1, 0, 0.f, false).shut);
     h.Check(0x1, 0, 9.f, false); h.Check(0x1, 0, 9.f, false);
     assert(h.Check(0x1, 0, 9.f, false).shut == 0x1);
+    // Rear right open on the real car, held shut here by the car beside it: opened and falling shut again.
+    P f;
+    int opened = 0;
+    for (int i = 0; i < 200; ++i) opened += f.Check(i % 3 == 0 ? 0x8 : 0, 0x8, 0.f, true).open == 0x8;
+    assert(opened == P::kTries);
+    // The real door is shut and opened again: a new attempt.
+    f.Check(0, 0, 0.f, true);
+    f.Check(0, 0x8, 0.f, true);
+    assert(f.Check(0, 0x8, 0.f, true).open == 0x8);
 }
 
 int main() {
