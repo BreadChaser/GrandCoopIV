@@ -81,6 +81,9 @@ and `key ROLE click B...` hold each key or button 0.15 s for you, and hotkeys ar
 - `stress-reload.sh N`: hot-reload both clients N times, stop at the first crash (10 s each). Run it on a contact marker after
   `start-mission.sh` too: that is where a reload once let the Partner start the mission himself and crash.
 - `test-enemy-fire.sh X Y Z`: three enemies attack both players on an open street (1338 -835 8.5); who is shot at, who is hurt.
+- `try-missions.sh SAVE NAME...`: start story missions by their script and compare both screens after the opening scene.
+- `only-on-one.py [METRES]`: people and cars near the Host that only one of the two games has.
+- `measure-wheels.py DRIVER`: steering, wheel spin and brake lamps of the driven car and its copy.
 - `clear-room.sh SECONDS MODELS`: indoors, go up to every enemy of these models and shoot, both players.
 - `fight.sh SECONDS`: both players shoot at whoever fights them, the Host is kept alive; kills and hits of both. After a hot reload the magazine is empty and test shots do nothing: fire once by hand first.
 - `test-car-warp.sh X Y Z`: the menu car warp onto a spot (Host in a car); reports whether the car ends on its wheels.
