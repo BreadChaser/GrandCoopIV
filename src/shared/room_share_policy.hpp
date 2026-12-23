@@ -91,10 +91,11 @@ struct RoomSharePolicy {
     // do the work, and a player waiting on the street outside must be left alone.
     struct OwnState {
         uint32_t interiorAtMe = 0, myInterior = 0, unboundSinceMs = 0, lastRepairMs = 0, teleportMs = 0;
+        bool missionPlacesMe = false; // the Host in a mission: its script puts him into the room itself
     };
     static bool ShouldRepairOwn(const OwnState& me, uint32_t nowMs, uint32_t teammateRoom,
                                 uint32_t interiorAtTeammate, float teammateDistM, float heightDiffM) {
-        return me.interiorAtMe && !me.myInterior &&
+        return !me.missionPlacesMe && me.interiorAtMe && !me.myInterior &&
                me.teleportMs && nowMs - me.teleportMs <= kTeleportWindowMs &&
                me.unboundSinceMs && nowMs - me.unboundSinceMs >= kRepairAfterMs &&
                nowMs - me.teleportMs >= kRepairAfterMs &&

@@ -81,13 +81,14 @@ public:
             // Our own player after a teleport.
             uint32_t interiorAtMate = 0;
             iv::GetInteriorAtCoords(st.posX, st.posY, st.posZ, &interiorAtMate);
-            const P::OwnState own{interiorAtMe, myInterior, unboundSinceMs_, lastRepairMs_, teleportMs_};
+            const P::OwnState own{interiorAtMe, myInterior, unboundSinceMs_, lastRepairMs_, teleportMs_, net.IsHost() && iv::GetMissionFlag()};
             if (P::ShouldRepairOwn(own, nowMs, key, interiorAtMate, std::hypot(mx - st.posX, my - st.posY),
                                    mz - st.posZ)) {
                 lastRepairMs_ = nowMs ? nowMs : 1u;
                 iv::ActivateInterior(interiorAtMe, true);
                 iv::SetCharRoomKey(me, key);
-                iv::LoadSceneForRoomByKey(interiorAtMe, key);
+                // Not LOAD_SCENE_FOR_ROOM_BY_KEY: it walks through the room at once and crashed in one that was
+                // still being furnished. The rest of it streams in by itself.
                 GCIV_LOG("RoomShare: bound own player to teammate id=%u room 0x%08X after a teleport", kv.first, key);
             }
         }

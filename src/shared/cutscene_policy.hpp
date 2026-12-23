@@ -197,6 +197,14 @@ struct CutsceneRoomPolicy {
         return known && nowMs - namedMs <= kFreshRoomMs;
     }
 
+    // The game creates the inside of a house only for a player who is near it.
+    static constexpr float kAtSceneM = 60.0f;
+    static bool BringToScene(float sceneX, float sceneY, float sceneZ, float x, float y, float z) {
+        if (!HasSceneAnchor(sceneX, sceneY, sceneZ)) return false;
+        const float dx = sceneX - x, dy = sceneY - y, dz = sceneZ - z;
+        return dx * dx + dy * dy + dz * dz > kAtSceneM * kAtSceneM;
+    }
+
     static bool IsNearScene(float sceneX, float sceneY, float sceneZ,
                             float roomX, float roomY, float roomZ) {
         if (!HasSceneAnchor(sceneX, sceneY, sceneZ) || !HasSceneAnchor(roomX, roomY, roomZ)) {

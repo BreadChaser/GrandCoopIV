@@ -280,6 +280,7 @@ public:
                 if (!partnerStartConfirmed_) {
                     partnerStartConfirmed_ = true;
                     GCIV_LOG("WorldSync: Host confirmed start for cutscene '%s'", nameBuf);
+                    BringToScene(ceX, ceY, ceZ); // the preload only knew where the Host stood
                 }
                 return;
             }
@@ -780,6 +781,20 @@ private:
         if (beginRegroup_) beginRegroup_(rg.x, rg.y, rg.z, rg.vehNetId, rg.seatIndex, nowMs);
     }
 
+    // From across the town the Partner saw the actors without their room. After the scene he is brought to the
+    // Host anyway. Held still, because the ground there may not be loaded yet; RestoreLocalPlayer lets him go.
+    void BringToScene(float x, float y, float z) {
+        const iv::Ped me = iv::GetLocalPlayerPed();
+        if (!partnerCutsceneOwnsPlayer_ || !iv::DoesCharExist(me) || iv::IsCharInAnyCar(me)) return;
+        float mx = 0, my = 0, mz = 0;
+        iv::GetCharCoordinates(me, &mx, &my, &mz);
+        if (!policy::CutsceneRoomPolicy::BringToScene(x, y, z, mx, my, mz)) return;
+        partnerControlSuppressed_ = true; // so that he is let go however this ends
+        iv::FreezeCharPosition(me, true);
+        iv::SetCharCoordinatesNoOffset(me, x, y, z);
+        GCIV_LOG("WorldSync: brought to the scene at (%.1f,%.1f,%.1f) from (%.1f,%.1f,%.1f)", x, y, z, mx, my, mz);
+    }
+
     void RequestPartnerScene(uint32_t nowMs) {
         auto& scene = partnerScene_;
         scene.x = partnerCutsceneX_; scene.y = partnerCutsceneY_; scene.z = partnerCutsceneZ_;
@@ -791,6 +806,7 @@ private:
         const bool hasAnchor = policy::CutsceneRoomPolicy::HasSceneAnchor(x, y, z);
         iv::SetCutsceneExtraRoomPos(hasAnchor ? x : 0.0f, hasAnchor ? y : 0.0f, hasAnchor ? z : 0.0f);
         if (!hasAnchor) return;
+        BringToScene(x, y, z);
         iv::RequestCollisionAtPosn(x, y, z);
         uint32_t intr = 0;
         iv::GetInteriorAtCoords(x, y, z, &intr);

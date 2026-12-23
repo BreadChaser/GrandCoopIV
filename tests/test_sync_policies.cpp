@@ -964,6 +964,8 @@ void TestCutsceneRoomPolicy() {
     using Progress = CutsceneRoomPolicy::LoadProgress;
     Check(CutsceneRoomPolicy::AfterStagedLoadUpdate(true, false, 100u, 1899u) == Progress::Wait,
           "cutRoom.waitForOwnedStagedLoad");
+    Check(CutsceneRoomPolicy::BringToScene(357, 1520, 21, 892, -500, 19) && !CutsceneRoomPolicy::BringToScene(357, 1520, 21, 376, 1512, 17) &&
+              !CutsceneRoomPolicy::BringToScene(0, 0, 0, 892, -500, 19), "a Partner far from a scene is brought there, never to nowhere");
     Check(CutsceneRoomPolicy::RoomIsForScene(true, 1000, 1200) && !CutsceneRoomPolicy::RoomIsForScene(false, 1000, 1200) &&
               !CutsceneRoomPolicy::RoomIsForScene(true, 1000, 9000), "a room named right before a scene is that scene's");
     Check(CutsceneRoomPolicy::AfterStagedLoadUpdate(true, true, 100u, 450u) == Progress::Ready,

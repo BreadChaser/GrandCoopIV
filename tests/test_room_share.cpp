@@ -62,5 +62,8 @@ int main() {
     assert(!P::ShouldRepairOwn({0, 0, 1000, 0, 1000}, 5000, 0xAB, 7, 2.5f, 0.3f));   // outdoors
     assert(!P::ShouldRepairOwn({7, 0, 1000, 0, 0}, 5000, 0xAB, 7, 2.5f, 0.3f));      // never teleported
     assert(!P::ShouldRepairOwn({7, 0, 1000, 0, 1000}, 60000, 0xAB, 7, 2.5f, 0.3f));  // long ago
+    P::OwnState host = me; // Elizabeta's flat: the script was placing the Host in the room at that moment
+    host.missionPlacesMe = true;
+    assert(!P::ShouldRepairOwn(host, 2000, 0xAB, 7, 2.5f, 0.3f));
     return 0;
 }
