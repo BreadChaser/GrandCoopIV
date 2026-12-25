@@ -3,7 +3,7 @@
 # story call that rings and jumps to the first contact there is. Usage: next-mission.sh [SECONDS] [calls]   (default 100;
 # calls: only answer, do not jump, e.g. to save a checkpoint before the contact)
 set -euo pipefail
-R="$(cd "$(dirname "$0")" && pwd)/rig.sh"; H="${GCIV_RIG:-/tmp/gciv-rig}/raw/host-plugin.log"
+R="$(cd "$(dirname "$0")" && pwd)/rig.sh"; H="${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}/raw/host-plugin.log"
 calls() { grep -c "runs spcellphonecalling" "$H" || true; }
 seen=$(calls); end=$((SECONDS + ${1:-100})); try=0
 while (( SECONDS < end )); do

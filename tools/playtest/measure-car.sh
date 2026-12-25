@@ -1,6 +1,6 @@
 #!/bin/bash
 # drive.sh DRIVER : the driver (already seated) does launch, turn, brake, reverse, handbrake; other screen's view
-G=${GCIV_RIG:-/tmp/gciv-rig}; R=$(cd "$(dirname "$0")" && pwd)/rig.sh; D=$1
+G=${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}; R=$(cd "$(dirname "$0")" && pwd)/rig.sh; D=$1
 wl=$([ $D = MissionHost ] && echo partner || echo host); L=$G/raw/$wl-plugin.log; dl=$([ $D = MissionHost ] && echo host || echo partner); M=$G/raw/$dl-plugin.log
 seg(){ n=$(wc -l < $L); m=$(wc -l < $M); lab=$1; shift; "$@"; tail -n +$((n+1)) $L | grep CarMotion | python3 -c "
 import sys,re

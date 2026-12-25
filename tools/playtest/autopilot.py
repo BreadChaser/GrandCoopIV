@@ -32,7 +32,7 @@ try:
 except ImportError:
     Image = None
 
-RIG_DIR = Path(os.environ.get("GCIV_RIG", "/tmp/gciv-rig"))
+RIG_DIR = Path(os.environ.get("GCIV_RIG", "/home/tony/.cache/agent-scratch/grand-coop-iv/rig"))
 RIG_SH = Path(__file__).resolve().parent / "rig.sh"
 
 VISION_SYSTEM_PROMPT = """You are a fast, concise gameplay controller for a 2-player GTA IV co-op playtest rig.

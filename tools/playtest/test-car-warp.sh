@@ -2,7 +2,7 @@
 # Warps the Host's car (menu warp code) back and forth between a spot and an open street, and says
 # whether it stands on its wheels. Host must be in a car. Usage: test-car-warp.sh X Y Z [TIMES]
 set -euo pipefail
-R="$(cd "$(dirname "$0")" && pwd)/rig.sh"; root="${GCIV_RIG:-/tmp/gciv-rig}"; log=$root/raw/host-plugin.log
+R="$(cd "$(dirname "$0")" && pwd)/rig.sh"; root="${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}"; log=$root/raw/host-plugin.log
 goto() {
   local pid; pid=$(pgrep -f "MissionHost.game.GTAIV.exe" | head -1)
   nsenter -t "$pid" --user --mount --preserve-credentials sh -c 'echo "$1" > "$2"' _ "$1" "$root/MissionHost/game/plugins/playtest-goto.txt"

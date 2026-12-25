@@ -5,11 +5,11 @@
 # Usage: try-missions.sh SAVE NAME...   (e.g. manny1 packie1)
 # PARTNER_AT="x y z": the Partner waits there, as at the contact's door; else he is far from the scene.
 set -u  # no pipefail: grep -q ends the tail before it
-here="$(cd "$(dirname "$0")" && pwd)"; R="$here/rig.sh"; root="${GCIV_RIG:-/tmp/gciv-rig}"; H=$root/raw/host-plugin.log; P=$root/raw/partner-plugin.log
+here="$(cd "$(dirname "$0")" && pwd)"; R="$here/rig.sh"; root="${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}"; H=$root/raw/host-plugin.log; P=$root/raw/partner-plugin.log
 save=$1; shift; h() { bash "$R" hold MissionHost "$@" >/dev/null; }
 put() { nsenter -t "$(pgrep -f "MissionHost.game.GTAIV.exe" | head -1)" --user --mount --preserve-credentials sh -c 'echo "$1" > "$2"' _ "$1" "$root/MissionHost/game/plugins/$2"; }
 # One start (one Rockstar sign-in) for all missions; between them the save is loaded again.
-bash "$R" again "$save" > /tmp/gciv-again.txt 2>&1 || { echo "the games did not come up"; exit 1; }
+bash "$R" again "$save" > /home/tony/.cache/agent-scratch/grand-coop-iv/rig/raw/again.txt 2>&1 || { echo "the games did not come up"; exit 1; }
 hn=0; pn=0; hl() { tail -n +$((hn + 1)) "$H"; }; pl() { tail -n +$((pn + 1)) "$P"; }
 first=1
 for name in "$@"; do

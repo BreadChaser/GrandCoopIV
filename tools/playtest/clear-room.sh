@@ -2,7 +2,7 @@
 # Indoors: both players go up to the living enemies of a model one after another and shoot them; the Host is protected.
 # The models of everybody in the room are in the RoomPeople lines of the host log. Stops when a scene or result comes.
 # Usage: clear-room.sh SECONDS MODEL_REGEX [FRIEND_MODEL]   (e.g. 60 '(75CF09B4|0E28247F)' 58A1E271)
-cd "$(dirname "$0")"; R=./rig.sh; root="${GCIV_RIG:-/tmp/gciv-rig}"; H=$root/raw/host-plugin.log; P=$root/raw/partner-plugin.log; end=$((SECONDS+$1)); h0=$(wc -l < $H); p0=$(wc -l < $P); heal=0; k=0
+cd "$(dirname "$0")"; R=./rig.sh; root="${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}"; H=$root/raw/host-plugin.log; P=$root/raw/partner-plugin.log; end=$((SECONDS+$1)); h0=$(wc -l < $H); p0=$(wc -l < $P); heal=0; k=0
 pid=$(pgrep -f "MissionHost.game.GTAIV.exe" | head -1)
 over() { grep -E "MissionResult|Mission camera: broad|no jump while" <(tail -n +$h0 $H); } # hands off at once: a jump hangs the scene
 while (( SECONDS < end )); do

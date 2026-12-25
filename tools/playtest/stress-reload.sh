@@ -2,7 +2,7 @@
 # Hot-reloads the client again and again on both running clients and stops at the first crash.
 # Usage: stress-reload.sh [TIMES]   (about 9 s each)
 set -euo pipefail
-root="${GCIV_RIG:-/tmp/gciv-rig}"; dll=GrandCoopIV.Client.dll
+root="${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}"; dll=GrandCoopIV.Client.dll
 live="$root/runtime/server/client/$dll"; built="$root/build/server/client/$dll"
 count() { grep -c "$1" "$root/raw/$2-plugin.log" || true; }
 for i in $(seq "${1:-6}"); do

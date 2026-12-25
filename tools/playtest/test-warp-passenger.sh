@@ -3,7 +3,7 @@
 # Usage: test-warp-passenger.sh [TIMES] [keep]   (about 20 s each; keep: both already sit in the vehicle, e.g.
 # the truck of "Rigged to Blow", which loads slowly). Only in a mission does the Host call the Partner along.
 set -euo pipefail
-R="$(cd "$(dirname "$0")" && pwd)/rig.sh"; root="${GCIV_RIG:-/tmp/gciv-rig}"; P=$root/raw/partner-plugin.log
+R="$(cd "$(dirname "$0")" && pwd)/rig.sh"; root="${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}"; P=$root/raw/partner-plugin.log
 pid=$(pgrep -f "MissionHost.game.GTAIV.exe" | head -1) || { echo "the rig is not running"; exit 1; }
 goto() {
   nsenter -t "$pid" --user --mount --preserve-credentials sh -c 'echo "$1" > "$2"' _ "$1" "$root/MissionHost/game/plugins/playtest-goto.txt"

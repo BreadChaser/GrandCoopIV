@@ -1,6 +1,6 @@
 #!/bin/bash
 # RUNNER does aim-walk, crouch-walk, stairs-free jump, melee, shots; summary of the watcher's view
-G=${GCIV_RIG:-/tmp/gciv-rig}; R=$(cd "$(dirname "$0")" && pwd)/rig.sh; RUN=$1
+G=${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}; R=$(cd "$(dirname "$0")" && pwd)/rig.sh; RUN=$1
 wl=$([ $RUN = MissionHost ] && echo partner || echo host); L=$G/raw/$wl-plugin.log
 seg(){ n=$(wc -l < $L); lab=$1; shift; "$@"; sleep 1; tail -n +$n $L | grep Motion | python3 -c "
 import sys,re

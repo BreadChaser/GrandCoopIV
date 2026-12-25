@@ -3,7 +3,7 @@
 # The drives are skipped by jumps. Checks: the new floor, fire and smoke, the scene. Usage: play-truck-bomb.sh [truck]
 # (about 2.5 min; truck: the mission runs and the players stand by the truck already)
 set -euo pipefail
-here="$(cd "$(dirname "$0")" && pwd)"; R="$here/rig.sh"; root="${GCIV_RIG:-/tmp/gciv-rig}"; H=$root/raw/host-plugin.log; P=$root/raw/partner-plugin.log
+here="$(cd "$(dirname "$0")" && pwd)"; R="$here/rig.sh"; root="${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}"; H=$root/raw/host-plugin.log; P=$root/raw/partner-plugin.log
 h() { bash "$R" hold MissionHost "$@" >/dev/null; }; p() { bash "$R" hold MissionPartner "$@" >/dev/null; }
 goto() { nsenter -t "$(pgrep -f "$1.game.GTAIV.exe" | head -1)" --user --mount --preserve-credentials sh -c 'echo "$1" > "$2"' _ "$2" "$root/$1/game/plugins/playtest-goto.txt"; bash "$R" hold "$1" 0.4 ctrl+F1 >/dev/null; }
 driving() { tail -300 "$root/raw/server.log" | grep -a "role=HOST.*T:CORE" | tail -n1 | grep -q " s=-1 "; }

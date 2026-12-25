@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-RAW = Path(os.environ.get("GCIV_RIG", "/tmp/gciv-rig")) / "raw"
+RAW = Path(os.environ.get("GCIV_RIG", "/home/tony/.cache/agent-scratch/grand-coop-iv/rig")) / "raw"
 SQUAD_ROW, WARP_ROW = 8, 1   # co-op menu: "Squad & Mission Tools", then "Warp To Mission Objective"
 HOST, PARTNER = "MissionHost", "MissionPartner"
 

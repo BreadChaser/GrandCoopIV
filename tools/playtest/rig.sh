@@ -24,7 +24,7 @@
 # ROLE is MissionHost or MissionPartner. See tools/playtest/README.md.
 set -Eeuo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-export GCIV_RIG=${GCIV_RIG:-/tmp/gciv-rig}
+export GCIV_RIG=${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}
 export GCIV_SRC=${GCIV_SRC:-$(cd "$here/../.." && pwd)}
 # The owned Steam install (1.2.0.59, the build players run) and its Proton prefix. Both are only copied
 # or mounted read-only. slirp4netns lets the Rockstar launcher sign in; it is killed for good before a test save is in place, so

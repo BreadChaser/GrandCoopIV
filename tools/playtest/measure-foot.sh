@@ -1,7 +1,7 @@
 #!/bin/bash
 # Host start/stop/turn legs; summary of the Partner's view of it
 L=$1
-G=${GCIV_RIG:-/tmp/gciv-rig}; R=$(cd "$(dirname "$0")" && pwd)/rig.sh
+G=${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}; R=$(cd "$(dirname "$0")" && pwd)/rig.sh
 for r in "Host 1332 60 31" "Partner 1335 64 31"; do set -- $r; echo "$2 $3 $4" > $G/runtime/upper/Mission$1/plugins/playtest-goto.txt; done
 ($R hold MissionHost 0.5 ctrl+F1 & $R hold MissionPartner 0.5 ctrl+F1 & wait); sleep 3
 n=$(wc -l < $G/raw/partner-plugin.log)

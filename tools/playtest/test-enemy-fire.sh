@@ -3,7 +3,7 @@
 # enemies are spawned round the Host; the Partner stands beside him, does not shoot and gets no protection.
 # Prints who was hurt. Usage: test-enemy-fire.sh X Y Z
 set -euo pipefail
-R="$(cd "$(dirname "$0")" && pwd)/rig.sh"; root="${GCIV_RIG:-/tmp/gciv-rig}"
+R="$(cd "$(dirname "$0")" && pwd)/rig.sh"; root="${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}"
 pid=$(pgrep -f "MissionHost.game.GTAIV.exe" | head -1) || { echo "the rig is not running"; exit 1; }
 nsenter -t "$pid" --user --mount --preserve-credentials sh -c 'echo "$1" > "$2"' _ "$1 $2 $3" "$root/MissionHost/game/plugins/playtest-goto.txt"
 bash "$R" hold MissionHost 0.4 ctrl+F1; sleep 3

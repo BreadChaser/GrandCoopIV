@@ -3,7 +3,7 @@
 # to the fairground, the Host walks onto the marker, skips the scene, gets on the bike and chases the
 # biker with the Partner behind him. Usage: play-biker.sh   (after rig.sh again; about 90 s)
 set -uo pipefail
-here="$(cd "$(dirname "$0")" && pwd)"; R="$here/rig.sh"; H="${GCIV_RIG:-/tmp/gciv-rig}/raw/host-plugin.log"
+here="$(cd "$(dirname "$0")" && pwd)"; R="$here/rig.sh"; H="${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}/raw/host-plugin.log"
 h() { bash "$R" hold MissionHost "$@"; }; p() { bash "$R" hold MissionPartner "$@"; }
 mark() { n=$(($(wc -l < "$H") + 1)); }
 seen() { tail -n +"$n" "$H" | grep -q "$1"; }

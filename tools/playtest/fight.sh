@@ -2,7 +2,7 @@
 # Both players stand and shoot at whoever fights them (Ctrl+F4), the Host gets health every 4 s. Ends when nobody is
 # left for 3 rounds, or after SECONDS. Prints kills and who was shot at. Usage: fight.sh [SECONDS]   (default 60)
 set -uo pipefail
-R="$(cd "$(dirname "$0")" && pwd)/rig.sh"; raw="${GCIV_RIG:-/tmp/gciv-rig}/raw"; H=$raw/host-plugin.log; P=$raw/partner-plugin.log
+R="$(cd "$(dirname "$0")" && pwd)/rig.sh"; raw="${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}/raw"; H=$raw/host-plugin.log; P=$raw/partner-plugin.log
 h0=$(wc -l < "$H"); p0=$(wc -l < "$P"); end=$((SECONDS + ${1:-60})); quiet=0; heal=0
 while (( SECONDS < end && quiet < 3 )); do
   if (( SECONDS >= heal )); then heal=$((SECONDS + 4)); bash "$R" hold MissionHost 0.25 ctrl+F5 >/dev/null; fi

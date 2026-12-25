@@ -2,7 +2,7 @@
 # watch-subtitles.sh KEY [SHOTS]: wait (30 s) for the Host dialogue line KEY (e.g. LJ1_DA), then photograph both
 # screens about twice a second. Writes captures/subtitles.png: the subtitle strips, Host left, Partner right.
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd); export GCIV_RIG=${GCIV_RIG:-/tmp/gciv-rig}
+here=$(cd "$(dirname "$0")" && pwd); export GCIV_RIG=${GCIV_RIG:-/home/tony/.cache/agent-scratch/grand-coop-iv/rig}
 key=${1:?line key}; shots=${2:-26}; log="$GCIV_RIG/raw/host-plugin.log"; from=$(stat -c %s "$log")
 for _ in $(seq 1 150); do tail -c "+$from" "$log" | grep -q "relaying" && tail -c "+$from" "$log" | grep -q "l0='$key'" && break; sleep 0.2; done
 rm -f "$GCIV_RIG"/captures/look-sub-*.jpg
