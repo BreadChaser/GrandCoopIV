@@ -15,6 +15,7 @@
 #   rig.sh save NAME          save the Host's game and keep it as checkpoints/rig/NAME.save
 #   rig.sh shot ROLE LABEL    screenshot -> $GCIV_RIG/captures/ROLE-LABEL.png
 #   rig.sh again SAVE         stop, clean, prepare SAVE and up, with the current build
+#   rig.sh load               both running games load the test save again (no new start, no new sign-in)
 #   rig.sh look [LABEL]       both screens in one picture + the new log lines
 #   rig.sh status             running state and last log lines
 #   rig.sh stop               stop clients and server
@@ -159,13 +160,13 @@ cmd_up() {
     (( SECONDS - t0 < 240 )) || die "no session after 240 s; see raw/net.log and the captures"
     sleep 1
   done
-  sleep 6; load_test_save MissionHost & load_test_save MissionPartner & wait
-  sleep 20
+  sleep 6; cmd_load
   echo "both players in after $((SECONDS - t0)) s"
 }
 
 # The games loaded a copy of the owner's save while they were still online (session.sh): load the test save, the
 # only one left, from the pause menu: Game (left of Map), Load, the save, yes.
+cmd_load() { load_test_save MissionHost & load_test_save MissionPartner & wait; sleep 20; }
 load_test_save() {
   local k
   cmd_key "$1" key Escape; sleep 2
@@ -274,6 +275,6 @@ cmd_clean() {
 
 c=${1:-}; shift || true
 case "$c" in
-  build|prepare|again|up|start|key|hold|fire|answer|save|shot|look|status|stop|clean) "cmd_$c" "$@" ;;
-  *) sed -n '2,23p' "$0"; exit 1 ;;
+  build|prepare|again|load|up|start|key|hold|fire|answer|save|shot|look|status|stop|clean) "cmd_$c" "$@" ;;
+  *) sed -n '2,24p' "$0"; exit 1 ;;
 esac
