@@ -53,24 +53,26 @@ int main() {
     using S = gciv::policy::SceneRide;
     S boat;
     boat.Moved(1000, false);
-    check(!boat.Tick(1100, false, true) && !boat.Tick(2000, false, false), "opening shot begins, still on foot");
-    check(!boat.Tick(12000, true, false), "put into the boat, no control yet");
-    check(boat.Tick(13000, true, true), "in control in the boat: the Partner gets in");
-    check(!boat.Tick(13100, true, true), "only once");
+    check(!boat.Tick(1100, false, false) && !boat.Tick(2000, false, true) && !boat.Tick(12000, false, true), "opening shot, on foot");
+    check(!boat.Tick(13000, false, false) && boat.Tick(13100, true, false), "put into the boat as the shot ends: the Partner gets in");
+    check(!boat.Tick(13200, true, false), "only once");
+    S during;
+    during.Moved(1000, false);
+    check(!during.Tick(2000, true, true) && during.Tick(9000, true, false), "put into it during the shot");
     S own;
     own.Moved(1000, false);
-    check(!own.Tick(1100, false, true) && !own.Tick(3200, false, true), "in control on foot");
-    check(!own.Tick(4000, false, false) && !own.Tick(9000, true, false) && !own.Tick(9100, true, true), "a later ride is his own business");
+    check(!own.Tick(2000, false, true) && !own.Tick(9000, false, false) && !own.Tick(9000 + S::kFreeMs, false, false) &&
+          !own.Tick(12000, true, false), "got in by himself after the shot");
+    S none;
+    none.Moved(1000, false);
+    check(!none.Tick(1000 + 2 * S::kFreeMs, false, false) && !none.Tick(5000, false, true) && !none.Tick(6000, true, false), "no opening shot");
     S already;
     already.Moved(1000, true);
-    check(!already.Tick(2000, true, false) && !already.Tick(3000, true, true), "in the vehicle from the start: brought in at once");
-    S got_out;
-    got_out.Moved(1000, false);
-    check(!got_out.Tick(2000, true, false) && !got_out.Tick(3000, false, false) && !got_out.Tick(4000, false, true), "out again before the end of the shot");
+    check(!already.Tick(2000, true, true) && !already.Tick(3000, true, false), "in the vehicle from the start: brought in at once");
     S late;
     late.Moved(1000, false);
-    check(!late.Tick(2000, true, false) && !late.Tick(1000 + S::kWindowMs, true, true), "too long ago");
-    check(!S{}.Tick(5, true, true), "no mission moved him");
+    check(!late.Tick(2000, true, true) && !late.Tick(1000 + S::kWindowMs, true, false), "too long ago");
+    check(!S{}.Tick(5, true, false), "no mission moved him");
 
     if (failures == 0) std::printf("test_ride_along: ALL PASS\n");
     return failures == 0 ? 0 : 1;

@@ -233,7 +233,7 @@ public:
                              cutsceneActive, world_.IsRegrouping(), pauseMenuOpen,
                              ScriptEnvSync::Instance().IsHostBowling(nowMs),
                              firstPerson_.OwnedCamera());
-        world_.Weapons().SetScriptedView(scriptedCamera_.HostScriptedView());
+        world_.SetScriptedView(scriptedCamera_.HostScriptedView());
         IVHooks::Instance().SetTickPhase("ride.Tick");
         if (!cutsceneActive) ride_.Tick(nowMs, net_, world_);
         if (!pauseMenuOpen) {

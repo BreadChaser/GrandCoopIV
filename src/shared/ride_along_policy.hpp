@@ -78,41 +78,41 @@ struct RideAlongPolicy {
     }
 };
 
-// Host: a mission moved him across town on foot and puts him into a vehicle only during its opening shot (a boat
-// at a jetty: the Partner is left swimming beside it). Once he can move again the Partner is brought in as well.
-// A vehicle he gets into himself, with the controls in his hands, is not our business.
+// Host: a mission moved him across town on foot and puts him into a vehicle only with its opening shot (a boat at
+// a jetty: the Partner is left swimming beside it). Once the shot is over the Partner is brought in as well.
+// A vehicle he gets into himself is not our business: that takes longer than kFreeMs.
 class SceneRide {
 public:
     static constexpr uint32_t kWindowMs = 40000u;
-    static constexpr uint32_t kFreeMs = 2000u;  // in control this long without a vehicle: no opening shot (any more)
+    static constexpr uint32_t kFreeMs = 1200u;  // still the mission's doing, this long after it let go of him
 
     void Moved(uint32_t nowMs, bool inVehicle) {
         armed_ = !inVehicle;
-        put_ = false;
+        shot_ = false;
         movedMs_ = nowMs;
-        freeSinceMs_ = 0;
     }
 
-    // True once: the Partner should get in now.
-    bool Tick(uint32_t nowMs, bool inVehicle, bool inControl) {
+    // `directed`: the mission has the camera or his controls. True once: the Partner should get in now.
+    bool Tick(uint32_t nowMs, bool inVehicle, bool directed) {
         if (!armed_) return false;
         if (nowMs - movedMs_ >= kWindowMs) return armed_ = false;
-        if (!inControl) {
+        if (directed) {
+            shot_ = true;
             freeSinceMs_ = 0;
-            put_ = inVehicle;
             return false;
         }
-        if (put_) {
-            armed_ = false;
-            return inVehicle;
+        if (!shot_) {  // the shot begins a moment after the jump, or there is none
+            if (nowMs - movedMs_ >= 2 * kFreeMs) armed_ = false;
+            return false;
         }
         if (freeSinceMs_ == 0) freeSinceMs_ = nowMs ? nowMs : 1u;
-        if (nowMs - freeSinceMs_ >= kFreeMs) armed_ = false;
-        return false;
+        if (!inVehicle && nowMs - freeSinceMs_ < kFreeMs) return false;
+        armed_ = false;
+        return inVehicle;
     }
 
 private:
-    bool armed_ = false, put_ = false;
+    bool armed_ = false, shot_ = false;
     uint32_t movedMs_ = 0, freeSinceMs_ = 0;
 };
 

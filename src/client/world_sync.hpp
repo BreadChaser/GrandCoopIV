@@ -922,6 +922,11 @@ public:
         return cutscene_.IsCutsceneActive();
     }
 
+    void SetScriptedView(bool on) {
+        hostScriptedView_ = on;
+        weaponSync_.SetScriptedView(on);
+    }
+
     bool IsRegrouping() const { return fadeRegroup_.Active(); }
     uint32_t TakeRideToCheck() { return fadeRegroup_.TakeRideToCheck(); }
     bool IsRegroupHeld() const { return cutscene_.RegroupHeld(); }
@@ -1087,7 +1092,7 @@ private:
                          jumpDist, hlx, hly, hlz);
             }
         }
-        if (sceneRide_.Tick(nowMs, iv::IsCharInAnyCar(localPed), iv::IsPlayerControlOn(0)) &&
+        if (sceneRide_.Tick(nowMs, iv::IsCharInAnyCar(localPed), hostScriptedView_ || !iv::IsPlayerControlOn(0)) &&
             SendHostRegroup(net, localPed, hlx, hly, hlz))
             GCIV_LOG("WorldSync: the mission put the Host into a vehicle -> Partners get in");
         lastHostPosX_ = hlx; lastHostPosY_ = hly; lastHostPosZ_ = hlz;
@@ -1359,6 +1364,7 @@ private:
     float    lastHostPosX_         = 0.0f, lastHostPosY_ = 0.0f, lastHostPosZ_ = 0.0f;
     uint32_t lastAutoRegroupMs_    = 0;
     policy::SceneRide sceneRide_;
+    bool     hostScriptedView_     = false;
     uint32_t lastHostEventCheckMs_ = 0;
     policy::LowHealthReportPolicy::State lowHp_{};
     uint32_t lastHostCombatEvtMs_  = 0;
