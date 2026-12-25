@@ -98,10 +98,15 @@ int main() {
     slots[0] = 100;
     check(P::SelectSlot(slots, false, false, 0, -1, 0) == Action::Create, "empty second slot");
     check(P::SelectSlot(slots, true, true, 200, 0, 0) == Action::Reject, "lost parked player");
+    check(P::Released(slots, true, false), "save loaded: our player is gone, make a new one");
+    check(!P::Released(slots, true, true), "slot empty but the ped is still its player");
+    check(!P::Released(slots, false, false), "nothing to release");
+    check(P::Released(P::Slots{}, true, false), "gone while the save still loads, before the local player is back");
     slots[1] = 200;
     check(P::SelectSlot(slots, false, false, 0, -1, 0) == Action::Reject, "foreign player");
     check(P::SelectSlot(slots, true, false, 200, 0, 0) == Action::Reject, "still active");
     check(P::SelectSlot(slots, true, true, 201, 0, 0) == Action::Reject, "replaced player");
+    check(!P::Released(slots, true, false), "slot in other hands is not released");
     check(P::SelectSlot(slots, true, true, 200, 0, 2) == Action::Reject, "episode changed");
     check(P::SelectSlot(slots, true, true, 200, 0, 0) == Action::Reuse, "reuse parked player");
     P::Reservation saved;

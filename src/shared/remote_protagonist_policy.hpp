@@ -58,6 +58,12 @@ struct RemoteProtagonistPolicy {
     using Slots = std::array<uintptr_t, 32>;
     enum class SlotAction { Reject, Create, Reuse };
 
+    // Loading a save makes the game throw our player away: the slot is empty and the ped is no longer its player.
+    // That player can be forgotten and a new one made. A slot in other hands stays untouched.
+    static bool Released(const Slots& slots, bool havePed, bool pedStillLinked) {
+        return havePed && !slots[kSlot] && !pedStillLinked;
+    }
+
     static SlotAction SelectSlot(const Slots& slots, bool havePed, bool parked, uintptr_t savedInfo,
                                  int savedEpisode, int episode) {
         if (!slots[0] || std::any_of(slots.begin() + 2, slots.end(), [](uintptr_t p) { return p != 0; }))

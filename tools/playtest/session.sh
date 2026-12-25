@@ -85,11 +85,19 @@ if [[ "${GCIV_RIG_MUTE:-1}" == "1" ]] && command -v pactl >/dev/null 2>&1; then
     done
   ) & pids+=($!)
 fi
-# Pause a role's game as soon as it exists: it must not load a save before the test save is there.
+# Pause a role's game once Rockstar's overlay page has loaded, a few seconds after the start: without the network
+# that page is a "No internet" page over the whole picture. (Ending the page instead
+# signs the game out, and it starts over.) After 20 s the game is paused anyway.
+# It may have loaded the copied save of the owner by then; rig.sh loads the test save once both are in.
 declare -A game
 hold_game() {
+  local log="$root/$1/pfx/pfx/drive_c/users/steamuser/Documents/Rockstar Games/Social Club/socialclub.log" note="overlay not loaded"
   until game[$1]=$(game_pid "$1"); do [[ -e "$root/stop" ]] && exit 0; sleep 0.1; done
-  kill -STOP "${game[$1]}"; echo "$1 game up, paused" >> "$root/raw/net.log"
+  for _ in $(seq 200); do
+    if tr -d '\0' < "$log" 2>/dev/null | grep -q 'Finished loading Social Club UI'; then note="overlay loaded"; break; fi
+    sleep 0.1
+  done
+  kill -STOP "${game[$1]}"; echo "$1 game up, $note, paused" >> "$root/raw/net.log"
 }
 # One at a time: both sign in with the same account.
 until ip link show tap0 2>/dev/null | grep -q UP; do [[ -e "$root/stop" ]] && exit 1; sleep 0.1; done

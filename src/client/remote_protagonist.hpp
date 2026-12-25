@@ -18,7 +18,11 @@ class RemoteProtagonist : private CePlayerFactory {
 
 public:
     bool Parked() const { return parked_; }
-    bool Blocked() const { return blocked_ || recoveryPending_; }
+    // Our player lost to a loading save blocks only until the game has emptied the slot.
+    bool Blocked() {
+        if (lost_) ForgetReleased();
+        return blocked_ || recoveryPending_;
+    }
     iv::Ped ReservedPed() const { return ped_; }
 
     iv::Ped Fail(const char* why) {
@@ -77,6 +81,7 @@ public:
     }
 
     iv::Ped Spawn(iv::Ped local, int episode, float x, float y, float z) {
+        ForgetReleased();
         if (Blocked()) return 0;
         // A tick fault must not retry a partially completed creation.
         blocked_ = true;
@@ -159,7 +164,9 @@ public:
     // Retain at most one hidden, non-colliding player until the game unloads it.
     void Park(iv::Ped ped) {
         if (!Owns(ped, iv::GetLocalPlayerPed())) {
+            if (ForgetReleased()) return;
             Fail("lost ownership, leaving player untouched");
+            lost_ = true;
             return;
         }
         // CE still runs player tasks while parked. Keep its reserved group
@@ -185,6 +192,22 @@ public:
     }
 
 private:
+    // Loading a save makes the game throw our player away. Forget it, so that a new one can be made.
+    bool ForgetReleased() {
+        Slots slots{};
+        if (!ped_ || !table_ || !Read(table_, slots) ||
+            !Policy::Released(slots, true, Linked(ped_, info_, Policy::kSlot))) return false;
+        GCIV_LOG("RemoteProtagonist: the game released slot=1 ped=%d (save loaded)", ped_);
+        SetEnvironmentVariableA(kReservation, nullptr);
+        ped_ = 0;
+        info_ = 0;
+        episode_ = -1;
+        parked_ = false;
+        if (lost_) blocked_ = false;
+        lost_ = false;
+        return true;
+    }
+
     bool Owns(iv::Ped ped, iv::Ped local) const {
         return ped && ped == ped_ && Owns({0, static_cast<unsigned>(info_), ped, episode_}, local);
     }
@@ -246,7 +269,7 @@ private:
     uintptr_t table_ = 0, info_ = 0;
     iv::Ped ped_ = 0;
     int episode_ = -1;
-    bool blocked_ = false, parked_ = false;
+    bool blocked_ = false, parked_ = false, lost_ = false;
 };
 
 } // namespace gciv

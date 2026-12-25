@@ -77,6 +77,8 @@ cmd_prepare() {
     cp -a "$GCIV_PREFIX/." "$root/$role/pfx/"
     # The real saves stay in the copy until the network gate is closed (session.sh swaps them).
     save_dir_of "$role" > "$root/$role/save-dir"
+    # session.sh waits for a line in this run's log, not in the copied one.
+    rm -f "$root/$role/pfx/pfx/drive_c/users/steamuser/Documents/Rockstar Games/Social Club/socialclub.log"
     cp "$root/build/GrandCoopIV.asi" "$root/runtime/upper/$role/plugins/GrandCoopIV.asi"
     local user=RigHost; [[ $role == MissionPartner ]] && user=RigPartner
     cat > "$root/runtime/upper/$role/plugins/GrandCoopIV.ini" <<INI
@@ -157,7 +159,17 @@ cmd_up() {
     (( SECONDS - t0 < 240 )) || die "no session after 240 s; see raw/net.log and the captures"
     sleep 1
   done
+  sleep 6; load_test_save MissionHost & load_test_save MissionPartner & wait
+  sleep 20
   echo "both players in after $((SECONDS - t0)) s"
+}
+
+# The games loaded a copy of the owner's save while they were still online (session.sh): load the test save, the
+# only one left, from the pause menu: Game (left of Map), Load, the save, yes.
+load_test_save() {
+  local k
+  cmd_key "$1" key Escape; sleep 2
+  for k in Left Return Return Return Return; do cmd_key "$1" key "$k"; sleep 1; done
 }
 
 cmd_key() {
