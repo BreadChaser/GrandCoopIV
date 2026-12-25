@@ -13,7 +13,7 @@ def peds(g):
         a=st+i*sz; m=g.read('I',a+0x20)[0]
         if m: o.append((g.read('3f',m+0x30),g.read('H',a+0x2e)[0],g.read('f',a+0x1f0)[0],i<<8|f[i],g.read('B',a+0xa60)[0]))
     return o
-H,P=peds(Game("MissionHost")),peds(Game("MissionPartner")); me=next(p for p in H if p[3]>>8==0)
+host=Game("MissionHost"); H,P=peds(host),peds(Game("MissionPartner")); me=(host.player(),)
 for name,A,B in (('only on Host',H,P),('only on Partner',P,H)):
     for p in A:
         d=math.dist(p[0],me[0])

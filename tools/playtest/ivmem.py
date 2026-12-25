@@ -2,6 +2,7 @@
 import math, struct, subprocess, time
 
 POOL, PEDS = 0x12E22A4, 0x18B6F1C  # pointers to the vehicle and the ped pool
+PLAYERS = 0x11A8808  # 32 player infos, the local player first
 
 
 class Game:
@@ -13,6 +14,11 @@ class Game:
     def read(self, fmt, at):
         self.mem.seek(at)
         return struct.unpack("<" + fmt, self.mem.read(struct.calcsize("<" + fmt)))
+
+    def player(self):
+        """Where the local player stands."""
+        ped = self.read("I", self.read("I", PLAYERS)[0] + 0x598)[0]
+        return self.read("3f", self.read("I", ped + 0x20)[0] + 0x30)
 
     def cars(self):
         store, flags, count, size = self.read("IIii", self.read("I", POOL)[0])
