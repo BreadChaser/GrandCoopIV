@@ -50,6 +50,28 @@ int main() {
     check(R::OnTickAfterRegroup(false, true, false, false, 1000, 2000) == R::Wait::Cancel, "Host got out");
     check(R::RetryDue(0, 5) && !R::RetryDue(1000, 1100) && R::RetryDue(1000, 1250), "retry cadence");
 
+    using S = gciv::policy::SceneRide;
+    S boat;
+    boat.Moved(1000, false);
+    check(!boat.Tick(1100, false, true) && !boat.Tick(2000, false, false), "opening shot begins, still on foot");
+    check(!boat.Tick(12000, true, false), "put into the boat, no control yet");
+    check(boat.Tick(13000, true, true), "in control in the boat: the Partner gets in");
+    check(!boat.Tick(13100, true, true), "only once");
+    S own;
+    own.Moved(1000, false);
+    check(!own.Tick(1100, false, true) && !own.Tick(3200, false, true), "in control on foot");
+    check(!own.Tick(4000, false, false) && !own.Tick(9000, true, false) && !own.Tick(9100, true, true), "a later ride is his own business");
+    S already;
+    already.Moved(1000, true);
+    check(!already.Tick(2000, true, false) && !already.Tick(3000, true, true), "in the vehicle from the start: brought in at once");
+    S got_out;
+    got_out.Moved(1000, false);
+    check(!got_out.Tick(2000, true, false) && !got_out.Tick(3000, false, false) && !got_out.Tick(4000, false, true), "out again before the end of the shot");
+    S late;
+    late.Moved(1000, false);
+    check(!late.Tick(2000, true, false) && !late.Tick(1000 + S::kWindowMs, true, true), "too long ago");
+    check(!S{}.Tick(5, true, true), "no mission moved him");
+
     if (failures == 0) std::printf("test_ride_along: ALL PASS\n");
     return failures == 0 ? 0 : 1;
 }

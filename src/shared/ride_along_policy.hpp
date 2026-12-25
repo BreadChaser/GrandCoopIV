@@ -78,4 +78,42 @@ struct RideAlongPolicy {
     }
 };
 
+// Host: a mission moved him across town on foot and puts him into a vehicle only during its opening shot (a boat
+// at a jetty: the Partner is left swimming beside it). Once he can move again the Partner is brought in as well.
+// A vehicle he gets into himself, with the controls in his hands, is not our business.
+class SceneRide {
+public:
+    static constexpr uint32_t kWindowMs = 40000u;
+    static constexpr uint32_t kFreeMs = 2000u;  // in control this long without a vehicle: no opening shot (any more)
+
+    void Moved(uint32_t nowMs, bool inVehicle) {
+        armed_ = !inVehicle;
+        put_ = false;
+        movedMs_ = nowMs;
+        freeSinceMs_ = 0;
+    }
+
+    // True once: the Partner should get in now.
+    bool Tick(uint32_t nowMs, bool inVehicle, bool inControl) {
+        if (!armed_) return false;
+        if (nowMs - movedMs_ >= kWindowMs) return armed_ = false;
+        if (!inControl) {
+            freeSinceMs_ = 0;
+            put_ = inVehicle;
+            return false;
+        }
+        if (put_) {
+            armed_ = false;
+            return inVehicle;
+        }
+        if (freeSinceMs_ == 0) freeSinceMs_ = nowMs ? nowMs : 1u;
+        if (nowMs - freeSinceMs_ >= kFreeMs) armed_ = false;
+        return false;
+    }
+
+private:
+    bool armed_ = false, put_ = false;
+    uint32_t movedMs_ = 0, freeSinceMs_ = 0;
+};
+
 } // namespace gciv::policy

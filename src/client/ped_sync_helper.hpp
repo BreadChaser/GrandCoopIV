@@ -14,6 +14,7 @@
 #include "../shared/ped_sit_policy.hpp"
 #include "../shared/protocol.hpp"
 #include "../shared/sync_policies.hpp"
+#include "../shared/vehicle_seat_policy.hpp"
 #include "deep_telemetry.hpp"
 #include "iv_hooks.hpp"
 #include "iv_natives.hpp"
@@ -46,6 +47,7 @@ struct SyncedPedEntry {
     uint32_t      assignedRoom = 0;
     uint32_t      streamStartMs = 0;
     uint32_t      nextSpawnTryMs = 0;
+    uint32_t      seatChangeMs = 0;   // last try to move him to another seat of his car
     uint32_t      lastWeapon = 0;
     uint32_t      lastKnownHealth = 200;
     uint32_t      lastCombatMs = 0; // last PedBatch that reported this ped fighting
@@ -901,6 +903,8 @@ public:
                 }
             }
 
+            if (pedInTargetVeh) FollowSeatChange(e, targetVeh, nowMs);
+
             const auto vehAction = policy::VehiclePedSeatPolicy::DecidePartnerVehiclePedAction(
                 wantInVeh, localVehExists, pedInTargetVeh, seatBlockedByHuman);
             if (vehAction == policy::VehiclePedSeatPolicy::PartnerVehiclePedAction::DeleteAndDefer) {
@@ -1160,6 +1164,21 @@ public:
 
             ++it;
         }
+    }
+
+    static void FollowSeatChange(SyncedPedEntry& e, iv::Vehicle car, uint32_t nowMs) {
+        const int seat = e.data.seatIndex;
+        iv::Ped holder = 0;
+        if (seat < 0) iv::GetDriverOfCar(car, &holder);
+        else iv::GetCharInCarPassengerSeat(car, static_cast<uint32_t>(seat), &holder);
+        if (!policy::VehicleSeatPolicy::ChangeSeat(true, !iv::DoesCharExist(holder), e.seatChangeMs, nowMs)) return;
+        e.seatChangeMs = (nowMs != 0u) ? nowMs : 1u;
+        float x = 0, y = 0, z = 0;
+        iv::GetCarCoordinates(car, &x, &y, &z);
+        iv::WarpCharFromCarToCoord(e.handle, x, y, z + 1.5f);
+        if (seat < 0) iv::WarpCharIntoCar(e.handle, car);
+        else iv::WarpCharIntoCarAsPassenger(e.handle, car, static_cast<uint32_t>(seat));
+        GCIV_LOG("PedSeat: net=%u moved to seat %d of car net=%u", e.netId, seat, e.data.vehNetId);
     }
 
     static void SetSeatedCollisionProof(SyncedPedEntry& e, bool seated, bool ragdollOrTail) {

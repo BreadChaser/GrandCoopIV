@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../shared/ride_along_policy.hpp"
 #include "../shared/low_health_report_policy.hpp"
 #include "anim_audit.hpp"
 #include "room_share.hpp"
@@ -283,6 +284,7 @@ public:
         hasWorldState_ = false;
         hasLastHostPos_ = false;
         lastAutoRegroupMs_ = 0;
+        sceneRide_ = {};
         iv::ReleaseWeather();
         iv::ReleaseTimeOfDay();
         explosionHelper_.Reset();
@@ -1045,6 +1047,25 @@ private:
         playerstate::SendLocalBulletShot(localPed, net);
     }
 
+    // Brings the Partners to the Host, into his vehicle if he sits in one. True: he does.
+    bool SendHostRegroup(NetClient& net, iv::Ped localPed, float x, float y, float z) {
+        CoopCmdPayload rg{};
+        rg.kind = static_cast<uint8_t>(CoopCmdKind::HostSwitchRegroup);
+        rg.x = x; rg.y = y; rg.z = z;
+        const bool inCar = iv::IsCharInAnyCar(localPed);
+        if (inCar) {
+            iv::Vehicle v = 0;
+            iv::StoreCarCharIsInNoSave(localPed, &v);
+            if (iv::DoesVehicleExist(v)) {
+                rg.netId     = vehicleSync_.AllocateHostVehNetId(v);
+                rg.flag      = rg.netId != 0 ? 1 : 0;
+                rg.seatIndex = 0;
+            }
+        }
+        net.SendReliable(MsgType::CoopCmd, rg);
+        return inCar;
+    }
+
     // --- HOST TICK ---
     void TickHost(uint32_t nowMs, float dt, iv::Ped localPed, NetClient& net) {
         // 0. Drain captured mission script IPL / cutscene room / scene loads and relay to Partners
@@ -1061,23 +1082,14 @@ private:
             if (jumpDist > 120.0f && jumpDist < 20000.0f &&
                 (lastAutoRegroupMs_ == 0 || (nowMs - lastAutoRegroupMs_) >= 4000u)) {
                 lastAutoRegroupMs_ = nowMs;
-                CoopCmdPayload rg{};
-                rg.kind = static_cast<uint8_t>(CoopCmdKind::HostSwitchRegroup);
-                rg.x = hlx; rg.y = hly; rg.z = hlz;
-                if (iv::IsCharInAnyCar(localPed)) {
-                    iv::Vehicle v = 0;
-                    iv::StoreCarCharIsInNoSave(localPed, &v);
-                    if (iv::DoesVehicleExist(v)) {
-                        rg.netId     = vehicleSync_.AllocateHostVehNetId(v);
-                        rg.flag      = rg.netId != 0 ? 1 : 0;
-                        rg.seatIndex = 0;
-                    }
-                }
-                net.SendReliable(MsgType::CoopCmd, rg);
+                sceneRide_.Moved(nowMs, SendHostRegroup(net, localPed, hlx, hly, hlz));
                 GCIV_LOG("WorldSync: Host mission teleport (%.0fm) -> auto-regrouping Partners to (%.1f,%.1f,%.1f)",
                          jumpDist, hlx, hly, hlz);
             }
         }
+        if (sceneRide_.Tick(nowMs, iv::IsCharInAnyCar(localPed), iv::IsPlayerControlOn(0)) &&
+            SendHostRegroup(net, localPed, hlx, hly, hlz))
+            GCIV_LOG("WorldSync: the mission put the Host into a vehicle -> Partners get in");
         lastHostPosX_ = hlx; lastHostPosY_ = hly; lastHostPosZ_ = hlz;
         hasLastHostPos_ = true;
 
@@ -1346,6 +1358,7 @@ private:
     bool     hasLastHostPos_       = false;
     float    lastHostPosX_         = 0.0f, lastHostPosY_ = 0.0f, lastHostPosZ_ = 0.0f;
     uint32_t lastAutoRegroupMs_    = 0;
+    policy::SceneRide sceneRide_;
     uint32_t lastHostEventCheckMs_ = 0;
     policy::LowHealthReportPolicy::State lowHp_{};
     uint32_t lastHostCombatEvtMs_  = 0;
