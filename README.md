@@ -205,7 +205,7 @@ loader in a writable `plugins/` folder and prompts them to restart GTA IV once.
 
 1. Make sure **FusionFix** (`dinput8.dll`) is installed in your
    `Grand Theft Auto IV/GTAIV/` folder (next to `GTAIV.exe`).
-2. Download `GrandCoopIV-v1_0_14.zip` from
+2. Download `GrandCoopIV-v1_0_15.zip` from
    [**GrandCoopIV Releases**](https://github.com/BreadChaser/GrandCoopIV/releases/latest).
 3. Copy `client/GrandCoopIV.asi` into `Grand Theft Auto IV/GTAIV/plugins/` so
    you have:
@@ -222,7 +222,7 @@ loader in a writable `plugins/` folder and prompts them to restart GTA IV once.
 
 **Server host (only one person)**
 
-1. From `GrandCoopIV-v1_0_14.zip`, extract `server/windows/` (Windows) or
+1. From `GrandCoopIV-v1_0_15.zip`, extract `server/windows/` (Windows) or
    `server/linux/` (Linux) into its own folder (for example
    `C:\grandcoopiv-server` or `~/grandcoopiv-server`), keeping the `client/`
    subfolder with both `GrandCoopIV.Client.dll` and `GrandCoopIV.asi` next to the server binary.
