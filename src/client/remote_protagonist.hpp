@@ -31,10 +31,14 @@ public:
         return 0;
     }
 
-    // Called on the first playable tick, even offline or with the option
+    // Called every playable tick; the first one takes over the player of the old DLL, even offline or with the option
     // newly disabled. Never assume the old DLL managed to hide its player.
     void Recover() {
-        if (!recoveryPending_) return;
+        if (!recoveryPending_) {
+            // A hidden player is lost to a loading save as well: nobody else would notice until he is needed.
+            if (parked_ || lost_) ForgetReleased();
+            return;
+        }
         char state[80]{};
         Policy::Reservation saved;
         const auto n = GetEnvironmentVariableA(kReservation, state, sizeof(state));

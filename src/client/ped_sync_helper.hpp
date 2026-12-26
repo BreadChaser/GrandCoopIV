@@ -903,7 +903,7 @@ public:
                 }
             }
 
-            if (pedInTargetVeh) FollowSeatChange(e, targetVeh, nowMs);
+            if (pedInTargetVeh) FollowSeatChange(e, targetVeh, localPed, nowMs);
 
             const auto vehAction = policy::VehiclePedSeatPolicy::DecidePartnerVehiclePedAction(
                 wantInVeh, localVehExists, pedInTargetVeh, seatBlockedByHuman);
@@ -1166,12 +1166,23 @@ public:
         }
     }
 
-    static void FollowSeatChange(SyncedPedEntry& e, iv::Vehicle car, uint32_t nowMs) {
+    static void FollowSeatChange(SyncedPedEntry& e, iv::Vehicle car, iv::Ped localPed, uint32_t nowMs) {
         const int seat = e.data.seatIndex;
-        iv::Ped holder = 0;
-        if (seat < 0) iv::GetDriverOfCar(car, &holder);
-        else iv::GetCharInCarPassengerSeat(car, static_cast<uint32_t>(seat), &holder);
-        if (!policy::VehicleSeatPolicy::ChangeSeat(true, !iv::DoesCharExist(holder), e.seatChangeMs, nowMs)) return;
+        bool empty = false, wanted = false;
+        if (seat < 0) {
+            iv::Ped driver = 0;
+            iv::Vehicle localUsing = 0;
+            iv::GetDriverOfCar(car, &driver);
+            iv::GetCarCharIsUsing(localPed, &localUsing);
+            empty = !iv::DoesCharExist(driver);
+            wanted = localUsing == car && !iv::IsCharSittingInCar(localPed, car);
+        } else {
+            uint32_t seats = 0;
+            iv::GetMaximumNumberOfPassengers(car, &seats);
+            empty = static_cast<uint32_t>(seat) < seats && iv::IsCarPassengerSeatFree(car, static_cast<uint32_t>(seat));
+        }
+        if (!policy::VehicleSeatPolicy::ChangeSeat(iv::IsCharSittingInCar(e.handle, car), empty, wanted,
+                                                   e.seatChangeMs, nowMs)) return;
         e.seatChangeMs = (nowMs != 0u) ? nowMs : 1u;
         float x = 0, y = 0, z = 0;
         iv::GetCarCoordinates(car, &x, &y, &z);

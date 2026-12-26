@@ -415,11 +415,12 @@ inline void TestVehiclePedSeatPolicy(void (*Check)(bool, const char*)) {
     Check(VehiclePedSeatPolicy::DecidePartnerVehiclePedAction(true, true, false, false) == Act::AttemptWarp, "vps.act_attempt_warp");
     Check(VehiclePedSeatPolicy::DecidePartnerVehiclePedAction(true, true, true, false) == Act::KeepInVehicle, "vps.act_keep_in_car");
     // Derrick slides over so that the Host can take the wheel of the boat.
-    Check(policy::VehicleSeatPolicy::ChangeSeat(true, true, 0, 5000), "vps.seat_change_follows");
-    Check(!policy::VehicleSeatPolicy::ChangeSeat(true, false, 0, 5000), "vps.seat_change_waits_for_free_seat");
-    Check(!policy::VehicleSeatPolicy::ChangeSeat(false, true, 0, 5000), "vps.seat_change_only_in_his_car");
-    Check(!policy::VehicleSeatPolicy::ChangeSeat(true, true, 4500, 5000), "vps.seat_change_not_every_tick");
-    Check(policy::VehicleSeatPolicy::ChangeSeat(true, true, 4000, 5000), "vps.seat_change_tries_again");
+    Check(policy::VehicleSeatPolicy::ChangeSeat(true, true, false, 0, 5000), "vps.seat_change_follows");
+    Check(!policy::VehicleSeatPolicy::ChangeSeat(true, false, false, 0, 5000), "vps.seat_change_waits_for_free_seat");
+    Check(!policy::VehicleSeatPolicy::ChangeSeat(false, true, false, 0, 5000), "vps.seat_change_only_in_his_car");
+    Check(!policy::VehicleSeatPolicy::ChangeSeat(true, true, true, 0, 5000), "vps.seat_change_not_against_a_player_getting_in");
+    Check(!policy::VehicleSeatPolicy::ChangeSeat(true, true, false, 4500, 5000), "vps.seat_change_not_every_tick");
+    Check(policy::VehicleSeatPolicy::ChangeSeat(true, true, false, 4000, 5000), "vps.seat_change_tries_again");
 
     // Aligned Partner ped expiry (ambient vehicle ped < 3500ms car expiry!)
     Check(VehiclePedSeatPolicy::PartnerPedExpiryMs(false, false, true, true, 5.0f, 20u) == 1500u, "vps.exp_unspawned");

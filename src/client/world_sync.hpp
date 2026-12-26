@@ -361,6 +361,8 @@ public:
             ScriptEffectSync::Instance().Reset();
             placeDoubles_.Reset(); // the new Host needs his own attendants
             worldStampHost_ = 0;
+            sceneRide_ = {};
+            hasLastHostPos_ = false; // where he was as Host before is no jump
             wantedPolicy_ = {};
             MissionVehicleSeats::Instance().Clear();
             MissionCombatObjectives::Instance().Reset();
@@ -1092,6 +1094,9 @@ private:
                          jumpDist, hlx, hly, hlz);
             }
         }
+        // A native scene brings the Partner back itself; a car the Host gets into while he has control is his own idea.
+        if (cutscene_.HostActive() || !iv::GetMissionFlag() ||
+            (iv::IsPlayerControlOn(0) && iv::IsCharGettingInToACar(localPed))) sceneRide_ = {};
         if (sceneRide_.Tick(nowMs, iv::IsCharInAnyCar(localPed), hostScriptedView_ || !iv::IsPlayerControlOn(0)) &&
             SendHostRegroup(net, localPed, hlx, hly, hlz))
             GCIV_LOG("WorldSync: the mission put the Host into a vehicle -> Partners get in");

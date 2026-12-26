@@ -9,8 +9,10 @@ struct VehicleSeatPolicy {
     // Someone who slid over on the Host (a mission friend making room at the wheel) sits in the right car but in
     // the wrong seat here, and keeps the Host's own copy out of it. He moves once his new seat is free.
     static constexpr uint32_t kChangeSeatRetryMs = 1000;
-    static bool ChangeSeat(bool inHisCar, bool seatIsEmpty, uint32_t lastTryMs, uint32_t nowMs) {
-        return inHisCar && seatIsEmpty && (lastTryMs == 0 || nowMs - lastTryMs >= kChangeSeatRetryMs);
+    // `sitting`: truly, not being dragged out (the wheel is free then already, but his robber's).
+    // `wanted`: the own player is getting in there.
+    static bool ChangeSeat(bool sitting, bool seatIsEmpty, bool wanted, uint32_t lastTryMs, uint32_t nowMs) {
+        return sitting && seatIsEmpty && !wanted && (lastTryMs == 0 || nowMs - lastTryMs >= kChangeSeatRetryMs);
     }
 
     // A story actor can reserve a seat before streaming in. An ambient actor's
